@@ -261,6 +261,7 @@ export const payments = pgTable(
     index('idx_payments_user').on(table.userId),
     index('idx_payments_content').on(table.contentId),
     index('idx_payments_status').on(table.status),
+    index('idx_payments_content_status_created').on(table.contentId, table.status, table.createdAt),
   ]
 );
 
@@ -313,6 +314,8 @@ export const commissionRecords = pgTable(
     index('idx_commission_creator').on(table.creatorId),
     index('idx_commission_payment').on(table.paymentId),
     index('idx_commission_status_created').on(table.status, table.createdAt),
+    index('idx_commission_creator_status_created').on(table.creatorId, table.status, table.createdAt),
+    index('idx_commission_content_status_created').on(table.contentId, table.status, table.createdAt),
   ]
 );
 
@@ -408,7 +411,10 @@ export const likes = pgTable(
       .notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [uniqueIndex('uq_likes_user_content').on(table.userId, table.contentId)]
+  (table) => [
+    uniqueIndex('uq_likes_user_content').on(table.userId, table.contentId),
+    index('idx_likes_content_created').on(table.contentId, table.createdAt),
+  ]
 );
 
 // 17. Comments & Replies
@@ -683,7 +689,9 @@ export const pendingSignups = pgTable(
     attemptsCount: integer('attempts_count').notNull().default(0),
     resendCount: integer('resend_count').notNull().default(0),
     lastSentAt: timestamp('last_sent_at').defaultNow().notNull(),
-    status: text('status').notNull().default('pending'), // 'pending' | 'verified' | 'expired' | 'locked'
+    status: text('status').notNull().default('pending'), // 'pending' | 'verified' | 'expired' | 'locked' | 'superseded'
+    clientAttemptId: text('client_attempt_id'),
+    attemptVersion: integer('attempt_version').notNull().default(1),
     verifiedAt: timestamp('verified_at'),
     ipAddress: text('ip_address'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -691,6 +699,7 @@ export const pendingSignups = pgTable(
   },
   (table) => [
     index('idx_pending_signups_email').on(table.email),
+    index('idx_pending_signups_email_status_ver').on(table.email, table.status, table.attemptVersion),
     index('idx_pending_signups_status_expires').on(table.status, table.otpExpiresAt),
     index('idx_pending_signups_created').on(table.createdAt),
   ]

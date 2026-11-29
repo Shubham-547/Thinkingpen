@@ -395,11 +395,19 @@ const OFFICIAL_SCHOLARPRESS_LOGO =
 const SIGNUP_DRAFT_STORAGE_KEY = 'sp_signup_draft';
 const PENDING_OTP_STORAGE_KEY = 'sp_otp_pending';
 let activeOtpCountdownTimer = null;
+let activeSignupAbortCleanup = null;
 
 export function cleanupOtpVerificationTimer() {
   if (activeOtpCountdownTimer !== null) {
     window.clearInterval(activeOtpCountdownTimer);
     activeOtpCountdownTimer = null;
+  }
+}
+
+export function cleanupSignupPendingRequest() {
+  if (typeof activeSignupAbortCleanup === 'function') {
+    activeSignupAbortCleanup();
+    activeSignupAbortCleanup = null;
   }
 }
 
@@ -922,55 +930,134 @@ function renderSignupPage(container) {
   wirePasswordToggle('sp-toggle-password', passInput, 'password');
   wirePasswordToggle('sp-toggle-confirm', confirmInput, 'confirm password');
 
+  const originalSubmitBtnHtml = submitBtn?.innerHTML || '';
+  let signupAttemptSeq = 0;
+  let isOtpRequestInFlight = false;
+  let activeAbortController = null;
+  let lastAttemptClientId = '';
+  let lastAttemptEmail = '';
+
+  const invalidateCurrentOtpAttempt = (reasonMessage = 'Your signup details have changed. Please request a new OTP.') => {
+    const existingPending = loadPendingOtpState();
+    const hasActiveAttempt =
+      isOtpRequestInFlight ||
+      Boolean(lastAttemptClientId) ||
+      Boolean(existingPending?.pendingToken);
+
+    if (!hasActiveAttempt) return;
+
+    signupAttemptSeq += 1;
+    isOtpRequestInFlight = false;
+
+    if (activeAbortController) {
+      try {
+        activeAbortController.abort();
+      } catch {}
+      activeAbortController = null;
+    }
+
+    const prevToken = existingPending?.pendingToken || '';
+    const prevClientId = lastAttemptClientId;
+    const prevEmail = existingPending?.email || lastAttemptEmail || '';
+    lastAttemptClientId = '';
+    lastAttemptEmail = '';
+
+    clearPendingOtpState();
+
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = originalSubmitBtnHtml;
+    }
+
+    if (prevToken || prevClientId) {
+      fetch('/api/auth/signup/invalidate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pendingToken: prevToken || undefined,
+          clientAttemptId: prevClientId || undefined,
+          email: prevEmail || undefined,
+        }),
+        keepalive: true,
+      }).catch(() => {});
+    }
+
+    if (reasonMessage) {
+      showStatus('info', reasonMessage);
+    }
+  };
+
+  activeSignupAbortCleanup = () => {
+    signupAttemptSeq += 1;
+    isOtpRequestInFlight = false;
+    if (activeAbortController) {
+      try {
+        activeAbortController.abort();
+      } catch {}
+      activeAbortController = null;
+    }
+  };
+
   passInput?.addEventListener('input', () => {
     const val = passInput.value;
     setFieldError(passInput, 'sp-err-password', '');
     if (!val) {
       strengthWrap?.classList.add('hidden');
-      return;
+    } else {
+      strengthWrap?.classList.remove('hidden');
+      let score = 0;
+      if (val.length >= 8) score++;
+      if (/[A-Z]/.test(val) && /[a-z]/.test(val)) score++;
+      if (/\d/.test(val)) score++;
+      if (/[^A-Za-z0-9]/.test(val)) score++;
+      const levels = [
+        { w: '25%', bg: 'bg-[#DC2626]', label: 'Weak' },
+        { w: '50%', bg: 'bg-[#D97706]', label: 'Fair' },
+        { w: '75%', bg: 'bg-[#2563EB]', label: 'Good' },
+        { w: '100%', bg: 'bg-[#059669]', label: 'Strong' },
+      ];
+      const lvl = levels[Math.max(0, Math.min(score - 1, 3))];
+      if (strengthBar) {
+        strengthBar.className = `h-full rounded-full transition-all duration-200 ${lvl.bg}`;
+        strengthBar.style.width = lvl.w;
+      }
+      if (strengthLabel) strengthLabel.textContent = lvl.label;
+      if (confirmInput?.value) {
+        setFieldError(
+          confirmInput,
+          'sp-err-confirm',
+          confirmInput.value === val ? '' : 'Passwords do not match.'
+        );
+      }
     }
-    strengthWrap?.classList.remove('hidden');
-    let score = 0;
-    if (val.length >= 8) score++;
-    if (/[A-Z]/.test(val) && /[a-z]/.test(val)) score++;
-    if (/\d/.test(val)) score++;
-    if (/[^A-Za-z0-9]/.test(val)) score++;
-    const levels = [
-      { w: '25%', bg: 'bg-[#DC2626]', label: 'Weak' },
-      { w: '50%', bg: 'bg-[#D97706]', label: 'Fair' },
-      { w: '75%', bg: 'bg-[#2563EB]', label: 'Good' },
-      { w: '100%', bg: 'bg-[#059669]', label: 'Strong' },
-    ];
-    const lvl = levels[Math.max(0, Math.min(score - 1, 3))];
-    if (strengthBar) {
-      strengthBar.className = `h-full rounded-full transition-all duration-200 ${lvl.bg}`;
-      strengthBar.style.width = lvl.w;
-    }
-    if (strengthLabel) strengthLabel.textContent = lvl.label;
-    if (confirmInput?.value) {
-      setFieldError(
-        confirmInput,
-        'sp-err-confirm',
-        confirmInput.value === val ? '' : 'Passwords do not match.'
-      );
-    }
+    invalidateCurrentOtpAttempt();
   });
 
   confirmInput?.addEventListener('input', () => {
     if (!confirmInput.value) {
       setFieldError(confirmInput, 'sp-err-confirm', '');
-      return;
+    } else {
+      setFieldError(
+        confirmInput,
+        'sp-err-confirm',
+        confirmInput.value === passInput?.value ? '' : 'Passwords do not match.'
+      );
     }
-    setFieldError(
-      confirmInput,
-      'sp-err-confirm',
-      confirmInput.value === passInput?.value ? '' : 'Passwords do not match.'
-    );
+    invalidateCurrentOtpAttempt();
   });
 
-  fullNameInput?.addEventListener('input', () => setFieldError(fullNameInput, 'sp-err-fullname', ''));
-  emailInput?.addEventListener('input', () => setFieldError(emailInput, 'sp-err-email', ''));
-  termsInput?.addEventListener('change', () => setFieldError(termsInput, 'sp-err-terms', ''));
+  fullNameInput?.addEventListener('input', () => {
+    setFieldError(fullNameInput, 'sp-err-fullname', '');
+    invalidateCurrentOtpAttempt();
+  });
+  emailInput?.addEventListener('input', () => {
+    setFieldError(emailInput, 'sp-err-email', '');
+    invalidateCurrentOtpAttempt();
+  });
+  termsInput?.addEventListener('change', () => {
+    setFieldError(termsInput, 'sp-err-terms', '');
+    invalidateCurrentOtpAttempt();
+  });
 
   const signupGoogleBtn = document.getElementById('sp-signup-google-btn');
   const signupFacebookBtn = document.getElementById('sp-signup-facebook-btn');
@@ -1010,6 +1097,7 @@ function renderSignupPage(container) {
 
   form?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (isOtpRequestInFlight) return;
     signupRestrictionBanner?.classList.add('hidden');
     let valid = true;
 
@@ -1059,7 +1147,26 @@ function renderSignupPage(container) {
       return;
     }
 
-    const originalBtnHtml = submitBtn?.innerHTML || '';
+    const prevPendingToken = loadPendingOtpState()?.pendingToken || '';
+    clearPendingOtpState();
+
+    const mySeq = ++signupAttemptSeq;
+    const clientAttemptId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `att_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+
+    if (activeAbortController) {
+      try {
+        activeAbortController.abort();
+      } catch {}
+    }
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    activeAbortController = controller;
+    isOtpRequestInFlight = true;
+    lastAttemptClientId = clientAttemptId;
+    lastAttemptEmail = email.toLowerCase();
+
     if (submitBtn) {
       submitBtn.disabled = true;
       submitBtn.innerHTML =
@@ -1070,19 +1177,31 @@ function renderSignupPage(container) {
     try {
       const res = await apiFetch('/api/auth/signup/initiate', {
         method: 'POST',
+        signal: controller?.signal,
         body: {
           name: fullName,
           email,
           password,
           confirmPassword,
           acceptedTerms,
+          clientAttemptId,
+          previousPendingToken: prevPendingToken || undefined,
         },
       });
+      if (mySeq !== signupAttemptSeq || !form.isConnected) return;
       saveSignupDraft(fullName, email);
       savePendingOtpState(res);
       showToast('A 4-digit verification OTP has been sent to your email.', 'success');
       window.location.hash = '#/verify-otp';
     } catch (err) {
+      if (err?.name === 'AbortError' || mySeq !== signupAttemptSeq || !form.isConnected) {
+        return;
+      }
+      if (err?.data?.superseded) {
+        clearPendingOtpState();
+        showStatus('info', err.message || 'Your signup details have changed. Please request a new OTP.');
+        return;
+      }
       if (err?.data?.accountBlocked || err?.data?.accountDeleted) {
         renderAccountRestrictionBanner(signupRestrictionBanner, err.data);
       }
@@ -1090,9 +1209,15 @@ function renderSignupPage(container) {
       showStatus('error', msg);
       showToast(msg, 'error');
     } finally {
-      if (submitBtn) {
-        submitBtn.disabled = false;
-        submitBtn.innerHTML = originalBtnHtml;
+      if (mySeq === signupAttemptSeq) {
+        isOtpRequestInFlight = false;
+        if (activeAbortController === controller) {
+          activeAbortController = null;
+        }
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.innerHTML = originalSubmitBtnHtml;
+        }
       }
     }
   });
@@ -1171,6 +1296,26 @@ export async function renderVerifyOtpPage(container) {
     const statusRes = await apiFetch(
       `/api/auth/otp/status?pendingToken=${encodeURIComponent(pending.pendingToken)}`
     );
+    if (statusRes.superseded || statusRes.status === 'superseded') {
+      clearPendingOtpState();
+      container.innerHTML = `
+        <section class="relative min-h-[calc(100vh-4.5rem)] w-full overflow-hidden bg-gradient-to-br from-[#F4F8FF] via-[#EAF2FF] to-[#DBE9FF] flex items-center justify-center px-4 py-12">
+          <div class="w-full max-w-md bg-white rounded-[28px] border border-[#DCE6F7] shadow-[0_24px_60px_-15px_rgba(15,43,102,0.16)] p-7 sm:p-9 text-center">
+            <img src="${OFFICIAL_SCHOLARPRESS_LOGO}" alt="ScholarPress Logo" class="h-16 w-auto mx-auto mb-4 object-contain" />
+            <h1 class="text-2xl font-extrabold text-[#0A1647]">OTP Attempt Invalidated</h1>
+            <p class="text-sm text-[#3B5278] mt-2 leading-relaxed">
+              Your signup details have changed, so this OTP is no longer valid. Please request a new OTP for your updated details.
+            </p>
+            <div class="mt-6 flex flex-col gap-2.5">
+              <a href="#/signup" class="w-full h-12 rounded-2xl bg-gradient-to-r from-[#0F76FF] via-[#004AE2] to-[#002EC4] text-white font-semibold text-sm inline-flex items-center justify-center shadow-[0_10px_24px_-6px_rgba(0,62,216,0.45)]">
+                Back to Sign Up
+              </a>
+            </div>
+          </div>
+        </section>
+      `;
+      return;
+    }
     initialStatus = statusRes;
     if (statusRes.maskedEmail) {
       pending.maskedEmail = statusRes.maskedEmail;
@@ -1672,6 +1817,11 @@ export async function renderVerifyOtpPage(container) {
         window.location.hash = targetHash;
       }, 650);
     } catch (err) {
+      if (err?.data?.superseded || err?.data?.invalidated) {
+        cleanupOtpVerificationTimer();
+        clearPendingOtpState();
+        isLocked = true;
+      }
       if (err?.data?.locked) {
         isLocked = true;
       }
@@ -1730,10 +1880,15 @@ export async function renderVerifyOtpPage(container) {
       showOtpFeedback('info', msg);
       showToast(msg, 'success');
     } catch (err) {
+      if (err?.data?.superseded || err?.data?.invalidated) {
+        cleanupOtpVerificationTimer();
+        clearPendingOtpState();
+        isLocked = true;
+      }
       const msg = err?.message || 'Could not resend OTP right now.';
       showOtpFeedback('error', msg);
       showToast(msg, 'error');
-      if (getRemainingSeconds() <= 0) {
+      if (getRemainingSeconds() <= 0 && !err?.data?.superseded) {
         resendBtn.disabled = false;
       }
     } finally {

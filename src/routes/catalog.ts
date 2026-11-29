@@ -4,8 +4,8 @@ import path from 'node:path';
 import { Router } from 'express';
 import { and, asc, count, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
+import { getCachedAdminSettingsMap } from '../db/bootstrap.ts';
 import {
-  adminSettings,
   categories,
   comments,
   contactMessages,
@@ -98,8 +98,8 @@ async function buildHomeCatalogPayload() {
 
   const activeApproved = and(eq(contents.status, 'approved'), isNull(contents.deletedAt));
 
-  const [settingsRows, categoryRows, approvedCounts, trending, countsRow] = await Promise.all([
-    db.select().from(adminSettings),
+  const [settings, categoryRows, approvedCounts, trending, countsRow] = await Promise.all([
+    getCachedAdminSettingsMap(),
     db.select().from(categories).orderBy(asc(categories.displayOrder), asc(categories.name)),
     db
       .select({ categoryId: contents.categoryId, total: count() })
@@ -122,9 +122,6 @@ async function buildHomeCatalogPayload() {
         (SELECT COUNT(*)::int FROM users) AS registered_members
     `),
   ]);
-
-  const settings: Record<string, string> = {};
-  for (const row of settingsRows) settings[row.key] = row.value;
 
   const countByCat = new Map<number, number>();
   for (const r of approvedCounts) {
@@ -1029,7 +1026,12 @@ router.get('/files/:fileId', optionalAuth, async (req: AuthRequest, res) => {
 
     const storageRoot = getStorageRoot();
     const resolvedPath = path.resolve(storageRoot, path.basename(file.storagePath));
-    if (!resolvedPath.startsWith(storageRoot) || !fs.existsSync(resolvedPath)) {
+    if (!resolvedPath.startsWith(storageRoot)) {
+      return res.status(404).json({ error: 'Stored file asset is unavailable.' });
+    }
+    try {
+      await fs.promises.access(resolvedPath, fs.constants.R_OK);
+    } catch {
       return res.status(404).json({ error: 'Stored file asset is unavailable.' });
     }
 
@@ -1062,7 +1064,7 @@ router.get('/files/:fileId', optionalAuth, async (req: AuthRequest, res) => {
       }
     }
 
-    const stat = fs.statSync(deliverPath);
+    const stat = await fs.promises.stat(deliverPath);
     const etag = `"${crypto
       .createHash('md5')
       .update(`${file.id}:${path.basename(deliverPath)}:${stat.size}:${stat.mtimeMs}`)

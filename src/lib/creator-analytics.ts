@@ -14,6 +14,7 @@ import {
   reviews,
   subjects,
 } from '../db/schema.ts';
+import { getCachedAdminSettingsMap } from '../db/bootstrap.ts';
 import { normalizeEduQuery, tokenizeEdu } from './embeddings.ts';
 
 const IST_OFFSET_MS = 330 * 60 * 1000;
@@ -333,18 +334,16 @@ function buildSparkline(values: number[], targetPoints = 10): number[] {
 }
 
 async function resolveCreatorFinanceMeta(creatorId: number) {
-  const [profileRows, walletRows, settingsRows] = await Promise.all([
+  const [profileRows, walletRows, settingsMap] = await Promise.all([
     db
       .select({ customCommissionRate: creatorProfiles.customCommissionRate })
       .from(creatorProfiles)
       .where(eq(creatorProfiles.userId, creatorId))
       .limit(1),
     db.select().from(creatorWallets).where(eq(creatorWallets.creatorId, creatorId)).limit(1),
-    db.select().from(adminSettings),
+    getCachedAdminSettingsMap(),
   ]);
 
-  const settingsMap: Record<string, string> = {};
-  for (const s of settingsRows) settingsMap[s.key] = s.value;
   const defaultPlatformRate = Number(settingsMap.default_commission_rate || 10);
   const creatorCustomRate = profileRows[0]?.customCommissionRate;
   const effectiveCommissionRate =

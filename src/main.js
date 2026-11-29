@@ -39,6 +39,9 @@ const loadAdminPages = () => import('./js/pages-admin.js');
 const routeScrollPositions = new Map();
 let lastHashKey = window.location.hash || '#/';
 let activePasswordResetToken = '';
+let headerSearchCleanup = null;
+let lastHeaderSignature = '';
+let globalNavInitialized = false;
 
 function captureAndScrubPasswordResetToken() {
   const pathName = window.location.pathname;
@@ -478,9 +481,20 @@ function renderFooterHtml() {
   `;
 }
 
+function computeHeaderSignature() {
+  const user = store.user;
+  const isDark = document.documentElement.classList.contains('dark') ? '1' : '0';
+  const route = getRoutePath();
+  const userSig = user
+    ? `${user.id}:${user.role}:${user.name}:${user.username || ''}:${user.publicUid || ''}:${user.unreadNotifications || 0}`
+    : 'guest';
+  return `${userSig}|${isDark}|${route}`;
+}
+
 function renderShell() {
   const shell = document.getElementById('app-shell');
   if (!shell) return;
+  lastHeaderSignature = computeHeaderSignature();
   shell.innerHTML = `
     <div id="site-header-slot">${renderHeaderHtml()}</div>
     <main id="page-root" class="flex-1"></main>
@@ -490,7 +504,11 @@ function renderShell() {
   wireHeaderEvents();
 }
 
-function renderHeaderAndFooter() {
+function renderHeaderAndFooter(force = false) {
+  const nextSig = computeHeaderSignature();
+  if (!force && nextSig === lastHeaderSignature) return;
+  lastHeaderSignature = nextSig;
+
   const h = document.getElementById('site-header-slot');
   if (h) {
     h.innerHTML = renderHeaderHtml();
@@ -502,7 +520,55 @@ function renderHeaderAndFooter() {
   }
 }
 
+function initGlobalNavigation() {
+  if (globalNavInitialized) return;
+  globalNavInitialized = true;
+
+  document.addEventListener('click', (e) => {
+    const target = e.target;
+    if (!(target instanceof Element)) return;
+
+    const menuDrop = document.getElementById('user-menu-dropdown');
+    if (menuDrop && !menuDrop.classList.contains('hidden')) {
+      if (!target.closest('#user-menu-btn') && !target.closest('#user-menu-dropdown')) {
+        menuDrop.classList.add('hidden');
+      }
+    }
+
+    const mobileDrawer = document.getElementById('mobile-nav-drawer');
+    const mobileBtn = document.getElementById('mobile-nav-btn');
+    if (mobileDrawer && !mobileDrawer.classList.contains('hidden')) {
+      if (!target.closest('#mobile-nav-drawer') && !target.closest('#mobile-nav-btn')) {
+        mobileDrawer.classList.add('hidden');
+        mobileBtn?.setAttribute('aria-expanded', 'false');
+      }
+    }
+
+    const navAnchor = target.closest('a[href^="#/"]');
+    if (navAnchor && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+      if (mobileDrawer && !mobileDrawer.classList.contains('hidden')) {
+        mobileDrawer.classList.add('hidden');
+        mobileBtn?.setAttribute('aria-expanded', 'false');
+      }
+      if (menuDrop && !menuDrop.classList.contains('hidden')) {
+        menuDrop.classList.add('hidden');
+      }
+      const targetHref = navAnchor.getAttribute('href') || '';
+      const currentHash = window.location.hash || '#/';
+      if (targetHref && targetHref === currentHash) {
+        e.preventDefault();
+        routeCurrentView();
+      }
+    }
+  });
+}
+
 function wireHeaderEvents() {
+  if (typeof headerSearchCleanup === 'function') {
+    headerSearchCleanup();
+    headerSearchCleanup = null;
+  }
+
   document.getElementById('theme-toggle-btn')?.addEventListener('click', toggleTheme);
   document.getElementById('mobile-drawer-theme-btn')?.addEventListener('click', toggleTheme);
 
@@ -531,7 +597,7 @@ function wireHeaderEvents() {
     const q = headerSearchInput?.value.trim() || '';
     window.location.hash = q ? `#/explore?q=${encodeURIComponent(q)}` : '#/explore';
   });
-  attachSmartSearch({
+  headerSearchCleanup = attachSmartSearch({
     formEl: headerSearchForm,
     inputEl: headerSearchInput,
     dropdownAlign: 'right',
@@ -540,7 +606,8 @@ function wireHeaderEvents() {
 
   const mobileBtn = document.getElementById('mobile-nav-btn');
   const mobileDrawer = document.getElementById('mobile-nav-drawer');
-  mobileBtn?.addEventListener('click', () => {
+  mobileBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
     const isHidden = mobileDrawer?.classList.toggle('hidden');
     mobileBtn.setAttribute('aria-expanded', String(!isHidden));
   });
@@ -558,10 +625,6 @@ function wireHeaderEvents() {
     menuDrop?.classList.toggle('hidden');
   });
 
-  document.addEventListener('click', () => {
-    menuDrop?.classList.add('hidden');
-  });
-
   document.getElementById('nav-logout-btn')?.addEventListener('click', async () => {
     await logoutAll();
     showToast('Signed out.', 'info');
@@ -574,33 +637,38 @@ let routeSeq = 0;
 
 async function routeCurrentView() {
   const mySeq = ++routeSeq;
-  captureAndScrubPasswordResetToken();
-  const path = getRoutePath();
-  applyReferrerPolicyForRoute(path);
-  if (path !== '/reset-password') {
-    activePasswordResetToken = '';
-  }
-  // Save previous route scroll position so navigating Back restores exact reading/feed position
-  const nextHashKey = window.location.hash || '#/';
-  if (lastHashKey && lastHashKey !== nextHashKey) {
-    window.__spPrevRouteHash = lastHashKey;
-    routeScrollPositions.set(lastHashKey, window.scrollY);
-  }
-  lastHashKey = nextHashKey;
-
-  if (loadedReaderMod?.cleanupReaderProgress) {
-    loadedReaderMod.cleanupReaderProgress();
-  }
-  if (loadedPublicMod?.cleanupExploreObservers) {
-    loadedPublicMod.cleanupExploreObservers();
-  }
-  if (path !== '/verify-otp' && loadedAuthMod?.cleanupOtpVerificationTimer) {
-    loadedAuthMod.cleanupOtpVerificationTimer();
-  }
-  renderHeaderAndFooter();
-
+  const isStale = () => mySeq !== routeSeq;
   const main = document.getElementById('page-root');
   if (!main) return;
+
+  try {
+    captureAndScrubPasswordResetToken();
+    const path = getRoutePath();
+    applyReferrerPolicyForRoute(path);
+    if (path !== '/reset-password') {
+      activePasswordResetToken = '';
+    }
+    // Save previous route scroll position so navigating Back restores exact reading/feed position
+    const nextHashKey = window.location.hash || '#/';
+    if (lastHashKey && lastHashKey !== nextHashKey) {
+      window.__spPrevRouteHash = lastHashKey;
+      routeScrollPositions.set(lastHashKey, window.scrollY);
+    }
+    lastHashKey = nextHashKey;
+
+    if (loadedReaderMod?.cleanupReaderProgress) {
+      loadedReaderMod.cleanupReaderProgress();
+    }
+    if (loadedPublicMod?.cleanupExploreObservers) {
+      loadedPublicMod.cleanupExploreObservers();
+    }
+    if (path !== '/verify-otp' && loadedAuthMod?.cleanupOtpVerificationTimer) {
+      loadedAuthMod.cleanupOtpVerificationTimer();
+    }
+    if (path !== '/signup' && loadedAuthMod?.cleanupSignupPendingRequest) {
+      loadedAuthMod.cleanupSignupPendingRequest();
+    }
+    renderHeaderAndFooter();
 
   // Strict frontend gate (backed by mandatory server-side HTTP 401 enforcement on every protected API)
   if (!isPublicRoute(path) && !store.user) {
@@ -653,161 +721,200 @@ async function routeCurrentView() {
     notifyRouteChange(path, labelMap[path] || path);
   }
 
-  if (path === '/' || path === '') {
-    const { renderHomePage } = await loadPublicPages();
-    if (mySeq !== routeSeq) return;
-    await renderHomePage(main);
-  } else if (path === '/explore') {
-    const { renderExplorePage } = await loadPublicPages();
-    if (mySeq !== routeSeq) return;
-    await renderExplorePage(main);
-  } else if (path === '/notes') {
-    const { renderExplorePage } = await loadPublicPages();
-    if (mySeq !== routeSeq) return;
-    await renderExplorePage(main, {
-      title: 'Educational Notes',
-      subtitle: 'Annotated lecture notes, exam revision booklets, and chapter summaries.',
-      contentType: 'Notes',
-      lockType: true,
-    });
-  } else if (path === '/study-materials') {
-    const { renderExplorePage } = await loadPublicPages();
-    if (mySeq !== routeSeq) return;
-    await renderExplorePage(main, {
-      title: 'Study Materials',
-      subtitle: 'Notes, PDF documents, e-books, tutorials, and research papers.',
-      contentType: 'StudyMaterials',
-      lockType: true,
-    });
-  } else if (path === '/pdf-library') {
-    const { renderExplorePage } = await loadPublicPages();
-    if (mySeq !== routeSeq) return;
-    await renderExplorePage(main, {
-      title: 'PDF Document Library',
-      subtitle: 'Downloadable monographs, solved question sets, and academic handbooks.',
-      contentType: 'PDF / Documents',
-      lockType: true,
-    });
-  } else if (path === '/articles') {
-    const { renderExplorePage } = await loadPublicPages();
-    if (mySeq !== routeSeq) return;
-    await renderExplorePage(main, {
-      title: 'Articles & Essays',
-      subtitle: 'Deep-dive explanatory articles and scholarly commentary.',
-      contentType: 'Articles',
-      lockType: true,
-    });
-  } else if (path === '/videos') {
-    const { renderExplorePage } = await loadPublicPages();
-    if (mySeq !== routeSeq) return;
-    await renderExplorePage(main, {
-      title: 'Video Lectures & Recorded Classes',
-      subtitle: 'Recorded courses, conceptual walkthroughs, and tutorial sessions.',
-      contentType: 'Video Lectures',
-      lockType: true,
-    });
-  } else if (path === '/poems-stories') {
-    const { renderExplorePage } = await loadPublicPages();
-    if (mySeq !== routeSeq) return;
-    await renderExplorePage(main, {
-      title: 'Poems & Short Stories',
-      subtitle: 'Original verse anthologies, short fiction, and literary craft essays.',
-      contentType: 'PoemsAndStories',
-      lockType: true,
-    });
-  } else if (path === '/categories') {
-    const { renderCategoriesPage } = await loadPublicPages();
-    if (mySeq !== routeSeq) return;
-    await renderCategoriesPage(main);
-  } else if (path === '/creators') {
-    const { renderCreatorsDirectoryPage } = await loadPublicPages();
-    if (mySeq !== routeSeq) return;
-    await renderCreatorsDirectoryPage(main);
-  } else if (path.startsWith('/creator-profile/')) {
-    const id = path.split('/')[2];
-    const { renderCreatorPublicProfilePage } = await loadPublicPages();
-    if (mySeq !== routeSeq) return;
-    await renderCreatorPublicProfilePage(main, id);
-  } else if (path.startsWith('/content/')) {
-    const slug = path.slice('/content/'.length);
-    const { renderContentDetailPage } = await loadReaderPages();
-    if (mySeq !== routeSeq) return;
-    await renderContentDetailPage(main, slug);
-  } else if (['/about', '/contact', '/terms', '/privacy', '/copyright'].includes(path)) {
-    const { renderStaticPage } = await loadPublicPages();
-    if (mySeq !== routeSeq) return;
-    renderStaticPage(main, path.slice(1));
-  } else if (path === '/verify-otp') {
-    const { renderVerifyOtpPage } = await loadAuthUserPages();
-    if (mySeq !== routeSeq) return;
-    await renderVerifyOtpPage(main);
-  } else if (path === '/reset-password') {
-    const { renderResetPasswordPage } = await loadAuthUserPages();
-    if (mySeq !== routeSeq) return;
-    await renderResetPasswordPage(main, activePasswordResetToken, () => {
-      activePasswordResetToken = '';
-    });
-  } else if (['/login', '/signup', '/forgot-password', '/verify-email'].includes(path)) {
-    const modeMap = {
-      '/login': 'login',
-      '/signup': 'signup',
-      '/forgot-password': 'forgot',
-      '/verify-email': 'verify',
-    };
-    const { renderAuthPage } = await loadAuthUserPages();
-    if (mySeq !== routeSeq) return;
-    renderAuthPage(main, modeMap[path]);
-  } else if (path === '/complete-profile') {
-    const { renderCompleteProfilePage } = await loadAuthUserPages();
-    if (mySeq !== routeSeq) return;
-    renderCompleteProfilePage(main);
-  } else if (path === '/become-creator') {
-    const { renderBecomeCreatorPage } = await loadAuthUserPages();
-    if (mySeq !== routeSeq) return;
-    renderBecomeCreatorPage(main);
-  } else if (path === '/dashboard' || path.startsWith('/dashboard/')) {
-    const tab = path.split('/')[2] || 'overview';
-    const { renderUserDashboardPage } = await loadAuthUserPages();
-    if (mySeq !== routeSeq) return;
-    await renderUserDashboardPage(main, tab);
-  } else if (path.startsWith('/creator/edit/')) {
-    const editId = path.split('/')[3];
-    const { renderCreatorDashboardPage } = await loadCreatorPages();
-    if (mySeq !== routeSeq) return;
-    await renderCreatorDashboardPage(main, 'upload', editId);
-  } else if (path === '/creator' || path.startsWith('/creator/')) {
-    const parts = path.split('/');
-    const tab = parts[2] || 'overview';
-    const subId = parts[3] || null;
-    const subView = parts[4] || null;
-    const { renderCreatorDashboardPage } = await loadCreatorPages();
-    if (mySeq !== routeSeq) return;
-    await renderCreatorDashboardPage(main, tab, { subId, subView });
-  } else if (path === '/admin' || path.startsWith('/admin/')) {
-    const parts = path.split('/');
-    const tab = parts[2] || 'overview';
-    const subParam = parts[3] ? decodeURIComponent(parts.slice(3).join('/')) : null;
-    const { renderAdminDashboardPage } = await loadAdminPages();
-    if (mySeq !== routeSeq) return;
-    await renderAdminDashboardPage(main, tab, subParam);
-  } else {
-    window.location.hash = '#/';
-    const { renderHomePage } = await loadPublicPages();
-    if (mySeq !== routeSeq) return;
-    await renderHomePage(main);
-  }
+    if (path === '/' || path === '') {
+      const { renderHomePage } = await loadPublicPages();
+      if (isStale()) return;
+      await renderHomePage(main, { isStale });
+    } else if (path === '/explore') {
+      const { renderExplorePage } = await loadPublicPages();
+      if (isStale()) return;
+      await renderExplorePage(main, {}, { isStale });
+    } else if (path === '/notes') {
+      const { renderExplorePage } = await loadPublicPages();
+      if (isStale()) return;
+      await renderExplorePage(
+        main,
+        {
+          title: 'Educational Notes',
+          subtitle: 'Annotated lecture notes, exam revision booklets, and chapter summaries.',
+          contentType: 'Notes',
+          lockType: true,
+        },
+        { isStale }
+      );
+    } else if (path === '/study-materials') {
+      const { renderExplorePage } = await loadPublicPages();
+      if (isStale()) return;
+      await renderExplorePage(
+        main,
+        {
+          title: 'Study Materials',
+          subtitle: 'Notes, PDF documents, e-books, tutorials, and research papers.',
+          contentType: 'StudyMaterials',
+          lockType: true,
+        },
+        { isStale }
+      );
+    } else if (path === '/pdf-library') {
+      const { renderExplorePage } = await loadPublicPages();
+      if (isStale()) return;
+      await renderExplorePage(
+        main,
+        {
+          title: 'PDF Document Library',
+          subtitle: 'Downloadable monographs, solved question sets, and academic handbooks.',
+          contentType: 'PDF / Documents',
+          lockType: true,
+        },
+        { isStale }
+      );
+    } else if (path === '/articles') {
+      const { renderExplorePage } = await loadPublicPages();
+      if (isStale()) return;
+      await renderExplorePage(
+        main,
+        {
+          title: 'Articles & Essays',
+          subtitle: 'Deep-dive explanatory articles and scholarly commentary.',
+          contentType: 'Articles',
+          lockType: true,
+        },
+        { isStale }
+      );
+    } else if (path === '/videos') {
+      const { renderExplorePage } = await loadPublicPages();
+      if (isStale()) return;
+      await renderExplorePage(
+        main,
+        {
+          title: 'Video Lectures & Recorded Classes',
+          subtitle: 'Recorded courses, conceptual walkthroughs, and tutorial sessions.',
+          contentType: 'Video Lectures',
+          lockType: true,
+        },
+        { isStale }
+      );
+    } else if (path === '/poems-stories') {
+      const { renderExplorePage } = await loadPublicPages();
+      if (isStale()) return;
+      await renderExplorePage(
+        main,
+        {
+          title: 'Poems & Short Stories',
+          subtitle: 'Original verse anthologies, short fiction, and literary craft essays.',
+          contentType: 'PoemsAndStories',
+          lockType: true,
+        },
+        { isStale }
+      );
+    } else if (path === '/categories') {
+      const { renderCategoriesPage } = await loadPublicPages();
+      if (isStale()) return;
+      await renderCategoriesPage(main, { isStale });
+    } else if (path === '/creators') {
+      const { renderCreatorsDirectoryPage } = await loadPublicPages();
+      if (isStale()) return;
+      await renderCreatorsDirectoryPage(main, { isStale });
+    } else if (path.startsWith('/creator-profile/')) {
+      const id = path.split('/')[2];
+      const { renderCreatorPublicProfilePage } = await loadPublicPages();
+      if (isStale()) return;
+      await renderCreatorPublicProfilePage(main, id, { isStale });
+    } else if (path.startsWith('/content/')) {
+      const slug = path.slice('/content/'.length);
+      const { renderContentDetailPage } = await loadReaderPages();
+      if (isStale()) return;
+      await renderContentDetailPage(main, slug, { isStale });
+    } else if (['/about', '/contact', '/terms', '/privacy', '/copyright'].includes(path)) {
+      const { renderStaticPage } = await loadPublicPages();
+      if (isStale()) return;
+      renderStaticPage(main, path.slice(1));
+    } else if (path === '/verify-otp') {
+      const { renderVerifyOtpPage } = await loadAuthUserPages();
+      if (isStale()) return;
+      await renderVerifyOtpPage(main);
+    } else if (path === '/reset-password') {
+      const { renderResetPasswordPage } = await loadAuthUserPages();
+      if (isStale()) return;
+      await renderResetPasswordPage(main, activePasswordResetToken, () => {
+        activePasswordResetToken = '';
+      });
+    } else if (['/login', '/signup', '/forgot-password', '/verify-email'].includes(path)) {
+      const modeMap = {
+        '/login': 'login',
+        '/signup': 'signup',
+        '/forgot-password': 'forgot',
+        '/verify-email': 'verify',
+      };
+      const { renderAuthPage } = await loadAuthUserPages();
+      if (isStale()) return;
+      renderAuthPage(main, modeMap[path]);
+    } else if (path === '/complete-profile') {
+      const { renderCompleteProfilePage } = await loadAuthUserPages();
+      if (isStale()) return;
+      renderCompleteProfilePage(main);
+    } else if (path === '/become-creator') {
+      const { renderBecomeCreatorPage } = await loadAuthUserPages();
+      if (isStale()) return;
+      renderBecomeCreatorPage(main);
+    } else if (path === '/dashboard' || path.startsWith('/dashboard/')) {
+      const tab = path.split('/')[2] || 'overview';
+      const { renderUserDashboardPage } = await loadAuthUserPages();
+      if (isStale()) return;
+      await renderUserDashboardPage(main, tab);
+    } else if (path.startsWith('/creator/edit/')) {
+      const editId = path.split('/')[3];
+      const { renderCreatorDashboardPage } = await loadCreatorPages();
+      if (isStale()) return;
+      await renderCreatorDashboardPage(main, 'upload', editId);
+    } else if (path === '/creator' || path.startsWith('/creator/')) {
+      const parts = path.split('/');
+      const tab = parts[2] || 'overview';
+      const subId = parts[3] || null;
+      const subView = parts[4] || null;
+      const { renderCreatorDashboardPage } = await loadCreatorPages();
+      if (isStale()) return;
+      await renderCreatorDashboardPage(main, tab, { subId, subView });
+    } else if (path === '/admin' || path.startsWith('/admin/')) {
+      const parts = path.split('/');
+      const tab = parts[2] || 'overview';
+      const subParam = parts[3] ? decodeURIComponent(parts.slice(3).join('/')) : null;
+      const { renderAdminDashboardPage } = await loadAdminPages();
+      if (isStale()) return;
+      await renderAdminDashboardPage(main, tab, subParam);
+    } else {
+      window.history.replaceState(null, '', '#/');
+      const { renderHomePage } = await loadPublicPages();
+      if (isStale()) return;
+      await renderHomePage(main, { isStale });
+    }
 
-  // Restore saved scroll position for non-Explore routes if previously visited via Back
-  if (!isExploreFeedRoute && routeScrollPositions.has(nextHashKey)) {
-    const savedY = routeScrollPositions.get(nextHashKey);
-    routeScrollPositions.delete(nextHashKey);
-    if (savedY > 0) {
-      requestAnimationFrame(() => window.scrollTo({ top: savedY, behavior: 'instant' }));
+    if (isStale()) return;
+
+    // Restore saved scroll position for non-Explore routes if previously visited via Back
+    if (!isExploreFeedRoute && routeScrollPositions.has(nextHashKey)) {
+      const savedY = routeScrollPositions.get(nextHashKey);
+      routeScrollPositions.delete(nextHashKey);
+      if (savedY > 0) {
+        requestAnimationFrame(() => window.scrollTo({ top: savedY, behavior: 'instant' }));
+      }
+    }
+  } catch (err) {
+    console.error('Navigation route render error:', err);
+    if (!isStale()) {
+      main.innerHTML = `
+        <div class="max-w-xl mx-auto px-4 py-14 text-center">
+          <h2 class="font-display text-xl font-semibold text-slate-900 dark:text-white mb-2">Unable to load page</h2>
+          <p class="text-sm text-slate-500 dark:text-slate-400 mb-5">${esc(err?.message || 'Unexpected navigation error.')}</p>
+          <a href="#/" class="inline-flex px-4 py-2 text-xs font-semibold rounded-lg bg-[#5a1fd8] text-white">Return Home</a>
+        </div>
+      `;
     }
   }
 }
 
 async function bootstrap() {
+  initGlobalNavigation();
   renderShell();
   loadStoredSessionToken();
   loadGlobalCatalogMeta();

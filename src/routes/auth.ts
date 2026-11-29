@@ -150,7 +150,7 @@ export async function purgeExpiredPendingSignups(): Promise<void> {
     .set({ status: 'expired', updatedAt: now })
     .where(and(eq(pendingSignups.status, 'pending'), lt(pendingSignups.otpExpiresAt, now)));
 
-  // Delete stale unverified rows whose OTP expired > 1h ago and old verified audit rows (> 24h old)
+  // Delete stale unverified/superseded rows (> 1h old) and old verified audit rows (> 24h old)
   await db
     .delete(pendingSignups)
     .where(
@@ -160,9 +160,13 @@ export async function purgeExpiredPendingSignups(): Promise<void> {
           or(
             eq(pendingSignups.status, 'expired'),
             eq(pendingSignups.status, 'locked'),
-            eq(pendingSignups.status, 'pending')
+            eq(pendingSignups.status, 'pending'),
+            eq(pendingSignups.status, 'superseded')
           ),
-          lt(pendingSignups.otpExpiresAt, abandonedCutoff)
+          or(
+            lt(pendingSignups.otpExpiresAt, abandonedCutoff),
+            lt(pendingSignups.updatedAt, abandonedCutoff)
+          )
         )
       )
     );
@@ -182,6 +186,59 @@ export async function purgeExpiredPasswordResetTokens(): Promise<void> {
     );
 }
 
+async function isPendingSignupSuperseded(pending: {
+  email: string;
+  status: string;
+  attemptVersion: number;
+}): Promise<boolean> {
+  if (pending.status === 'superseded') return true;
+  const [newer] = await db
+    .select({ id: pendingSignups.id })
+    .from(pendingSignups)
+    .where(
+      and(
+        eq(pendingSignups.email, pending.email),
+        gt(pendingSignups.attemptVersion, pending.attemptVersion)
+      )
+    )
+    .limit(1);
+  return Boolean(newer);
+}
+
+// POST /api/auth/signup/invalidate — Immediately invalidates pending OTP attempt when user edits signup details
+router.post('/signup/invalidate', async (req, res) => {
+  try {
+    const pendingToken = String(req.body?.pendingToken || '').trim().slice(0, 128);
+    const clientAttemptId = String(req.body?.clientAttemptId || '').trim().slice(0, 128);
+
+    if (!pendingToken && !clientAttemptId) {
+      return res.json({ ok: true, invalidated: false });
+    }
+
+    const now = new Date();
+    const matchCond =
+      pendingToken && clientAttemptId
+        ? or(
+            eq(pendingSignups.pendingToken, pendingToken),
+            eq(pendingSignups.clientAttemptId, clientAttemptId)
+          )
+        : pendingToken
+        ? eq(pendingSignups.pendingToken, pendingToken)
+        : eq(pendingSignups.clientAttemptId, clientAttemptId);
+
+    const updated = await db
+      .update(pendingSignups)
+      .set({ status: 'superseded', updatedAt: now })
+      .where(and(eq(pendingSignups.status, 'pending'), matchCond))
+      .returning({ id: pendingSignups.id });
+
+    return res.json({ ok: true, invalidated: updated.length > 0 });
+  } catch (error) {
+    console.error('Signup invalidate error:', (error as Error).message);
+    return res.status(500).json({ error: 'Unable to reset previous signup attempt.' });
+  }
+});
+
 // POST /api/auth/signup/initiate
 router.post('/signup/initiate', async (req, res) => {
   try {
@@ -199,6 +256,9 @@ router.post('/signup/initiate', async (req, res) => {
     const gender = String(req.body?.gender || '').trim().slice(0, 40);
     const dateOfBirth = String(req.body?.dateOfBirth || '').trim().slice(0, 20);
     const bio = String(req.body?.bio || req.body?.description || '').trim().slice(0, 800);
+    const clientAttemptId =
+      String(req.body?.clientAttemptId || '').trim().slice(0, 128) || generateRandomToken(12);
+    const previousPendingToken = String(req.body?.previousPendingToken || '').trim().slice(0, 128);
 
     if (name.length < 2 || name.length > 80) {
       return res.status(400).json({ error: 'Please enter a valid full name (2–80 characters).' });
@@ -232,36 +292,14 @@ router.post('/signup/initiate', async (req, res) => {
       finalUsername = uCheck.normalized;
     }
 
-    const [existingUser] = await db.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
+    const [existingUser] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.email, email))
+      .limit(1);
     if (existingUser) {
       return res.status(409).json({
         error: 'An account with this email is already registered. Please sign in instead.',
-      });
-    }
-
-    // Per-email abuse guard (max 5 initiations in 15 mins; 15s minimum gap between initiate calls)
-    const fifteenMinsAgo = new Date(Date.now() - 15 * 60 * 1000);
-    const [recentCountRow] = await db
-      .select({ value: count() })
-      .from(pendingSignups)
-      .where(and(eq(pendingSignups.email, email), gt(pendingSignups.createdAt, fifteenMinsAgo)));
-
-    if (Number(recentCountRow?.value || 0) >= 5) {
-      return res.status(429).json({
-        error: 'Too many OTP requests for this email. Please wait 15 minutes and try again.',
-      });
-    }
-
-    const [latestPending] = await db
-      .select()
-      .from(pendingSignups)
-      .where(and(eq(pendingSignups.email, email), eq(pendingSignups.status, 'pending')))
-      .orderBy(desc(pendingSignups.lastSentAt))
-      .limit(1);
-
-    if (latestPending && Date.now() - new Date(latestPending.lastSentAt).getTime() < 15 * 1000) {
-      return res.status(429).json({
-        error: 'An OTP was just sent to this email. Please check your inbox or wait a moment.',
       });
     }
 
@@ -273,45 +311,119 @@ router.post('/signup/initiate', async (req, res) => {
       });
     }
 
+    // Compute scrypt hash BEFORE opening the transaction/advisory lock so DB connections are never held during CPU hashing
     const pendingToken = generateRandomToken(24);
     const otpCode = generateNumericOtp(4);
     const otpHash = hashOtpCode(pendingToken, otpCode);
     const passwordHash = await hashPasswordAsync(password);
     const role = isOwnerAdminEmail(email) ? 'admin' : registerAsCreator ? 'creator' : 'user';
     const otpExpiresAt = new Date(Date.now() + OTP_TTL_MS);
+    const fifteenMinsAgo = new Date(Date.now() - 15 * 60 * 1000);
 
-    // Expire any prior pending OTP records for this email before creating a fresh one
-    await db
-      .update(pendingSignups)
-      .set({ status: 'expired', updatedAt: new Date() })
-      .where(and(eq(pendingSignups.email, email), eq(pendingSignups.status, 'pending')));
+    // Atomically lock per-email signup sequence, supersede prior attempts, and mint the newest attemptVersion
+    const txResult = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`signup:${email}`}))`);
 
-    const [createdPending] = await db
-      .insert(pendingSignups)
-      .values({
-        pendingToken,
-        email,
-        username: finalUsername,
-        name,
-        passwordHash,
-        role,
-        profilePayload: {
-          state: state || null,
-          country: country || null,
-          occupationRole: occupationRole || null,
-          gender: gender || null,
-          dateOfBirth: dateOfBirth || null,
-          bio: bio || null,
-        },
-        otpHash,
-        otpExpiresAt,
-        attemptsCount: 0,
-        resendCount: 0,
-        lastSentAt: new Date(),
-        status: 'pending',
-        ipAddress: req.ip || null,
-      })
-      .returning();
+      const [recentCountRow] = await tx
+        .select({ value: count() })
+        .from(pendingSignups)
+        .where(and(eq(pendingSignups.email, email), gt(pendingSignups.createdAt, fifteenMinsAgo)));
+
+      if (Number(recentCountRow?.value || 0) >= 5) {
+        return {
+          status: 429 as const,
+          error: 'Too many OTP requests for this email. Please wait 15 minutes and try again.',
+        };
+      }
+
+      const [latestPending] = await tx
+        .select()
+        .from(pendingSignups)
+        .where(and(eq(pendingSignups.email, email), eq(pendingSignups.status, 'pending')))
+        .orderBy(desc(pendingSignups.attemptVersion))
+        .limit(1);
+
+      const detailsChanged = Boolean(
+        previousPendingToken ||
+          (latestPending &&
+            (latestPending.name !== name ||
+              (latestPending.clientAttemptId && latestPending.clientAttemptId !== clientAttemptId)))
+      );
+
+      if (
+        latestPending &&
+        !detailsChanged &&
+        Date.now() - new Date(latestPending.lastSentAt).getTime() < 15 * 1000
+      ) {
+        return {
+          status: 429 as const,
+          error: 'An OTP was just sent to this email. Please check your inbox or wait a moment.',
+        };
+      }
+
+      const now = new Date();
+      // Immediately supersede any active pending attempts for this email or explicit previousPendingToken
+      await tx
+        .update(pendingSignups)
+        .set({ status: 'superseded', updatedAt: now })
+        .where(
+          and(
+            eq(pendingSignups.status, 'pending'),
+            previousPendingToken
+              ? or(
+                  eq(pendingSignups.email, email),
+                  eq(pendingSignups.pendingToken, previousPendingToken)
+                )
+              : eq(pendingSignups.email, email)
+          )
+        );
+
+      const [maxVerRow] = await tx
+        .select({
+          maxVer: sql<number>`COALESCE(MAX(${pendingSignups.attemptVersion}), 0)::int`,
+        })
+        .from(pendingSignups)
+        .where(eq(pendingSignups.email, email));
+
+      const attemptVersion = Number(maxVerRow?.maxVer || 0) + 1;
+
+      const [createdPending] = await tx
+        .insert(pendingSignups)
+        .values({
+          pendingToken,
+          clientAttemptId,
+          attemptVersion,
+          email,
+          username: finalUsername,
+          name,
+          passwordHash,
+          role,
+          profilePayload: {
+            state: state || null,
+            country: country || null,
+            occupationRole: occupationRole || null,
+            gender: gender || null,
+            dateOfBirth: dateOfBirth || null,
+            bio: bio || null,
+          },
+          otpHash,
+          otpExpiresAt,
+          attemptsCount: 0,
+          resendCount: 0,
+          lastSentAt: now,
+          status: 'pending',
+          ipAddress: req.ip || null,
+        })
+        .returning();
+
+      return { status: 201 as const, createdPending };
+    });
+
+    if (txResult.status !== 201) {
+      return res.status(txResult.status).json({ error: txResult.error });
+    }
+
+    const { createdPending } = txResult;
 
     const emailResult = await sendSignupOtpEmail({
       toEmail: email,
@@ -329,8 +441,43 @@ router.post('/signup/initiate', async (req, res) => {
       });
     }
 
+    // Re-check whether the user changed details or invalidated this attempt while SMTP delivery was in flight
+    const [[freshRow], [maxVerAfter]] = await Promise.all([
+      db
+        .select({ status: pendingSignups.status, attemptVersion: pendingSignups.attemptVersion })
+        .from(pendingSignups)
+        .where(eq(pendingSignups.id, createdPending.id))
+        .limit(1),
+      db
+        .select({
+          maxVer: sql<number>`COALESCE(MAX(${pendingSignups.attemptVersion}), 0)::int`,
+        })
+        .from(pendingSignups)
+        .where(eq(pendingSignups.email, email)),
+    ]);
+
+    const supersededMidFlight =
+      !freshRow ||
+      freshRow.status !== 'pending' ||
+      Number(maxVerAfter?.maxVer || 0) > createdPending.attemptVersion;
+
+    if (supersededMidFlight) {
+      if (freshRow && freshRow.status === 'pending') {
+        await db
+          .update(pendingSignups)
+          .set({ status: 'superseded', updatedAt: new Date() })
+          .where(eq(pendingSignups.id, createdPending.id));
+      }
+      return res.status(409).json({
+        superseded: true,
+        error: 'Your signup details have changed. Please request a new OTP.',
+      });
+    }
+
     return res.status(201).json({
       pendingToken,
+      clientAttemptId,
+      attemptVersion: createdPending.attemptVersion,
       maskedEmail: maskEmailAddress(email),
       email,
       name,
@@ -341,7 +488,7 @@ router.post('/signup/initiate', async (req, res) => {
       message: 'We have sent a 4-digit OTP to your email address.',
     });
   } catch (error) {
-    console.error('Signup initiate error:', error);
+    console.error('Signup initiate error:', (error as Error).message);
     return res.status(500).json({ error: 'Unable to start verification. Please try again.' });
   }
 });
@@ -364,6 +511,24 @@ router.get('/otp/status', async (req, res) => {
       return res.status(404).json({ error: 'Verification session not found or expired.' });
     }
 
+    const superseded = await isPendingSignupSuperseded(pending);
+    if (superseded) {
+      return res.json({
+        status: 'superseded',
+        superseded: true,
+        maskedEmail: maskEmailAddress(pending.email),
+        name: pending.name,
+        expiresAt: new Date(pending.otpExpiresAt).toISOString(),
+        serverTime: new Date().toISOString(),
+        remainingSeconds: 0,
+        attemptsRemaining: 0,
+        maxAttempts: OTP_MAX_ATTEMPTS,
+        canResend: false,
+        resendCount: pending.resendCount,
+        maxResends: OTP_MAX_RESENDS,
+      });
+    }
+
     const nowMs = Date.now();
     const expiresMs = new Date(pending.otpExpiresAt).getTime();
     const remainingSeconds = Math.max(0, Math.ceil((expiresMs - nowMs) / 1000));
@@ -371,6 +536,7 @@ router.get('/otp/status', async (req, res) => {
 
     return res.json({
       status: isExpired && pending.status === 'pending' ? 'expired' : pending.status,
+      superseded: false,
       maskedEmail: maskEmailAddress(pending.email),
       name: pending.name,
       expiresAt: new Date(pending.otpExpiresAt).toISOString(),
@@ -386,7 +552,7 @@ router.get('/otp/status', async (req, res) => {
       maxResends: OTP_MAX_RESENDS,
     });
   } catch (error) {
-    console.error('OTP status error:', error);
+    console.error('OTP status error:', (error as Error).message);
     return res.status(500).json({ error: 'Unable to check verification status.' });
   }
 });
@@ -414,6 +580,14 @@ router.post('/otp/verify', async (req, res) => {
       return res.status(404).json({ error: 'Verification session not found or expired. Please sign up again.' });
     }
 
+    if (await isPendingSignupSuperseded(pending)) {
+      return res.status(409).json({
+        superseded: true,
+        invalidated: true,
+        error: 'Your signup details have changed. This OTP is no longer valid — please request a new OTP.',
+      });
+    }
+
     if (pending.status === 'verified') {
       return res.status(409).json({
         error: 'This account has already been verified. Please sign in.',
@@ -434,7 +608,7 @@ router.post('/otp/verify', async (req, res) => {
         await db
           .update(pendingSignups)
           .set({ status: 'expired', updatedAt: new Date() })
-          .where(eq(pendingSignups.id, pending.id));
+          .where(and(eq(pendingSignups.id, pending.id), eq(pendingSignups.status, 'pending')));
       }
       return res.status(400).json({
         error: 'OTP has expired after 2 minutes. Please click Resend OTP for a new code.',
@@ -468,9 +642,33 @@ router.post('/otp/verify', async (req, res) => {
       });
     }
 
-    // OTP verified — atomically claim pending record & create account inside a transaction
+    // OTP verified — lock per-email signup sequence, ensure latest attempt, and atomically create user
     const createdUserId = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`signup:${pending.email}`}))`);
       const now = new Date();
+
+      const [newerAttempt] = await tx
+        .select({ id: pendingSignups.id })
+        .from(pendingSignups)
+        .where(
+          and(
+            eq(pendingSignups.email, pending.email),
+            gt(pendingSignups.attemptVersion, pending.attemptVersion)
+          )
+        )
+        .limit(1);
+
+      if (newerAttempt) {
+        await tx
+          .update(pendingSignups)
+          .set({ status: 'superseded', updatedAt: now })
+          .where(eq(pendingSignups.id, pending.id));
+        throw Object.assign(
+          new Error('Your signup details have changed. This OTP is no longer valid — please request a new OTP.'),
+          { httpStatus: 409, superseded: true }
+        );
+      }
+
       const [claimed] = await tx
         .update(pendingSignups)
         .set({ status: 'verified', verifiedAt: now, updatedAt: now })
@@ -484,7 +682,7 @@ router.post('/otp/verify', async (req, res) => {
         .returning();
 
       if (!claimed) {
-        throw Object.assign(new Error('Verification session already processed or expired.'), {
+        throw Object.assign(new Error('Verification session already processed, superseded, or expired.'), {
           httpStatus: 409,
         });
       }
@@ -591,14 +789,17 @@ router.post('/otp/verify', async (req, res) => {
       message: 'Email verified successfully. Your account has been created.',
     });
   } catch (error) {
-    const errObj = error as { httpStatus?: number; message?: string; code?: string };
+    const errObj = error as { httpStatus?: number; superseded?: boolean; message?: string; code?: string };
     if (errObj?.httpStatus) {
-      return res.status(errObj.httpStatus).json({ error: errObj.message });
+      return res.status(errObj.httpStatus).json({
+        error: errObj.message,
+        ...(errObj.superseded ? { superseded: true, invalidated: true } : {}),
+      });
     }
     if (errObj?.code === '23505') {
       return res.status(409).json({ error: 'An account with this email already exists.' });
     }
-    console.error('OTP verify error:', error);
+    console.error('OTP verify error:', (error as Error).message);
     return res.status(500).json({ error: 'Unable to verify OTP right now. Please try again.' });
   }
 });
@@ -619,6 +820,14 @@ router.post('/otp/resend', async (req, res) => {
 
     if (!pending) {
       return res.status(404).json({ error: 'Verification session not found. Please sign up again.' });
+    }
+
+    if (await isPendingSignupSuperseded(pending)) {
+      return res.status(409).json({
+        superseded: true,
+        invalidated: true,
+        error: 'Your signup details have changed. Please return to Sign Up and request a new OTP.',
+      });
     }
 
     if (pending.status === 'verified') {
@@ -677,7 +886,7 @@ router.post('/otp/resend', async (req, res) => {
       });
     }
 
-    await db
+    const [updated] = await db
       .update(pendingSignups)
       .set({
         otpHash: newOtpHash,
@@ -688,7 +897,25 @@ router.post('/otp/resend', async (req, res) => {
         status: 'pending',
         updatedAt: new Date(),
       })
-      .where(eq(pendingSignups.id, pending.id));
+      .where(
+        and(
+          eq(pendingSignups.id, pending.id),
+          or(
+            eq(pendingSignups.status, 'pending'),
+            eq(pendingSignups.status, 'expired'),
+            eq(pendingSignups.status, 'locked')
+          )
+        )
+      )
+      .returning({ id: pendingSignups.id });
+
+    if (!updated) {
+      return res.status(409).json({
+        superseded: true,
+        invalidated: true,
+        error: 'Your signup details have changed. Please return to Sign Up and request a new OTP.',
+      });
+    }
 
     return res.json({
       pendingToken: pending.pendingToken,
@@ -700,7 +927,7 @@ router.post('/otp/resend', async (req, res) => {
       message: 'A new 4-digit OTP has been sent to your email.',
     });
   } catch (error) {
-    console.error('OTP resend error:', error);
+    console.error('OTP resend error:', (error as Error).message);
     return res.status(500).json({ error: 'Unable to resend OTP right now.' });
   }
 });

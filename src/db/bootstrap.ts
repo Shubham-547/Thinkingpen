@@ -1,7 +1,7 @@
 import { count, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import { adminSettings, categories, contents, subjects, users } from './schema.ts';
-import { invalidateCatalogCache } from '../lib/cache.ts';
+import { getOrCompute, invalidateCatalogCache } from '../lib/cache.ts';
 import { backfillMissingPublicUids } from '../lib/identity.ts';
 
 const DEFAULT_SETTINGS = [
@@ -12,6 +12,17 @@ const DEFAULT_SETTINGS = [
   { key: 'require_content_approval', value: 'true' },
   { key: 'announcement_banner', value: '' },
 ];
+
+export async function getCachedAdminSettingsMap(): Promise<Record<string, string>> {
+  return getOrCompute('settings:map_v1', 60_000, async () => {
+    const rows = await db.select().from(adminSettings);
+    const map: Record<string, string> = {};
+    for (const r of rows) {
+      map[r.key] = r.value;
+    }
+    return map;
+  });
+}
 
 interface TaxonomyCategory {
   name: string;
@@ -358,6 +369,34 @@ export async function ensureBaselineCatalog(): Promise<void> {
       await db.execute(sql`
         CREATE INDEX IF NOT EXISTS idx_content_view_events_created
         ON content_view_events(created_at)
+      `);
+      await db.execute(sql`
+        ALTER TABLE pending_signups
+        ADD COLUMN IF NOT EXISTS client_attempt_id TEXT
+      `);
+      await db.execute(sql`
+        ALTER TABLE pending_signups
+        ADD COLUMN IF NOT EXISTS attempt_version INTEGER NOT NULL DEFAULT 1
+      `);
+      await db.execute(sql`
+        CREATE INDEX IF NOT EXISTS idx_pending_signups_email_status_ver
+        ON pending_signups(email, status, attempt_version)
+      `);
+      await db.execute(sql`
+        CREATE INDEX IF NOT EXISTS idx_payments_content_status_created
+        ON payments(content_id, status, created_at)
+      `);
+      await db.execute(sql`
+        CREATE INDEX IF NOT EXISTS idx_commission_creator_status_created
+        ON commission_records(creator_id, status, created_at)
+      `);
+      await db.execute(sql`
+        CREATE INDEX IF NOT EXISTS idx_commission_content_status_created
+        ON commission_records(content_id, status, created_at)
+      `);
+      await db.execute(sql`
+        CREATE INDEX IF NOT EXISTS idx_likes_content_created
+        ON likes(content_id, created_at)
       `);
     } catch {
       // Managed Cloud SQL environments apply schema changes via Drizzle UpdateSchema (admin role)

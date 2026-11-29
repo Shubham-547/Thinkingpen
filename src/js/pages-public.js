@@ -567,6 +567,7 @@ function renderHomeMarkup(container, data) {
     activeHomeSearchCleanup = null;
   }
 
+  const cleanupFns = [];
   const heroForm = document.getElementById('hero-search-form');
   const heroInput = document.getElementById('hero-search-input');
   heroForm?.addEventListener('submit', (e) => {
@@ -574,12 +575,13 @@ function renderHomeMarkup(container, data) {
     const q = heroInput?.value.trim() || '';
     window.location.hash = q ? `#/explore?q=${encodeURIComponent(q)}` : '#/explore';
   });
-  attachSmartSearch({
+  const cleanupHeroSearch = attachSmartSearch({
     formEl: heroForm,
     inputEl: heroInput,
     dropdownAlign: 'left',
     minDropdownWidthClass: 'w-full',
   });
+  if (typeof cleanupHeroSearch === 'function') cleanupFns.push(cleanupHeroSearch);
 
   const stickyBar = document.getElementById('home-sticky-search-bar');
   const stickyForm = document.getElementById('home-sticky-search-form');
@@ -589,12 +591,13 @@ function renderHomeMarkup(container, data) {
     const q = stickyInput?.value.trim() || '';
     window.location.hash = q ? `#/explore?q=${encodeURIComponent(q)}` : '#/explore';
   });
-  attachSmartSearch({
+  const cleanupStickySearch = attachSmartSearch({
     formEl: stickyForm,
     inputEl: stickyInput,
     dropdownAlign: 'left',
     minDropdownWidthClass: 'w-full',
   });
+  if (typeof cleanupStickySearch === 'function') cleanupFns.push(cleanupStickySearch);
 
   if (heroForm && stickyBar) {
     if (typeof IntersectionObserver === 'function') {
@@ -612,7 +615,7 @@ function renderHomeMarkup(container, data) {
         { threshold: 0, rootMargin: `-${topOffset}px 0px 0px 0px` }
       );
       io.observe(heroForm);
-      activeHomeSearchCleanup = () => io.disconnect();
+      cleanupFns.push(() => io.disconnect());
     } else {
       const onScroll = () => {
         if (!heroForm.isConnected || !stickyBar.isConnected) {
@@ -624,17 +627,25 @@ function renderHomeMarkup(container, data) {
         stickyBar.classList.toggle('hidden', rect.bottom > topOffset);
       };
       window.addEventListener('scroll', onScroll, { passive: true });
-      activeHomeSearchCleanup = () => window.removeEventListener('scroll', onScroll);
+      cleanupFns.push(() => window.removeEventListener('scroll', onScroll));
     }
   }
+
+  activeHomeSearchCleanup = () => {
+    for (const fn of cleanupFns) {
+      try {
+        fn();
+      } catch {}
+    }
+  };
 }
 
-async function loadHomePersonalizedSections() {
+async function loadHomePersonalizedSections(isStale = () => false) {
   const slot = document.getElementById('home-personalized-slot');
   if (!slot || !store.user) return;
   try {
     const rec = await apiFetch('/api/recommendations?limit=4');
-    if (!slot.isConnected) return;
+    if (isStale() || !slot.isConnected) return;
     const cw = Array.isArray(rec.continueWatching) ? rec.continueWatching : [];
     const items = rec.personalized && Array.isArray(rec.items) ? rec.items : [];
     if (cw.length === 0 && items.length === 0) return;
@@ -674,11 +685,11 @@ async function loadHomePersonalizedSections() {
   } catch {}
 }
 
-export async function renderHomePage(container) {
+export async function renderHomePage(container, { isStale = () => false } = {}) {
   const cached = getCachedHomeSnapshot();
   if (cached) {
     renderHomeMarkup(container, cached);
-    loadHomePersonalizedSections();
+    loadHomePersonalizedSections(isStale);
   } else {
     container.innerHTML = `
       <div class="bg-gradient-to-b from-[#dceaff] via-[#eef4ff] to-[#f4f7ff] dark:from-[#0b152b] dark:via-[#0e182e] dark:to-[#0B1120] py-5">
@@ -706,9 +717,11 @@ export async function renderHomePage(container) {
   try {
     const data = await apiFetch('/api/catalog/home');
     saveHomeSnapshot(data);
+    if (isStale() || !container.isConnected) return;
     renderHomeMarkup(container, data);
-    loadHomePersonalizedSections();
+    loadHomePersonalizedSections(isStale);
   } catch (err) {
+    if (isStale() || !container.isConnected) return;
     if (!cached) {
       container.innerHTML = `
         <div class="max-w-3xl mx-auto px-4 py-16 text-center">
@@ -721,7 +734,7 @@ export async function renderHomePage(container) {
   }
 }
 
-export async function renderExplorePage(container, preset = {}) {
+export async function renderExplorePage(container, preset = {}, { isStale = () => false } = {}) {
   cleanupExploreObservers();
 
   const hashQuery = window.location.hash.includes('?')
@@ -1233,7 +1246,7 @@ export async function renderExplorePage(container, preset = {}) {
         signal: activeAbort?.signal,
       });
 
-      if (myFetchId !== activeFetchId) return;
+      if (myFetchId !== activeFetchId || isStale() || !grid.isConnected) return;
 
       if (typeof res.total === 'number') {
         totalCount = res.total;
@@ -1332,7 +1345,7 @@ export async function renderExplorePage(container, preset = {}) {
       renderFeedFooter('');
       persistCurrentState();
     } catch (err) {
-      if (err?.name === 'AbortError' || myFetchId !== activeFetchId) return;
+      if (err?.name === 'AbortError' || myFetchId !== activeFetchId || isStale() || !grid.isConnected) return;
       if (isInitial) {
         grid.innerHTML = `<div class="col-span-full p-6 rounded-xl border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-sm">${esc(err.message)}</div>`;
       } else {
@@ -1626,11 +1639,12 @@ export async function renderExplorePage(container, preset = {}) {
   await loadNextBatch(true);
 }
 
-export async function renderCategoriesPage(container) {
+export async function renderCategoriesPage(container, { isStale = () => false } = {}) {
   container.innerHTML = `<div class="max-w-7xl mx-auto px-4 py-12 text-sm text-slate-500">Loading categories...</div>`;
   try {
     const data = await apiFetch('/api/catalog/categories');
     store.categories = data.categories || [];
+    if (isStale() || !container.isConnected) return;
     container.innerHTML = `
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
         <div class="mb-10 max-w-2xl">
@@ -1681,14 +1695,16 @@ export async function renderCategoriesPage(container) {
       </div>
     `;
   } catch (err) {
+    if (isStale() || !container.isConnected) return;
     container.innerHTML = `<div class="max-w-3xl mx-auto p-12 text-red-600">${esc(err.message)}</div>`;
   }
 }
 
-export async function renderCreatorsDirectoryPage(container) {
+export async function renderCreatorsDirectoryPage(container, { isStale = () => false } = {}) {
   container.innerHTML = `<div class="max-w-7xl mx-auto px-4 py-12 text-sm text-slate-500">Loading creators...</div>`;
   try {
     const data = await apiFetch('/api/catalog/creators');
+    if (isStale() || !container.isConnected) return;
     container.innerHTML = `
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
         <div class="flex flex-wrap items-end justify-between gap-4 mb-10">
@@ -1731,14 +1747,16 @@ export async function renderCreatorsDirectoryPage(container) {
       </div>
     `;
   } catch (err) {
+    if (isStale() || !container.isConnected) return;
     container.innerHTML = `<div class="max-w-3xl mx-auto p-12 text-red-600">${esc(err.message)}</div>`;
   }
 }
 
-export async function renderCreatorPublicProfilePage(container, creatorId) {
+export async function renderCreatorPublicProfilePage(container, creatorId, { isStale = () => false } = {}) {
   container.innerHTML = `<div class="max-w-7xl mx-auto px-4 py-12 text-sm text-slate-500">Loading creator profile...</div>`;
   try {
     const data = await apiFetch(`/api/catalog/creators/${creatorId}`);
+    if (isStale() || !container.isConnected) return;
     const cr = data.creator;
     let isFollowing = Boolean(data.isFollowing);
     let followers = Number(cr.followerCount || 0);
@@ -1808,6 +1826,7 @@ export async function renderCreatorPublicProfilePage(container, creatorId) {
       }
     });
   } catch (err) {
+    if (isStale() || !container.isConnected) return;
     container.innerHTML = `<div class="max-w-3xl mx-auto p-12 text-red-600">${esc(err.message)}</div>`;
   }
 }

@@ -27,7 +27,28 @@ const PORT = Number(process.env.PORT) || 3000;
  * dramatically cutting bandwidth (up to 95%+) without changing image URLs.
  */
 function createImageNegotiationMiddleware(baseDir: string) {
-  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+  const siblingExistsCache = new Map<string, boolean>();
+  const resolvedBase = path.resolve(baseDir);
+
+  async function checkFileExists(filePath: string): Promise<boolean> {
+    const cached = siblingExistsCache.get(filePath);
+    if (cached !== undefined) return cached;
+    let exists = false;
+    try {
+      await fs.promises.access(filePath, fs.constants.R_OK);
+      exists = true;
+    } catch {
+      exists = false;
+    }
+    if (siblingExistsCache.size >= 1000) {
+      const firstKey = siblingExistsCache.keys().next().value;
+      if (firstKey) siblingExistsCache.delete(firstKey);
+    }
+    siblingExistsCache.set(filePath, exists);
+    return exists;
+  }
+
+  return async (req: express.Request, res: express.Response, next: express.NextFunction) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return next();
     const ext = path.extname(req.path).toLowerCase();
     if (!['.png', '.jpg', '.jpeg'].includes(ext)) return next();
@@ -35,7 +56,7 @@ function createImageNegotiationMiddleware(baseDir: string) {
     const accept = String(req.headers.accept || '').toLowerCase();
     const cleanRel = req.path.replace(/^\/+/, '');
     const origPath = path.resolve(baseDir, cleanRel);
-    if (!origPath.startsWith(path.resolve(baseDir))) return next();
+    if (!origPath.startsWith(resolvedBase)) return next();
 
     const stem = origPath.slice(0, -ext.length);
     const candidates: Array<{ file: string; mime: string }> = [];
@@ -47,7 +68,7 @@ function createImageNegotiationMiddleware(baseDir: string) {
     }
 
     for (const c of candidates) {
-      if (fs.existsSync(c.file)) {
+      if (await checkFileExists(c.file)) {
         res.setHeader('Content-Type', c.mime);
         res.setHeader('Vary', 'Accept');
         res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');

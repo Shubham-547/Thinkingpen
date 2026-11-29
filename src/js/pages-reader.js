@@ -38,7 +38,7 @@ export function cleanupReaderProgress() {
   if (bar) bar.remove();
 }
 
-export async function renderContentDetailPage(container, slug) {
+export async function renderContentDetailPage(container, slug, { isStale = () => false } = {}) {
   cleanupReaderProgress();
   container.innerHTML = `<div class="max-w-6xl mx-auto px-4 py-14 text-sm text-slate-500">Loading publication...</div>`;
 
@@ -48,10 +48,12 @@ export async function renderContentDetailPage(container, slug) {
       ? `/api/catalog/contents/${encodeURIComponent(slug)}?src=${encodeURIComponent(prevHash)}`
       : `/api/catalog/contents/${encodeURIComponent(slug)}`;
     const data = await apiFetch(detailUrl);
+    if (isStale() || !container.isConnected) return;
     const c = data.content;
     const creator = data.creator;
     const files = data.files || [];
     const authToken = await getAuthToken();
+    if (isStale() || !container.isConnected) return;
 
     setTrackedContent(c.id, c.title);
 
@@ -1017,6 +1019,7 @@ export async function renderContentDetailPage(container, slug) {
     }
     loadReaderRecommendations(c.id, data.related || []);
   } catch (err) {
+    if (isStale() || !container.isConnected) return;
     container.innerHTML = `
       <div class="max-w-3xl mx-auto px-4 py-16 text-center">
         <h2 class="font-display text-2xl font-semibold mb-2">Publication unavailable</h2>

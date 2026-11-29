@@ -5,8 +5,8 @@ import { Router } from 'express';
 import multer from 'multer';
 import { and, asc, count, desc, eq, ilike, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
+import { getCachedAdminSettingsMap } from '../db/bootstrap.ts';
 import {
-  adminSettings,
   auditLogs,
   categories,
   comments,
@@ -268,7 +268,7 @@ router.get('/dashboard', requireAuth, requireCreator, async (req: AuthRequest, r
       myCommissions,
       myWithdrawals,
       myTransactions,
-      settingsRows,
+      settingsMap,
     ] = await Promise.all([
       db.select().from(creatorWallets).where(eq(creatorWallets.creatorId, creatorId)).limit(1),
       db.select().from(creatorProfiles).where(eq(creatorProfiles.userId, creatorId)).limit(1),
@@ -346,7 +346,7 @@ router.get('/dashboard', requireAuth, requireCreator, async (req: AuthRequest, r
         .where(eq(transactions.creatorId, creatorId))
         .orderBy(desc(transactions.createdAt))
         .limit(100),
-      db.select().from(adminSettings),
+      getCachedAdminSettingsMap(),
     ]);
 
     let wallet = walletRows[0];
@@ -366,8 +366,6 @@ router.get('/dashboard', requireAuth, requireCreator, async (req: AuthRequest, r
     }
 
     const profile = profileRows[0];
-    const settingsMap: Record<string, string> = {};
-    for (const s of settingsRows) settingsMap[s.key] = s.value;
 
     const effectiveCommissionRate = profile?.customCommissionRate
       ? Number(profile.customCommissionRate)
@@ -529,7 +527,7 @@ router.get('/overview', requireAuth, requireCreator, async (req: AuthRequest, re
       userRows,
       profileRows,
       walletRows,
-      settingsRows,
+      settingsMap,
       contentAggResult,
       commissionAggResult,
       downloadWindowResult,
@@ -556,7 +554,7 @@ router.get('/overview', requireAuth, requireCreator, async (req: AuthRequest, re
         .limit(1),
       db.select().from(creatorProfiles).where(eq(creatorProfiles.userId, creatorId)).limit(1),
       db.select().from(creatorWallets).where(eq(creatorWallets.creatorId, creatorId)).limit(1),
-      db.select().from(adminSettings),
+      getCachedAdminSettingsMap(),
       db.execute(sql`
         SELECT
           COUNT(*) FILTER (WHERE deleted_at IS NULL)::int AS total_count,
@@ -759,8 +757,6 @@ router.get('/overview', requireAuth, requireCreator, async (req: AuthRequest, re
     }
 
     const profile = profileRows[0] || null;
-    const settingsMap: Record<string, string> = {};
-    for (const s of settingsRows) settingsMap[s.key] = s.value;
 
     const effectiveCommissionRate = profile?.customCommissionRate
       ? Number(profile.customCommissionRate)
@@ -2595,12 +2591,8 @@ router.post('/contents/:id/publish', requireAuth, requireCreator, async (req: Au
       });
     }
 
-    const [approvalSetting] = await db
-      .select()
-      .from(adminSettings)
-      .where(eq(adminSettings.key, 'require_content_approval'))
-      .limit(1);
-    const requireApproval = approvalSetting?.value !== 'false';
+    const settingsMap = await getCachedAdminSettingsMap();
+    const requireApproval = settingsMap.require_content_approval !== 'false';
 
     const now = new Date();
     const nextStatus = !requireApproval || req.user!.role === 'admin' ? 'approved' : 'pending';
@@ -2752,13 +2744,8 @@ router.post('/contents', requireAuth, requireCreator, async (req: AuthRequest, r
       });
     }
 
-    const [approvalSetting] = await db
-      .select()
-      .from(adminSettings)
-      .where(eq(adminSettings.key, 'require_content_approval'))
-      .limit(1);
-
-    const requireApproval = approvalSetting?.value !== 'false';
+    const settingsMap = await getCachedAdminSettingsMap();
+    const requireApproval = settingsMap.require_content_approval !== 'false';
     let status: string = 'draft';
     let publishedAt: Date | null = null;
     if (submitAction === 'submit') {
@@ -3017,12 +3004,8 @@ router.put('/contents/:id', requireAuth, requireCreator, async (req: AuthRequest
       }
     }
 
-    const [approvalSetting] = await db
-      .select()
-      .from(adminSettings)
-      .where(eq(adminSettings.key, 'require_content_approval'))
-      .limit(1);
-    const requireApproval = approvalSetting?.value !== 'false';
+    const settingsMap = await getCachedAdminSettingsMap();
+    const requireApproval = settingsMap.require_content_approval !== 'false';
 
     const existingExternalVideos =
       req.body?.externalVideoUrl !== undefined
@@ -4123,12 +4106,8 @@ router.post('/withdrawals', requireAuth, requireCreator, async (req: AuthRequest
     const creatorId = req.user!.id;
     const requestedAmount = Number(req.body?.amountInr);
 
-    const [minRow] = await db
-      .select()
-      .from(adminSettings)
-      .where(eq(adminSettings.key, 'min_withdrawal_inr'))
-      .limit(1);
-    const minWithdrawal = Number(minRow?.value || 100);
+    const settingsMap = await getCachedAdminSettingsMap();
+    const minWithdrawal = Number(settingsMap.min_withdrawal_inr || 100);
 
     if (Number.isNaN(requestedAmount) || requestedAmount < minWithdrawal) {
       return res.status(400).json({

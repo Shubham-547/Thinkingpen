@@ -83,6 +83,12 @@ export function invalidateCache(prefix?: string): void {
 
 export function invalidateCatalogCache(): void {
   invalidateCache('catalog:');
+  invalidateCache('search:');
+}
+
+export function invalidateSettingsCache(): void {
+  invalidateCache('settings:');
+  invalidateCache('catalog:home');
 }
 
 export function getCacheStats() {

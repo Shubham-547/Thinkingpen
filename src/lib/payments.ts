@@ -12,6 +12,7 @@ import {
   purchases,
   transactions,
 } from '../db/schema.ts';
+import { getCachedAdminSettingsMap } from '../db/bootstrap.ts';
 
 export interface GatewayConfig {
   provider: 'razorpay';
@@ -259,13 +260,8 @@ export async function resolveCommissionRate(contentId: number, creatorId: number
     return { rate: val, source: 'creator' };
   }
 
-  const [settingRow] = await db
-    .select({ value: adminSettings.value })
-    .from(adminSettings)
-    .where(eq(adminSettings.key, 'default_commission_rate'))
-    .limit(1);
-
-  const defaultRate = clampCommission(Number(settingRow?.value || 10));
+  const settingsMap = await getCachedAdminSettingsMap();
+  const defaultRate = clampCommission(Number(settingsMap.default_commission_rate || 10));
   return { rate: defaultRate, source: 'platform' };
 }
 

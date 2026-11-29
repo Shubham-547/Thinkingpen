@@ -7,8 +7,19 @@ export interface EmailSendResult {
   note: string;
 }
 
+function isLoadTestMailMockEnabled(): boolean {
+  if (process.env.ENABLE_LOAD_TEST_MAIL_MOCK !== '1' || process.env.OTP_TEST_MODE !== 'mock') {
+    return false;
+  }
+  const dbUrl = String(process.env.DATABASE_URL || '');
+  if (dbUrl.includes('dpg-dbuogom7bikc73aipjkg')) {
+    return false;
+  }
+  return true;
+}
+
 export function isMailerConfigured(): boolean {
-  return Boolean(process.env.SMTP_USER && process.env.SMTP_PASS);
+  return isLoadTestMailMockEnabled() || Boolean(process.env.SMTP_USER && process.env.SMTP_PASS);
 }
 
 function createTransporter() {
@@ -205,6 +216,15 @@ export async function sendSignupOtpEmail(params: {
   otpCode: string;
   expiresMinutes?: number;
 }): Promise<EmailSendResult> {
+  if (isLoadTestMailMockEnabled()) {
+    return {
+      sent: true,
+      configured: true,
+      provider: 'staging-mock',
+      note: 'Suppressed real email delivery in controlled staging mock mode.',
+    };
+  }
+
   const transporter = createTransporter();
   if (!transporter) {
     return {

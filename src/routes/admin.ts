@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { and, asc, count, desc, eq, gte, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { invalidateCatalogCache } from '../lib/cache.ts';
+import { invalidateCatalogCache, invalidateSettingsCache } from '../lib/cache.ts';
 import { syncContentEmbedding } from '../lib/embeddings.ts';
 import {
   adminSettings,
@@ -1868,6 +1868,7 @@ router.put('/settings', async (req: AuthRequest, res) => {
     }
 
     await logAudit(req.user!.id, 'update_settings', 'admin_settings', null, updates, req.ip);
+    invalidateSettingsCache();
     invalidateCatalogCache();
     return res.json({ message: 'Platform settings saved.' });
   } catch (error) {

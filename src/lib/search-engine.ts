@@ -907,20 +907,26 @@ export async function getSmartSuggestions(rawQ: string, userId?: number) {
   const qNorm = normalizeEduQuery(rawQ);
   const tokens = tokenizeEdu(qNorm, true);
 
-  const [userSignals, popularHistoryRows, catRows, subjRows] = await Promise.all([
+  const [userSignals, suggestionsMeta] = await Promise.all([
     getUserPersonalizationSignals(userId),
-    db
-      .select({
-        query: userSearchHistory.query,
-        cnt: sql<number>`COUNT(*)::int`,
-      })
-      .from(userSearchHistory)
-      .groupBy(userSearchHistory.query)
-      .orderBy(desc(sql`COUNT(*)`))
-      .limit(8),
-    db.select().from(categories),
-    db.select().from(subjects),
+    getOrCompute('search:suggestions_meta_v1', 45_000, async () => {
+      const [popularHistoryRows, catRows, subjRows] = await Promise.all([
+        db
+          .select({
+            query: userSearchHistory.query,
+            cnt: sql<number>`COUNT(*)::int`,
+          })
+          .from(userSearchHistory)
+          .groupBy(userSearchHistory.query)
+          .orderBy(desc(sql`COUNT(*)`))
+          .limit(8),
+        db.select().from(categories),
+        db.select().from(subjects),
+      ]);
+      return { popularHistoryRows, catRows, subjRows };
+    }),
   ]);
+  const { popularHistoryRows, catRows, subjRows } = suggestionsMeta;
 
   const recentSearches = userSignals.personalizationEnabled
     ? userSignals.recentQueries.filter((rq) =>
