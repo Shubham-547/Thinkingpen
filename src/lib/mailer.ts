@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import { getTrustedAppBaseUrl } from './security.ts';
 
 export interface EmailSendResult {
   sent: boolean;
@@ -19,18 +20,41 @@ function isLoadTestMailMockEnabled(): boolean {
 }
 
 export function isMailerConfigured(): boolean {
-  return isLoadTestMailMockEnabled() || Boolean(process.env.SMTP_USER && process.env.SMTP_PASS);
+  if (isLoadTestMailMockEnabled()) return true;
+  if (process.env.BREVO_API_KEY?.trim() || process.env.RESEND_API_KEY?.trim()) return true;
+  return Boolean(process.env.SMTP_USER?.trim() && process.env.SMTP_PASS?.trim());
+}
+
+function parseFromHeader(rawFrom: string, fallbackEmail: string): { name: string; email: string } {
+  const trimmed = String(rawFrom || '').trim();
+  const match = trimmed.match(/^(?:"?([^"<]+)"?\s*)?<([^>\s]+@[^>\s]+)>$/);
+  if (match) {
+    return {
+      name: (match[1] || 'ScholarPress').trim(),
+      email: match[2].trim(),
+    };
+  }
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+    return { name: 'ScholarPress', email: trimmed };
+  }
+  return { name: 'ScholarPress', email: fallbackEmail };
 }
 
 function createTransporter() {
   const user = process.env.SMTP_USER?.trim();
-  const pass = process.env.SMTP_PASS?.trim();
+  let pass = process.env.SMTP_PASS?.trim();
   if (!user || !pass) return null;
 
   const host = process.env.SMTP_HOST?.trim() || 'smtp.gmail.com';
-  const port = Number(process.env.SMTP_PORT || 465);
+  // Google displays 16-character App Passwords in 4-char space-separated groups; normalize if pasted with spaces
+  if (host.toLowerCase().includes('gmail.com') && /^[a-z0-9 ]+$/i.test(pass) && pass.replace(/\s+/g, '').length === 16) {
+    pass = pass.replace(/\s+/g, '');
+  }
+
+  const parsedPort = Number(String(process.env.SMTP_PORT || '465').trim());
+  const port = Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : 465;
   const secure = process.env.SMTP_SECURE
-    ? process.env.SMTP_SECURE === 'true'
+    ? process.env.SMTP_SECURE.trim().toLowerCase() === 'true'
     : port === 465;
 
   return nodemailer.createTransport({
@@ -38,7 +62,167 @@ function createTransporter() {
     port,
     secure,
     auth: { user, pass },
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 15_000,
   });
+}
+
+async function dispatchEmail(params: {
+  from: string;
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+}): Promise<EmailSendResult> {
+  const fallbackFromEmail =
+    process.env.SMTP_USER?.trim() || process.env.ADMIN_EMAIL?.trim() || 'no-reply@scholarpress.app';
+  const parsedFrom = parseFromHeader(params.from, fallbackFromEmail);
+
+  let lastFailure: EmailSendResult | null = null;
+
+  // 1. Brevo HTTP API (Port 443 — bypasses Render Free tier outbound SMTP block)
+  const brevoKey = process.env.BREVO_API_KEY?.trim();
+  if (brevoKey) {
+    try {
+      const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'accept': 'application/json',
+          'content-type': 'application/json',
+          'api-key': brevoKey,
+        },
+        body: JSON.stringify({
+          sender: { name: parsedFrom.name, email: parsedFrom.email },
+          to: [{ email: params.to }],
+          subject: params.subject,
+          htmlContent: params.html,
+          textContent: params.text,
+        }),
+        signal: AbortSignal.timeout(12_000),
+      });
+      const data = (await resp.json().catch(() => ({}))) as { messageId?: string; message?: string };
+      if (resp.ok) {
+        return {
+          sent: true,
+          configured: true,
+          provider: 'brevo-api',
+          note: `Email delivered to ${params.to} via Brevo API (Message ID: ${data.messageId || 'sent'}).`,
+        };
+      }
+      const errMsg = data?.message || `HTTP ${resp.status}`;
+      console.error('Brevo API email error:', errMsg);
+      lastFailure = {
+        sent: false,
+        configured: true,
+        provider: 'brevo-api',
+        note: `Brevo API error: ${errMsg}`,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Brevo API request failed';
+      console.error('Brevo API request failed:', msg);
+      lastFailure = {
+        sent: false,
+        configured: true,
+        provider: 'brevo-api',
+        note: `Brevo API error: ${msg}`,
+      };
+    }
+  }
+
+  // 2. Resend HTTP API (Port 443 — bypasses Render Free tier outbound SMTP block)
+  const resendKey = process.env.RESEND_API_KEY?.trim();
+  if (resendKey) {
+    try {
+      const resp = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: params.from,
+          to: [params.to],
+          subject: params.subject,
+          html: params.html,
+          text: params.text,
+        }),
+        signal: AbortSignal.timeout(12_000),
+      });
+      const data = (await resp.json().catch(() => ({}))) as { id?: string; message?: string };
+      if (resp.ok) {
+        return {
+          sent: true,
+          configured: true,
+          provider: 'resend-api',
+          note: `Email delivered to ${params.to} via Resend API (ID: ${data.id || 'sent'}).`,
+        };
+      }
+      const errMsg = data?.message || `HTTP ${resp.status}`;
+      console.error('Resend API email error:', errMsg);
+      lastFailure = {
+        sent: false,
+        configured: true,
+        provider: 'resend-api',
+        note: `Resend API error: ${errMsg}`,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Resend API request failed';
+      console.error('Resend API request failed:', msg);
+      lastFailure = {
+        sent: false,
+        configured: true,
+        provider: 'resend-api',
+        note: `Resend API error: ${msg}`,
+      };
+    }
+  }
+
+  // 3. Direct SMTP (Nodemailer) — works on Cloud Run / VPS / Paid Render; blocked on Render Free tier (ports 25/465/587)
+  const transporter = createTransporter();
+  if (!transporter) {
+    return (
+      lastFailure || {
+        sent: false,
+        configured: false,
+        provider: 'smtp',
+        note: 'Email transport is not configured (set BREVO_API_KEY, RESEND_API_KEY, or SMTP_USER/SMTP_PASS).',
+      }
+    );
+  }
+
+  try {
+    const info = await transporter.sendMail({
+      from: params.from,
+      to: params.to,
+      subject: params.subject,
+      text: params.text,
+      html: params.html,
+    });
+    return {
+      sent: true,
+      configured: true,
+      provider: 'smtp',
+      note: `Email delivered to ${params.to} (Message ID: ${info.messageId || 'sent'}).`,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'SMTP delivery failed';
+    const isTimeout = /timeout|ETIMEDOUT|Greeting never received|ECONNREFUSED/i.test(msg);
+    if (isTimeout && process.env.RENDER) {
+      console.error(
+        'SMTP delivery timed out on Render. Note: Render Free web services block outbound SMTP ports 25, 465, and 587. Configure BREVO_API_KEY or RESEND_API_KEY (HTTPS port 443) or upgrade the Render instance.',
+        msg
+      );
+    } else {
+      console.error('SMTP delivery failed:', msg);
+    }
+    return {
+      sent: false,
+      configured: true,
+      provider: 'smtp',
+      note: `SMTP error: ${msg}`,
+    };
+  }
 }
 
 function escapeHtml(raw: string): string {
@@ -50,6 +234,17 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function getEmailBrandLogoHtml(): string {
+  const baseUrl = getTrustedAppBaseUrl();
+  if (!baseUrl.startsWith('https://')) return '';
+  const logoUrl = escapeHtml(`${baseUrl}/scholarpress-app-icon.png`);
+  return `
+    <div style="margin: 0 auto 12px auto; width: 64px; height: 64px; border-radius: 50%; background-color: #FFFFFF; padding: 6px; box-shadow: 0 6px 16px rgba(10, 22, 71, 0.25); display: inline-block; overflow: hidden;">
+      <img src="${logoUrl}" alt="ScholarPress" width="52" height="52" style="display: block; width: 52px; height: 52px; border-radius: 50%; object-fit: contain;" />
+    </div>
+  `;
+}
+
 export async function sendAccountDeletedEmail(params: {
   toEmail: string;
   userName: string;
@@ -57,13 +252,12 @@ export async function sendAccountDeletedEmail(params: {
   reason: string;
   deletedAt?: Date;
 }): Promise<EmailSendResult> {
-  const transporter = createTransporter();
-  if (!transporter) {
+  if (!isMailerConfigured()) {
     return {
       sent: false,
       configured: false,
       provider: 'smtp',
-      note: 'SMTP_USER / SMTP_PASS not configured in environment. Deletion reason was logged in the database and will display on login attempts.',
+      note: 'Email transport not configured in environment. Deletion reason was logged in the database and will display on login attempts.',
     };
   }
 
@@ -115,30 +309,13 @@ export async function sendAccountDeletedEmail(params: {
     </div>
   `;
 
-  try {
-    const info = await transporter.sendMail({
-      from,
-      to: params.toEmail,
-      subject,
-      text,
-      html,
-    });
-    return {
-      sent: true,
-      configured: true,
-      provider: 'smtp',
-      note: `Email delivered to ${params.toEmail} (Message ID: ${info.messageId || 'sent'}).`,
-    };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'SMTP delivery failed';
-    console.error('Failed to send account deleted email:', msg);
-    return {
-      sent: false,
-      configured: true,
-      provider: 'smtp',
-      note: `SMTP error: ${msg}`,
-    };
-  }
+  return dispatchEmail({
+    from,
+    to: params.toEmail,
+    subject,
+    text,
+    html,
+  });
 }
 
 export async function sendAccountBlockedEmail(params: {
@@ -148,13 +325,12 @@ export async function sendAccountBlockedEmail(params: {
   reason: string;
   blockedUntil: Date | null;
 }): Promise<EmailSendResult> {
-  const transporter = createTransporter();
-  if (!transporter) {
+  if (!isMailerConfigured()) {
     return {
       sent: false,
       configured: false,
       provider: 'smtp',
-      note: 'SMTP not configured — block reason is saved and shown directly when the user tries to sign in.',
+      note: 'Email transport not configured — block reason is saved and shown directly when the user tries to sign in.',
     };
   }
 
@@ -186,28 +362,13 @@ export async function sendAccountBlockedEmail(params: {
     </div>
   `;
 
-  try {
-    await transporter.sendMail({
-      from,
-      to: params.toEmail,
-      subject,
-      html,
-      text: `Hello ${params.userName},\n\nYour ScholarPress account has been ${params.status}.\nReason: ${params.reason}\nDuration: ${durationLabel}\n\n— ScholarPress Administration`,
-    });
-    return {
-      sent: true,
-      configured: true,
-      provider: 'smtp',
-      note: `Restriction notice emailed to ${params.toEmail}.`,
-    };
-  } catch (err) {
-    return {
-      sent: false,
-      configured: true,
-      provider: 'smtp',
-      note: `SMTP error: ${err instanceof Error ? err.message : 'delivery failed'}`,
-    };
-  }
+  return dispatchEmail({
+    from,
+    to: params.toEmail,
+    subject,
+    html,
+    text: `Hello ${params.userName},\n\nYour ScholarPress account has been ${params.status}.\nReason: ${params.reason}\nDuration: ${durationLabel}\n\n— ScholarPress Administration`,
+  });
 }
 
 export async function sendSignupOtpEmail(params: {
@@ -225,13 +386,12 @@ export async function sendSignupOtpEmail(params: {
     };
   }
 
-  const transporter = createTransporter();
-  if (!transporter) {
+  if (!isMailerConfigured()) {
     return {
       sent: false,
       configured: false,
       provider: 'smtp',
-      note: 'SMTP credentials (SMTP_HOST, SMTP_USER, SMTP_PASS) are not configured on the server.',
+      note: 'Email credentials (BREVO_API_KEY, RESEND_API_KEY, or SMTP_USER/SMTP_PASS) are not configured on the server.',
     };
   }
 
@@ -258,6 +418,7 @@ export async function sendSignupOtpEmail(params: {
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; background-color: #EEF4FF; padding: 28px 14px; color: #0A1E44;">
       <div style="max-width: 560px; margin: 0 auto; background-color: #FFFFFF; border-radius: 18px; overflow: hidden; border: 1px solid #DCE6F7; box-shadow: 0 12px 30px rgba(10, 30, 68, 0.08);">
         <div style="background: linear-gradient(135deg, #0A1647 0%, #0F52FC 100%); padding: 26px 28px; text-align: center; color: #FFFFFF;">
+          ${getEmailBrandLogoHtml()}
           <div style="font-size: 24px; font-weight: 800; letter-spacing: -0.3px;">ScholarPress</div>
           <div style="font-size: 13px; color: #DBEAFE; margin-top: 4px; font-weight: 500;">Your Knowledge, Our Mission</div>
         </div>
@@ -295,30 +456,13 @@ export async function sendSignupOtpEmail(params: {
     </div>
   `;
 
-  try {
-    const info = await transporter.sendMail({
-      from,
-      to: params.toEmail,
-      subject,
-      text,
-      html,
-    });
-    return {
-      sent: true,
-      configured: true,
-      provider: 'smtp',
-      note: `OTP email sent to ${params.toEmail} (Message ID: ${info.messageId || 'sent'}).`,
-    };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'SMTP delivery failed';
-    console.error('Failed to send signup OTP email:', msg);
-    return {
-      sent: false,
-      configured: true,
-      provider: 'smtp',
-      note: `SMTP error: ${msg}`,
-    };
-  }
+  return dispatchEmail({
+    from,
+    to: params.toEmail,
+    subject,
+    text,
+    html,
+  });
 }
 
 export async function sendPasswordResetEmail(params: {
@@ -327,13 +471,12 @@ export async function sendPasswordResetEmail(params: {
   resetUrl: string;
   expiresMinutes?: number;
 }): Promise<EmailSendResult> {
-  const transporter = createTransporter();
-  if (!transporter) {
+  if (!isMailerConfigured()) {
     return {
       sent: false,
       configured: false,
       provider: 'smtp',
-      note: 'SMTP credentials (SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASS) are not configured on the server.',
+      note: 'Email credentials (BREVO_API_KEY, RESEND_API_KEY, or SMTP_USER/SMTP_PASS) are not configured on the server.',
     };
   }
 
@@ -362,6 +505,7 @@ export async function sendPasswordResetEmail(params: {
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; background-color: #EEF4FF; padding: 30px 14px; color: #0A1E44;">
       <div style="max-width: 560px; margin: 0 auto; background-color: #FFFFFF; border-radius: 18px; overflow: hidden; border: 1px solid #DCE6F7; box-shadow: 0 12px 30px rgba(10, 30, 68, 0.08);">
         <div style="background: linear-gradient(135deg, #0A1647 0%, #0F52FC 100%); padding: 28px 28px; text-align: center; color: #FFFFFF;">
+          ${getEmailBrandLogoHtml()}
           <div style="font-size: 25px; font-weight: 800; letter-spacing: -0.3px;">ScholarPress</div>
           <div style="font-size: 13px; color: #DBEAFE; margin-top: 4px; font-weight: 500;">Your Knowledge, Our Mission</div>
         </div>
@@ -415,30 +559,13 @@ export async function sendPasswordResetEmail(params: {
     </div>
   `;
 
-  try {
-    const info = await transporter.sendMail({
-      from,
-      to: params.toEmail,
-      subject,
-      text,
-      html,
-    });
-    return {
-      sent: true,
-      configured: true,
-      provider: 'smtp',
-      note: `Password reset email sent (Message ID: ${info.messageId || 'sent'}).`,
-    };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'SMTP delivery failed';
-    console.error('Failed to send password reset email:', msg);
-    return {
-      sent: false,
-      configured: true,
-      provider: 'smtp',
-      note: `SMTP error: ${msg}`,
-    };
-  }
+  return dispatchEmail({
+    from,
+    to: params.toEmail,
+    subject,
+    text,
+    html,
+  });
 }
 
 

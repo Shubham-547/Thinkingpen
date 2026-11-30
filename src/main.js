@@ -83,12 +83,9 @@ function applyReferrerPolicyForRoute(path) {
 }
 
 function getRoutePath() {
-  if (
-    (window.location.pathname === '/reset-password' ||
-      window.location.pathname === '/reset-password/') &&
-    !window.location.hash
-  ) {
-    return '/reset-password';
+  const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+  if (!window.location.hash && pathname !== '/' && isPublicRoute(pathname)) {
+    return pathname;
   }
   const raw = window.location.hash.replace(/^#/, '') || '/';
   const [pathPart] = raw.split('?');
