@@ -200,16 +200,24 @@ export function hashPasswordResetToken(rawToken: string): string {
 
 /**
  * Resolves the trusted application base URL from configured environment variables
- * (APP_BASE_URL or APP_URL) — never from untrusted Host/X-Forwarded-Host headers.
+ * (APP_BASE_URL or APP_URL), or a strictly allowlisted request origin when env vars are unset.
  */
-export function getTrustedAppBaseUrl(): string {
+export function getTrustedAppBaseUrl(requestOriginHint?: string): string {
+  const isTrustedHost = (hostname: string): boolean => {
+    const h = hostname.toLowerCase();
+    return (
+      h === 'localhost' ||
+      h === '127.0.0.1' ||
+      h === 'scholarpress.onrender.com' ||
+      h.endsWith('.onrender.com') ||
+      h.endsWith('.run.app')
+    );
+  };
+
   const candidates = [
     process.env.APP_BASE_URL,
     process.env.APP_URL,
     process.env.RENDER_EXTERNAL_URL,
-    process.env.NODE_ENV === 'production'
-      ? 'https://scholarpress.onrender.com'
-      : `http://localhost:${Number(process.env.PORT) || 3000}`,
   ];
 
   for (const raw of candidates) {
@@ -229,7 +237,25 @@ export function getTrustedAppBaseUrl(): string {
     }
   }
 
-  return 'https://scholarpress.onrender.com';
+  if (requestOriginHint) {
+    try {
+      const parsed = new URL(String(requestOriginHint).trim());
+      const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+      if (parsed.protocol === 'http:' && !isLocal) {
+        parsed.protocol = 'https:';
+      }
+      if ((parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLocal)) && isTrustedHost(parsed.hostname)) {
+        return parsed.origin;
+      }
+    } catch {
+      // Ignore invalid origin hint
+    }
+  }
+
+  if (process.env.NODE_ENV === 'production') {
+    return 'https://scholarpress.onrender.com';
+  }
+  return `http://localhost:${Number(process.env.PORT) || 3000}`;
 }
 
 export function slugify(input: string): string {

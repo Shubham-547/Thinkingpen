@@ -707,7 +707,7 @@ function renderSignupPage(container) {
                       name="password"
                       type="password"
                       autocomplete="new-password"
-                      minlength="8"
+                      minlength="4"
                       required
                       placeholder="Password"
                       class="w-full h-12 pl-11 pr-12 rounded-xl border border-[#C6D4E8] bg-white text-[#0A1E44] placeholder:text-[#5B7091] text-[15px] sm:text-[14.5px] transition-colors focus:border-[#1D4ED8] focus:ring-4 focus:ring-[#1D4ED8]/12 outline-none"
@@ -744,7 +744,7 @@ function renderSignupPage(container) {
                       name="confirmPassword"
                       type="password"
                       autocomplete="new-password"
-                      minlength="8"
+                      minlength="4"
                       required
                       placeholder="Confirm Password"
                       class="w-full h-12 pl-11 pr-12 rounded-xl border border-[#C6D4E8] bg-white text-[#0A1E44] placeholder:text-[#5B7091] text-[15px] sm:text-[14.5px] transition-colors focus:border-[#1D4ED8] focus:ring-4 focus:ring-[#1D4ED8]/12 outline-none"
@@ -1121,8 +1121,8 @@ function renderSignupPage(container) {
       setFieldError(emailInput, 'sp-err-email', '');
     }
 
-    if (password.length < 8) {
-      setFieldError(passInput, 'sp-err-password', 'Password must be at least 8 characters long.');
+    if (password.length < 4) {
+      setFieldError(passInput, 'sp-err-password', 'Please enter a valid password.');
       valid = false;
     } else {
       setFieldError(passInput, 'sp-err-password', '');
@@ -2194,10 +2194,10 @@ export async function renderResetPasswordPage(container, resetToken = '', onRese
             name="password"
             type="password"
             autocomplete="new-password"
-            minlength="8"
+            minlength="4"
             maxlength="128"
             required
-            placeholder="Minimum 8 characters"
+            placeholder="Minimum 4 characters"
             class="w-full h-12 pl-11 pr-12 rounded-xl border border-[#C6D4E8] bg-white text-[#0A1E44] placeholder:text-[#5B7091] text-[15px] transition-colors focus:border-[#1D4ED8] focus:ring-4 focus:ring-[#1D4ED8]/12 outline-none"
           />
           <button
@@ -2212,7 +2212,7 @@ export async function renderResetPasswordPage(container, resetToken = '', onRese
         <div id="reset-strength-wrap" class="mt-2">
           <div class="flex items-center justify-between gap-2 mb-1">
             <span class="text-[11px] font-semibold text-[#4B607F]">Password strength</span>
-            <span id="reset-strength-label" class="text-[11px] font-bold text-[#3B5278]">Enter at least 8 characters</span>
+            <span id="reset-strength-label" class="text-[11px] font-bold text-[#3B5278]">Enter at least 4 characters</span>
           </div>
           <div class="w-full h-1.5 rounded-full bg-[#E6EEF9] overflow-hidden">
             <div id="reset-strength-bar" class="h-full w-0 rounded-full transition-all duration-200"></div>
@@ -2236,7 +2236,7 @@ export async function renderResetPasswordPage(container, resetToken = '', onRese
             name="confirmPassword"
             type="password"
             autocomplete="new-password"
-            minlength="8"
+            minlength="4"
             maxlength="128"
             required
             placeholder="Re-enter your new password"
@@ -2312,18 +2312,19 @@ export async function renderResetPasswordPage(container, resetToken = '', onRese
         strengthBar.style.width = '0%';
       }
       if (strengthLabel) {
-        strengthLabel.textContent = 'Enter at least 8 characters';
+        strengthLabel.textContent = 'Enter at least 4 characters';
         strengthLabel.className = 'text-[11px] font-bold text-[#3B5278]';
       }
       return;
     }
     let score = 0;
+    if (val.length >= 4) score++;
     if (val.length >= 8) score++;
     if (val.length >= 12) score++;
     if (/[A-Z]/.test(val) && /[a-z]/.test(val)) score++;
     if (/\d/.test(val)) score++;
     if (/[^A-Za-z0-9]/.test(val)) score++;
-    const idx = val.length < 8 ? 0 : Math.min(3, Math.max(0, score - 1));
+    const idx = val.length < 4 ? 0 : Math.min(3, Math.max(0, score - 1));
     const levels = [
       { w: '25%', bg: 'bg-[#DC2626]', text: 'text-[#DC2626]', label: 'Weak' },
       { w: '50%', bg: 'bg-[#D97706]', text: 'text-[#D97706]', label: 'Fair' },
@@ -2368,8 +2369,8 @@ export async function renderResetPasswordPage(container, resetToken = '', onRese
     const confirmPassword = confirmInput?.value || '';
     let valid = true;
 
-    if (password.length < 8 || password.length > 128) {
-      setErr(passInput, 'reset-err-password', 'Password must be between 8 and 128 characters.');
+    if (password.length < 4 || password.length > 128) {
+      setErr(passInput, 'reset-err-password', 'Password must be between 4 and 128 characters.');
       valid = false;
     } else {
       setErr(passInput, 'reset-err-password', '');
@@ -2570,14 +2571,14 @@ export function renderAuthPage(container, mode = 'login', options = {}) {
           <div class="${isSignup ? 'grid grid-cols-1 sm:grid-cols-2 gap-4' : 'space-y-4'}">
             <div>
               <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Email Address ${isSignup ? '*' : ''}</label>
-              <input name="email" type="email" required placeholder="you@university.edu" class="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
+              <input name="email" type="${isSignup ? 'email' : 'text'}" ${isSignup ? '' : 'inputmode="email" autocapitalize="none" spellcheck="false"'} required value="" placeholder="${isSignup ? '' : 'you@university.edu'}" autocomplete="${isSignup ? 'email' : 'off'}" class="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
             </div>
             <div>
               <div class="flex items-center justify-between mb-1">
                 <label class="text-xs font-semibold text-slate-600 dark:text-slate-300">Password ${isSignup ? '*' : ''}</label>
                 ${!isSignup ? `<a href="#/forgot-password" class="text-xs text-[#1B3B6F] dark:text-sky-400 hover:underline">Forgot password?</a>` : ''}
               </div>
-              <input name="password" type="password" minlength="8" required placeholder="Minimum 8 characters" class="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
+              <input name="password" type="password" required value="" placeholder="${isSignup ? '' : 'Enter your password'}" autocomplete="${isSignup ? 'new-password' : 'off'}" class="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
             </div>
           </div>
           ${
@@ -2733,6 +2734,7 @@ export function renderAuthPage(container, mode = 'login', options = {}) {
             registerAsCreator: fd.get('registerAsCreator') === 'on',
           }
         : {
+            identifier: fd.get('email'),
             email: fd.get('email'),
             password: fd.get('password'),
           };
@@ -3395,7 +3397,7 @@ export async function renderUserDashboardPage(container, activeTab = 'overview')
           <form id="user-password-form" class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
             <div>
               <h3 class="font-display text-lg font-semibold text-slate-900 dark:text-white">Account Security &amp; Password</h3>
-              <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Update your password anytime. Minimum 8 characters recommended.</p>
+              <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Update your password anytime. Minimum 4 characters recommended.</p>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
@@ -3404,7 +3406,7 @@ export async function renderUserDashboardPage(container, activeTab = 'overview')
               </div>
               <div>
                 <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">New Password</label>
-                <input name="newPassword" type="password" minlength="8" required placeholder="Minimum 8 characters" class="w-full px-3.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
+                <input name="newPassword" type="password" minlength="4" required placeholder="Minimum 4 characters" class="w-full px-3.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
               </div>
             </div>
             <button type="submit" class="px-5 py-2.5 text-sm font-semibold rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-900 dark:text-white">Update Password</button>

@@ -56,11 +56,13 @@ async function ensureFirebaseLoaded() {
     ]).then(([appMod, authMod, cfgMod]) => {
       const app = appMod.initializeApp(cfgMod.default || cfgMod);
       const auth = authMod.getAuth(app);
+      auth.languageCode = 'en';
       const googleAuthProvider = new authMod.GoogleAuthProvider();
-      googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
+      googleAuthProvider.setCustomParameters({ prompt: 'select_account', hl: 'en' });
 
       const facebookAuthProvider = new authMod.FacebookAuthProvider();
       facebookAuthProvider.addScope('email');
+      facebookAuthProvider.setCustomParameters({ locale: 'en_US' });
 
       const twitterAuthProvider = new authMod.TwitterAuthProvider();
 
@@ -92,7 +94,10 @@ async function runPopupSignIn(providerKey, providerLabel = 'Social') {
     const isMobile =
       typeof window !== 'undefined' &&
       (window.innerWidth < 768 || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || ''));
-    provider.setCustomParameters({ display: isMobile ? 'touch' : 'popup' });
+    provider.setCustomParameters({
+      display: isMobile ? 'touch' : 'popup',
+      locale: 'en_US',
+    });
   }
   try {
     const result = await loaded.authMod.signInWithPopup(loaded.auth, provider);

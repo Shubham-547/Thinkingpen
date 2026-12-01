@@ -234,8 +234,15 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function getEmailBrandLogoHtml(): string {
-  const baseUrl = getTrustedAppBaseUrl();
+function getEmailBrandLogoHtml(urlOrOrigin?: string): string {
+  let baseUrl = '';
+  if (urlOrOrigin) {
+    try {
+      const parsed = new URL(urlOrOrigin);
+      if (parsed.protocol === 'https:') baseUrl = parsed.origin;
+    } catch {}
+  }
+  if (!baseUrl) baseUrl = getTrustedAppBaseUrl();
   if (!baseUrl.startsWith('https://')) return '';
   const logoUrl = escapeHtml(`${baseUrl}/scholarpress-app-icon.png`);
   return `
@@ -505,7 +512,7 @@ export async function sendPasswordResetEmail(params: {
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; background-color: #EEF4FF; padding: 30px 14px; color: #0A1E44;">
       <div style="max-width: 560px; margin: 0 auto; background-color: #FFFFFF; border-radius: 18px; overflow: hidden; border: 1px solid #DCE6F7; box-shadow: 0 12px 30px rgba(10, 30, 68, 0.08);">
         <div style="background: linear-gradient(135deg, #0A1647 0%, #0F52FC 100%); padding: 28px 28px; text-align: center; color: #FFFFFF;">
-          ${getEmailBrandLogoHtml()}
+          ${getEmailBrandLogoHtml(params.resetUrl)}
           <div style="font-size: 25px; font-weight: 800; letter-spacing: -0.3px;">ScholarPress</div>
           <div style="font-size: 13px; color: #DBEAFE; margin-top: 4px; font-weight: 500;">Your Knowledge, Our Mission</div>
         </div>

@@ -266,8 +266,8 @@ router.post('/signup/initiate', async (req, res) => {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return res.status(400).json({ error: 'Please enter a valid email address.' });
     }
-    if (password.length < 8) {
-      return res.status(400).json({ error: 'Password must be at least 8 characters long.' });
+    if (password.length < 4) {
+      return res.status(400).json({ error: 'Password must be at least 4 characters long.' });
     }
     if (confirmPassword !== null && confirmPassword !== password) {
       return res.status(400).json({ error: 'Password and Confirm Password do not match.' });
@@ -943,35 +943,59 @@ router.post('/register', async (_req, res) => {
 // POST /api/auth/login
 router.post('/login', async (req, res) => {
   try {
-    const email = String(req.body?.email || '').trim().toLowerCase();
+    const rawIdentifier = String(req.body?.identifier ?? req.body?.email ?? '').trim();
+    const identifierLower = rawIdentifier.toLowerCase();
+    const usernameCandidate = identifierLower.replace(/^@+/, '');
+    const isNumericUid = /^\d{6,16}$/.test(rawIdentifier);
     const password = String(req.body?.password || '');
 
-    if (!email || !password) {
-      return res.status(400).json({ error: 'Email and password are required.' });
+    if (!rawIdentifier || !password) {
+      return res.status(400).json({ error: 'ID and password are required.' });
     }
 
-    const [rawUser] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    const lookupCondition =
+      rawIdentifier.includes('@') && !rawIdentifier.startsWith('@')
+        ? sql`LOWER(${users.email}) = ${identifierLower}`
+        : isNumericUid
+        ? or(
+            eq(users.publicUid, rawIdentifier),
+            sql`LOWER(${users.username}) = ${usernameCandidate}`
+          )
+        : or(
+            sql`LOWER(${users.username}) = ${usernameCandidate}`,
+            sql`LOWER(${users.email}) = ${identifierLower}`
+          );
+
+    const [rawUser] = await db.select().from(users).where(lookupCondition).limit(1);
     if (!rawUser) {
-      const [delLog] = await db
-        .select()
-        .from(deletedAccountLogs)
-        .where(sql`LOWER(${deletedAccountLogs.deletedUserEmail}) = ${email}`)
-        .orderBy(desc(deletedAccountLogs.deletedAt))
-        .limit(1);
-      if (delLog) {
-        return res.status(403).json({
-          accountDeleted: true,
-          deletedReason: delLog.reason,
-          deletedAt: delLog.deletedAt,
-          deletedEmail: delLog.deletedUserEmail,
-          error: `Your account was permanently deleted by an administrator. Reason: ${delLog.reason}`,
-        });
+      if (identifierLower.includes('@') && !identifierLower.startsWith('@')) {
+        const [delLog] = await db
+          .select()
+          .from(deletedAccountLogs)
+          .where(sql`LOWER(${deletedAccountLogs.deletedUserEmail}) = ${identifierLower}`)
+          .orderBy(desc(deletedAccountLogs.deletedAt))
+          .limit(1);
+        if (delLog) {
+          return res.status(403).json({
+            accountDeleted: true,
+            deletedReason: delLog.reason,
+            deletedAt: delLog.deletedAt,
+            deletedEmail: delLog.deletedUserEmail,
+            error: `Your account was permanently deleted by an administrator. Reason: ${delLog.reason}`,
+          });
+        }
       }
-      return res.status(401).json({ error: 'Invalid email or password.' });
+      return res.status(401).json({ error: 'Invalid ID or password.' });
     }
 
-    if (!rawUser.passwordHash || !(await verifyPasswordAsync(password, rawUser.passwordHash))) {
-      return res.status(401).json({ error: 'Invalid email or password.' });
+    if (!rawUser.passwordHash) {
+      return res.status(401).json({
+        error: 'No password is set for this account yet. Use Google/Facebook sign-in or click Forgot password to set one.',
+      });
+    }
+
+    if (!(await verifyPasswordAsync(password, rawUser.passwordHash))) {
+      return res.status(401).json({ error: 'Invalid ID or password.' });
     }
 
     const user = await autoUnblockIfExpired(rawUser);
@@ -1036,7 +1060,11 @@ router.post('/forgot-password', async (req, res) => {
       });
     }
 
-    const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    const [user] = await db
+      .select()
+      .from(users)
+      .where(sql`LOWER(${users.email}) = ${email}`)
+      .limit(1);
 
     if (user && user.status === 'active') {
       // Per-email abuse protection: max 6 reset requests in a rolling 15-minute window
@@ -1082,7 +1110,11 @@ router.post('/forgot-password', async (req, res) => {
           return inserted;
         });
 
-        const baseUrl = getTrustedAppBaseUrl();
+        const originHint =
+          String(req.headers.origin || '').trim() ||
+          String(req.headers.referer || '').trim() ||
+          undefined;
+        const baseUrl = getTrustedAppBaseUrl(originHint);
         const resetUrl = `${baseUrl}/reset-password?token=${encodeURIComponent(rawToken)}`;
         const emailResult = await sendPasswordResetEmail({
           toEmail: user.email,
@@ -1092,6 +1124,7 @@ router.post('/forgot-password', async (req, res) => {
         });
 
         if (!emailResult.sent) {
+          console.error('Forgot password email send failed:', emailResult.provider, emailResult.note);
           await db.delete(passwordResetTokens).where(eq(passwordResetTokens.id, createdRow.id));
           return res.status(503).json({
             error: 'Unable to send the password reset email right now. Please try again shortly.',
@@ -1193,8 +1226,8 @@ router.post('/change-password', requireAuth, async (req: AuthRequest, res) => {
     const currentPassword = String(req.body?.currentPassword || '');
     const newPassword = String(req.body?.newPassword || '');
 
-    if (newPassword.length < 8 || newPassword.length > 128) {
-      return res.status(400).json({ error: 'New password must be between 8 and 128 characters.' });
+    if (newPassword.length < 4 || newPassword.length > 128) {
+      return res.status(400).json({ error: 'New password must be between 4 and 128 characters.' });
     }
 
     const [user] = await db.select().from(users).where(eq(users.id, req.user!.id)).limit(1);
@@ -1233,9 +1266,9 @@ router.post('/reset-password', async (req, res) => {
         error: 'This password reset link is invalid or incomplete.',
       });
     }
-    if (newPassword.length < 8 || newPassword.length > 128) {
+    if (newPassword.length < 4 || newPassword.length > 128) {
       return res.status(400).json({
-        error: 'Password must be between 8 and 128 characters long.',
+        error: 'Password must be between 4 and 128 characters long.',
       });
     }
     if (confirmPassword !== null && confirmPassword !== newPassword) {
