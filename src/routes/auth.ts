@@ -1066,79 +1066,92 @@ router.post('/forgot-password', async (req, res) => {
       .where(sql`LOWER(${users.email}) = ${email}`)
       .limit(1);
 
-    if (user && user.status === 'active') {
-      // Per-email abuse protection: max 6 reset requests in a rolling 15-minute window
-      const fifteenMinsAgo = new Date(Date.now() - 15 * 60 * 1000);
-      const [recentCountRow] = await db
-        .select({ value: count() })
-        .from(passwordResetTokens)
+    if (!user) {
+      return res.status(404).json({
+        error: 'No account is registered with this email address. Please check the email or sign up first.',
+      });
+    }
+
+    if (user.status !== 'active') {
+      return res.status(403).json({
+        error: 'This account is currently restricted and cannot reset its password.',
+      });
+    }
+
+    // Per-email abuse protection: max 6 reset requests in a rolling 15-minute window
+    const fifteenMinsAgo = new Date(Date.now() - 15 * 60 * 1000);
+    const [recentCountRow] = await db
+      .select({ value: count() })
+      .from(passwordResetTokens)
+      .where(
+        and(
+          eq(passwordResetTokens.userId, user.id),
+          gt(passwordResetTokens.createdAt, fifteenMinsAgo)
+        )
+      );
+
+    if (Number(recentCountRow?.value || 0) >= 6) {
+      return res.status(429).json({
+        error: 'Too many password reset requests for this email. Please wait 15 minutes and try again.',
+      });
+    }
+
+    const rawToken = generatePasswordResetToken();
+    const tokenHash = hashPasswordResetToken(rawToken);
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + PASSWORD_RESET_TTL_MS);
+
+    const createdRow = await db.transaction(async (tx) => {
+      // Invalidate any previously issued unused tokens for this account
+      await tx
+        .update(passwordResetTokens)
+        .set({ usedAt: now })
         .where(
           and(
             eq(passwordResetTokens.userId, user.id),
-            gt(passwordResetTokens.createdAt, fifteenMinsAgo)
+            isNull(passwordResetTokens.usedAt)
           )
         );
 
-      if (Number(recentCountRow?.value || 0) < 6) {
-        const rawToken = generatePasswordResetToken();
-        const tokenHash = hashPasswordResetToken(rawToken);
-        const now = new Date();
-        const expiresAt = new Date(now.getTime() + PASSWORD_RESET_TTL_MS);
+      const [inserted] = await tx
+        .insert(passwordResetTokens)
+        .values({
+          userId: user.id,
+          tokenHash,
+          expiresAt,
+          ipAddress: req.ip || null,
+        })
+        .returning({ id: passwordResetTokens.id });
 
-        const createdRow = await db.transaction(async (tx) => {
-          // Invalidate any previously issued unused tokens for this account
-          await tx
-            .update(passwordResetTokens)
-            .set({ usedAt: now })
-            .where(
-              and(
-                eq(passwordResetTokens.userId, user.id),
-                isNull(passwordResetTokens.usedAt)
-              )
-            );
+      return inserted;
+    });
 
-          const [inserted] = await tx
-            .insert(passwordResetTokens)
-            .values({
-              userId: user.id,
-              tokenHash,
-              expiresAt,
-              ipAddress: req.ip || null,
-            })
-            .returning({ id: passwordResetTokens.id });
+    const originHint =
+      String(req.headers.origin || '').trim() ||
+      String(req.headers.referer || '').trim() ||
+      undefined;
+    const baseUrl = getTrustedAppBaseUrl(originHint);
+    const resetUrl = `${baseUrl}/reset-password?token=${encodeURIComponent(rawToken)}`;
+    const emailResult = await sendPasswordResetEmail({
+      toEmail: user.email,
+      userName: user.name,
+      resetUrl,
+      expiresMinutes: 15,
+    });
 
-          return inserted;
-        });
-
-        const originHint =
-          String(req.headers.origin || '').trim() ||
-          String(req.headers.referer || '').trim() ||
-          undefined;
-        const baseUrl = getTrustedAppBaseUrl(originHint);
-        const resetUrl = `${baseUrl}/reset-password?token=${encodeURIComponent(rawToken)}`;
-        const emailResult = await sendPasswordResetEmail({
-          toEmail: user.email,
-          userName: user.name,
-          resetUrl,
-          expiresMinutes: 15,
-        });
-
-        if (!emailResult.sent) {
-          console.error('Forgot password email send failed:', emailResult.provider, emailResult.note);
-          await db.delete(passwordResetTokens).where(eq(passwordResetTokens.id, createdRow.id));
-          return res.status(503).json({
-            error: 'Unable to send the password reset email right now. Please try again shortly.',
-            emailDeliveryError: true,
-          });
-        }
-      }
+    if (!emailResult.sent) {
+      console.error('Forgot password email send failed:', emailResult.provider, emailResult.note);
+      await db.delete(passwordResetTokens).where(eq(passwordResetTokens.id, createdRow.id));
+      return res.status(503).json({
+        error: 'Unable to send the password reset email right now. Please try again shortly.',
+        emailDeliveryError: true,
+      });
     }
 
-    // Consistent response regardless of whether the email exists to prevent account enumeration
     return res.json({
       ok: true,
       message:
-        'If an account matches this email address, we have sent a password reset link. Please check your inbox and spam folder (valid for 15 minutes).',
+        'Password reset link has been sent to your email. Please check your inbox and spam folder (valid for 15 minutes).',
     });
   } catch (error) {
     console.error('Forgot password error:', error);

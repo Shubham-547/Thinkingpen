@@ -2031,9 +2031,9 @@ function renderForgotPasswordPage(container) {
       });
       const msg =
         res.message ||
-        'If an account matches this email address, we have sent a password reset link. Please check your inbox and spam folder (valid for 15 minutes).';
+        'Password reset link has been sent to your email. Please check your inbox and spam folder (valid for 15 minutes).';
       showForgotStatus('success', msg);
-      showToast('Password reset email instructions processed.', 'success');
+      showToast('Password reset email sent! Check your inbox and spam folder.', 'success');
     } catch (err) {
       const msg = err?.message || 'Unable to process password reset request right now.';
       showForgotStatus('error', msg);
