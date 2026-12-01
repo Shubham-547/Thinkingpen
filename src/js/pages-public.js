@@ -1923,6 +1923,8 @@ export function renderStaticPage(container, pageKey) {
         <p>ScholarPress never collects or stores raw credit card, debit card, or UPI PIN credentials. All INR payments are routed through tokenized Razorpay orders with backend HMAC signature verification.</p>
         <h2>3. Age &amp; Student Privacy Safeguards</h2>
         <p>Users under the age of 18 should obtain parental or guardian consent before purchasing paid content or registering as a monetized creator. You may update your profile or request account deactivation at any time through our editorial contact desk.</p>
+        <h2>4. User Data Deletion Instructions</h2>
+        <p>You may request permanent deletion of your ScholarPress account and associated social login data (including Google or Facebook sign-in records) at any time from your account settings or by emailing <strong>mail.scholarpress@gmail.com</strong> from your registered email address. Verified deletion requests remove your personal profile, saved session tokens, and login identifiers within 7 business days.</p>
       `,
     },
     copyright: {
