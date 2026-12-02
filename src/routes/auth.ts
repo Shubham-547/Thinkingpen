@@ -23,6 +23,7 @@ import {
   isUsernameTaken,
   validateUsername,
 } from '../lib/identity.ts';
+import { LruCache } from '../lib/dsa.ts';
 import {
   createSessionToken,
   generateNumericOtp,
@@ -48,6 +49,7 @@ import {
   requireAuth,
   type AuthRequest,
 } from '../middleware/auth.ts';
+import { invalidateUserSignalsCache } from '../lib/search-engine.ts';
 
 const router = Router();
 
@@ -1692,6 +1694,7 @@ router.put('/profile', requireAuth, async (req: AuthRequest, res) => {
           updatedAt: new Date(),
         },
       });
+    invalidateUserSignalsCache(req.user!.id);
 
     if (req.body?.creatorProfile && (req.user!.role === 'creator' || req.user!.role === 'admin')) {
       const cp = req.body.creatorProfile;
@@ -1714,10 +1717,12 @@ router.put('/profile', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+const heartbeatContentCache = new LruCache<number, boolean>(1000, 60_000);
+
 // POST /api/auth/activity/heartbeat (Digital activity tracking — NEVER tracks Primary Super Admin)
 router.post('/activity/heartbeat', requireAuth, async (req: AuthRequest, res) => {
   try {
-    // STRICT SUPER ADMIN PRIVACY SHIELD: Primary Super Admin is never tracked or logged
+    // STRICT SUPER ADMIN PRIVACY SHIELD: zero tracking recorded for Primary Super Admin
     if (isSuperAdminEmail(req.user!.email)) {
       return res.json({ ok: true, tracked: false, sessionId: null });
     }
@@ -1736,12 +1741,19 @@ router.post('/activity/heartbeat', requireAuth, async (req: AuthRequest, res) =>
     if (req.body?.contentId) {
       const cid = Number(req.body.contentId);
       if (Number.isInteger(cid) && cid > 0) {
-        const [exists] = await db
-          .select({ id: contents.id })
-          .from(contents)
-          .where(eq(contents.id, cid))
-          .limit(1);
-        if (exists) validContentId = exists.id;
+        const cachedExists = heartbeatContentCache.get(cid);
+        if (cachedExists === true) {
+          validContentId = cid;
+        } else if (cachedExists === undefined) {
+          const [exists] = await db
+            .select({ id: contents.id })
+            .from(contents)
+            .where(eq(contents.id, cid))
+            .limit(1);
+          const found = Boolean(exists);
+          heartbeatContentCache.set(cid, found);
+          if (found) validContentId = exists.id;
+        }
       }
     }
 

@@ -118,7 +118,7 @@ function renderHomeTrendingCard(item) {
         </span>
       </a>
       <div class="p-2.5 sm:p-3 flex-1 flex flex-col">
-        <a href="#/content/${esc(item.slug)}" class="font-bold text-[13px] sm:text-sm text-[#14143c] dark:text-white leading-snug line-clamp-2 hover:text-[#5a1fd8] dark:hover:text-violet-300 transition-colors mb-2.5 flex-1">
+        <a href="#/content/${esc(item.slug)}" class="font-bold text-[13px] sm:text-sm text-[#14143c] dark:text-white leading-snug line-clamp-2 min-h-[2.45rem] sm:min-h-[2.65rem] hover:text-[#5a1fd8] dark:hover:text-violet-300 transition-colors mb-2.5 flex-1">
           ${esc(item.title)}
         </a>
         <div class="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-1.5 text-[11px] sm:text-xs">
@@ -469,7 +469,20 @@ function renderHomeMarkup(container, data) {
                   : data._booting
                   ? Array.from({ length: 4 })
                       .map(
-                        () => `<div class="shrink-0 w-[195px] sm:w-[225px] lg:w-auto h-[230px] rounded-2xl bg-white/80 dark:bg-[#0D1629] border border-indigo-100/90 dark:border-slate-800 animate-pulse"></div>`
+                        () => `
+                        <div class="shrink-0 w-[195px] sm:w-[225px] lg:w-auto rounded-2xl bg-white dark:bg-[#0D1629] border border-indigo-100/90 dark:border-slate-800 overflow-hidden flex flex-col animate-pulse">
+                          <div class="aspect-[16/10] w-full bg-slate-200/75 dark:bg-slate-800"></div>
+                          <div class="p-2.5 sm:p-3 flex-1 flex flex-col">
+                            <div class="min-h-[2.45rem] sm:min-h-[2.65rem] mb-2.5 space-y-1.5">
+                              <div class="h-3.5 w-11/12 bg-slate-200 dark:bg-slate-800 rounded"></div>
+                              <div class="h-3.5 w-2/3 bg-slate-200 dark:bg-slate-800 rounded"></div>
+                            </div>
+                            <div class="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                              <div class="h-3 w-16 bg-slate-200 dark:bg-slate-800 rounded"></div>
+                              <div class="h-4 w-10 bg-slate-200 dark:bg-slate-800 rounded-full"></div>
+                            </div>
+                          </div>
+                        </div>`
                       )
                       .join('')
                   : `<p class="col-span-full w-full text-sm text-slate-600 dark:text-slate-400 py-8 text-center bg-white dark:bg-[#111A2E] rounded-2xl">No published resources yet. Be the first to share your notes or video lecture.</p>`
@@ -505,7 +518,20 @@ function renderHomeMarkup(container, data) {
                   `
                       )
                       .join('')
-                  : `<li class="py-4 text-xs text-slate-600 dark:text-slate-400">${data._booting ? 'Loading categories...' : 'Categories coming soon.'}</li>`
+                  : data._booting
+                  ? Array.from({ length: 6 })
+                      .map(
+                        () => `
+                        <li class="flex items-center justify-between gap-3 py-3 min-h-[52px] animate-pulse">
+                          <div class="flex items-center gap-3 flex-1 min-w-0">
+                            <span class="w-7 h-7 rounded-lg bg-slate-200 dark:bg-slate-800 shrink-0"></span>
+                            <span class="h-3.5 w-32 bg-slate-200 dark:bg-slate-800 rounded"></span>
+                          </div>
+                          <span class="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 shrink-0"></span>
+                        </li>`
+                      )
+                      .join('')
+                  : `<li class="py-4 text-xs text-slate-600 dark:text-slate-400">Categories coming soon.</li>`
               }
             </ul>
           </aside>

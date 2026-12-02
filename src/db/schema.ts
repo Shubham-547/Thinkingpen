@@ -847,6 +847,7 @@ export const contentViewEvents = pgTable(
   },
   (table) => [
     index('idx_content_view_events_content_created').on(table.contentId, table.createdAt),
+    index('idx_content_view_events_content_created_cov').on(table.contentId, table.createdAt, table.visitorHash, table.userId),
     index('idx_content_view_events_created').on(table.createdAt),
   ]
 );

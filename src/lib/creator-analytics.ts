@@ -15,6 +15,7 @@ import {
   subjects,
 } from '../db/schema.ts';
 import { getCachedAdminSettingsMap } from '../db/bootstrap.ts';
+import { selectTopK } from './dsa.ts';
 import { normalizeEduQuery, tokenizeEdu } from './embeddings.ts';
 import { resolvePublicCoverUrl } from './media.ts';
 
@@ -71,11 +72,6 @@ function formatIstYmd(date: Date): string {
   const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
   const d = String(shifted.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
-}
-
-function formatIstHourKey(date: Date): string {
-  const shifted = new Date(date.getTime() + IST_OFFSET_MS);
-  return String(shifted.getUTCHours()).padStart(2, '0');
 }
 
 function addDaysYmd(ymd: string, deltaDays: number): string {
@@ -309,12 +305,6 @@ function buildTimeBucketSeeds(range: ResolvedDateRange): TimeBucketSeed[] {
     guard += 1;
   }
   return seeds;
-}
-
-function getBucketKeyFromDate(dt: Date, mode: 'hourly' | 'daily' | 'monthly'): string {
-  if (mode === 'hourly') return formatIstHourKey(dt);
-  const ymd = formatIstYmd(dt);
-  return mode === 'monthly' ? ymd.slice(0, 7) : ymd;
 }
 
 function buildSparkline(values: number[], targetPoints = 10): number[] {
@@ -569,6 +559,12 @@ async function fetchPeriodStatsPerContent(
   return map;
 }
 
+function getSqlIstFormatLiteral(mode: 'hourly' | 'daily' | 'monthly'): string {
+  if (mode === 'hourly') return "'HH24'";
+  if (mode === 'monthly') return "'YYYY-MM'";
+  return "'YYYY-MM-DD'";
+}
+
 async function fetchTimeSeriesData(
   creatorId: number,
   range: ResolvedDateRange,
@@ -581,7 +577,7 @@ async function fetchTimeSeriesData(
       key: string;
       label: string;
       views: number;
-      uniqueViewersSet: Set<string>;
+      uniqueViewers: number;
       likes: number;
       sales: number;
       grossInr: number;
@@ -596,7 +592,7 @@ async function fetchTimeSeriesData(
       key: s.key,
       label: s.label,
       views: 0,
-      uniqueViewersSet: new Set<string>(),
+      uniqueViewers: 0,
       likes: 0,
       sales: 0,
       grossInr: 0,
@@ -606,93 +602,94 @@ async function fetchTimeSeriesData(
     });
   }
 
+  const fmtRaw = sql.raw(getSqlIstFormatLiteral(range.bucketMode));
   const contentScope = contentIdFilter
     ? sql`c.creator_id = ${creatorId} AND c.deleted_at IS NULL AND c.id = ${contentIdFilter}`
     : sql`c.creator_id = ${creatorId} AND c.deleted_at IS NULL`;
 
   const [viewRowsRes, likeRowsRes, commRowsRes, dlRowsRes] = await Promise.all([
     db.execute(sql`
-      SELECT ve.created_at, ve.visitor_hash, ve.user_id
+      SELECT
+        to_char((ve.created_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Kolkata', ${fmtRaw}) AS bucket_key,
+        COUNT(*)::int AS views_count,
+        COUNT(DISTINCT CASE
+          WHEN COALESCE(NULLIF(ve.visitor_hash, ''), '') <> '' THEN ve.visitor_hash
+          WHEN ve.user_id IS NOT NULL THEN 'u:' || ve.user_id::text
+          ELSE NULL
+        END)::int AS unique_viewers
       FROM content_view_events ve
       INNER JOIN contents c ON ve.content_id = c.id
       WHERE ${contentScope}
         AND ve.created_at >= ${range.startUtc}
         AND ve.created_at <= ${range.endUtc}
+      GROUP BY 1
     `),
     db.execute(sql`
-      SELECT l.created_at
+      SELECT
+        to_char((l.created_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Kolkata', ${fmtRaw}) AS bucket_key,
+        COUNT(*)::int AS likes_count
       FROM likes l
       INNER JOIN contents c ON l.content_id = c.id
       WHERE ${contentScope}
         AND l.created_at >= ${range.startUtc}
         AND l.created_at <= ${range.endUtc}
+      GROUP BY 1
     `),
     db.execute(sql`
-      SELECT cr.created_at, cr.gross_amount_inr, cr.platform_commission_inr, cr.creator_earnings_inr
+      SELECT
+        to_char((cr.created_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Kolkata', ${fmtRaw}) AS bucket_key,
+        COUNT(*)::int AS sales_count,
+        COALESCE(SUM(cr.gross_amount_inr), 0)::numeric(12,2) AS gross_inr,
+        COALESCE(SUM(cr.platform_commission_inr), 0)::numeric(12,2) AS commission_inr,
+        COALESCE(SUM(cr.creator_earnings_inr), 0)::numeric(12,2) AS earnings_inr
       FROM commission_records cr
       INNER JOIN contents c ON cr.content_id = c.id
       WHERE ${contentScope}
         AND cr.status = 'credited'
         AND cr.created_at >= ${range.startUtc}
         AND cr.created_at <= ${range.endUtc}
+      GROUP BY 1
     `),
     db.execute(sql`
-      SELECT cd.created_at
+      SELECT
+        to_char((cd.created_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Kolkata', ${fmtRaw}) AS bucket_key,
+        COUNT(*)::int AS downloads_count
       FROM content_downloads cd
       INNER JOIN contents c ON cd.content_id = c.id
       WHERE ${contentScope}
         AND cd.created_at >= ${range.startUtc}
         AND cd.created_at <= ${range.endUtc}
+      GROUP BY 1
     `),
   ]);
 
   for (const r of viewRowsRes.rows as Array<Record<string, unknown>>) {
-    const dt = new Date(String(r.created_at));
-    const bucket = bucketMap.get(getBucketKeyFromDate(dt, range.bucketMode));
+    const bucket = bucketMap.get(String(r.bucket_key || ''));
     if (!bucket) continue;
-    bucket.views += 1;
-    const vKey = r.visitor_hash
-      ? String(r.visitor_hash)
-      : r.user_id
-      ? `u:${r.user_id}`
-      : '';
-    if (vKey) bucket.uniqueViewersSet.add(vKey);
+    bucket.views = Number(r.views_count || 0);
+    bucket.uniqueViewers = Number(r.unique_viewers || 0);
   }
 
   for (const r of likeRowsRes.rows as Array<Record<string, unknown>>) {
-    const dt = new Date(String(r.created_at));
-    const bucket = bucketMap.get(getBucketKeyFromDate(dt, range.bucketMode));
-    if (bucket) bucket.likes += 1;
+    const bucket = bucketMap.get(String(r.bucket_key || ''));
+    if (bucket) bucket.likes = Number(r.likes_count || 0);
   }
 
   for (const r of commRowsRes.rows as Array<Record<string, unknown>>) {
-    const dt = new Date(String(r.created_at));
-    const bucket = bucketMap.get(getBucketKeyFromDate(dt, range.bucketMode));
+    const bucket = bucketMap.get(String(r.bucket_key || ''));
     if (!bucket) continue;
-    bucket.sales += 1;
-    bucket.grossInr = roundTwo(bucket.grossInr + Number(r.gross_amount_inr || 0));
-    bucket.commissionInr = roundTwo(bucket.commissionInr + Number(r.platform_commission_inr || 0));
-    bucket.earningsInr = roundTwo(bucket.earningsInr + Number(r.creator_earnings_inr || 0));
+    bucket.sales = Number(r.sales_count || 0);
+    bucket.grossInr = roundTwo(Number(r.gross_inr || 0));
+    bucket.commissionInr = roundTwo(Number(r.commission_inr || 0));
+    bucket.earningsInr = roundTwo(Number(r.earnings_inr || 0));
   }
 
   for (const r of dlRowsRes.rows as Array<Record<string, unknown>>) {
-    const dt = new Date(String(r.created_at));
-    const bucket = bucketMap.get(getBucketKeyFromDate(dt, range.bucketMode));
-    if (bucket) bucket.downloads += 1;
+    const bucket = bucketMap.get(String(r.bucket_key || ''));
+    if (bucket) bucket.downloads = Number(r.downloads_count || 0);
   }
 
-  return Array.from(bucketMap.values()).map((b) => ({
-    key: b.key,
-    label: b.label,
-    views: b.views,
-    uniqueViewers: b.uniqueViewersSet.size,
-    likes: b.likes,
-    sales: b.sales,
-    grossInr: b.grossInr,
-    commissionInr: b.commissionInr,
-    earningsInr: b.earningsInr,
-    downloads: b.downloads,
-  }));
+  return Array.from(bucketMap.values());
 }
 
 async function fetchTotalTrackedViewsMap(creatorId: number) {
@@ -848,14 +845,12 @@ export async function getCreatorAnalyticsOverview(
     };
   });
 
-  // Sort Top Performing Publications cleanly (period activity first, then lifetime performance)
-  const topPublications = [...enrichedPublications]
-    .sort((a, b) => {
-      const scoreA = a.earningsInr * 10 + a.sales * 20 + a.views * 2 + a.likes * 3 + a.lifetimeViews * 0.1;
-      const scoreB = b.earningsInr * 10 + b.sales * 20 + b.views * 2 + b.likes * 3 + b.lifetimeViews * 0.1;
-      return scoreB - scoreA;
-    })
-    .slice(0, 5);
+  // Sort Top Performing Publications via O(N log K) MinHeapTopK
+  const topPublications = selectTopK(enrichedPublications, 5, (a, b) => {
+    const scoreA = a.earningsInr * 10 + a.sales * 20 + a.views * 2 + a.likes * 3 + a.lifetimeViews * 0.1;
+    const scoreB = b.earningsInr * 10 + b.sales * 20 + b.views * 2 + b.likes * 3 + b.lifetimeViews * 0.1;
+    return scoreB - scoreA;
+  });
 
   // Unique viewers across all creator content for the period
   const uniqueRes = await db.execute(sql`
@@ -970,9 +965,11 @@ export async function getCreatorViewsAnalytics(creatorId: number, range: Resolve
   const uniqueViewers = Number(uRow.cur_unique || 0);
   const prevUniqueViewers = Number(uRow.prev_unique || 0);
 
-  const topViewed = [...list]
-    .sort((a, b) => b.views - a.views || b.lifetimeViews - a.lifetimeViews)
-    .slice(0, 6);
+  const topViewed = selectTopK(
+    list,
+    6,
+    (a, b) => b.views - a.views || b.lifetimeViews - a.lifetimeViews
+  );
 
   return {
     filter: buildFilterPayload(range),
@@ -1051,9 +1048,11 @@ export async function getCreatorLikesAnalytics(creatorId: number, range: Resolve
   const reviewsCount = Number(rRow.reviews_count || 0);
   const avgRating = reviewsCount > 0 ? Number(Number(rRow.avg_rating || 0).toFixed(1)) : null;
 
-  const topLiked = [...list]
-    .sort((a, b) => b.likes - a.likes || b.lifetimeLikes - a.lifetimeLikes)
-    .slice(0, 6);
+  const topLiked = selectTopK(
+    list,
+    6,
+    (a, b) => b.likes - a.likes || b.lifetimeLikes - a.lifetimeLikes
+  );
 
   return {
     filter: buildFilterPayload(range),
@@ -1116,13 +1115,17 @@ export async function getCreatorSalesAnalytics(
         AND p.created_at <= ${range.endUtc}
     `),
     db.execute(sql`
-      SELECT p.created_at, p.amount_inr
+      SELECT
+        to_char((p.created_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Kolkata', ${sql.raw(getSqlIstFormatLiteral(range.bucketMode))}) AS bucket_key,
+        COUNT(*)::int AS orders_count,
+        COALESCE(SUM(p.amount_inr), 0)::numeric(12,2) AS sales_amount_inr
       FROM payments p
       INNER JOIN contents c ON p.content_id = c.id
       WHERE c.creator_id = ${creatorId} AND c.deleted_at IS NULL
         AND p.status = 'captured'
         AND p.created_at >= ${range.startUtc}
         AND p.created_at <= ${range.endUtc}
+      GROUP BY 1
     `),
     db.execute(sql`
       SELECT
@@ -1190,37 +1193,38 @@ export async function getCreatorSalesAnalytics(
     seeds.map((s) => [s.key, { key: s.key, label: s.label, orders: 0, salesAmountInr: 0 }])
   );
   for (const r of orderSeriesRes.rows as Array<Record<string, unknown>>) {
-    const dt = new Date(String(r.created_at));
-    const b = trendMap.get(getBucketKeyFromDate(dt, range.bucketMode));
+    const b = trendMap.get(String(r.bucket_key || ''));
     if (!b) continue;
-    b.orders += 1;
-    b.salesAmountInr = roundTwo(b.salesAmountInr + Number(r.amount_inr || 0));
+    b.orders = Number(r.orders_count || 0);
+    b.salesAmountInr = roundTwo(Number(r.sales_amount_inr || 0));
   }
 
   const freeAgg = (freeEngagementRes.rows?.[0] || {}) as Record<string, unknown>;
   const freeDownloads = Number(freeAgg.free_downloads || 0);
   const freeViews = Number(freeAgg.free_views || 0);
 
-  const topSelling = pubRows
-    .map((c) => {
-      const p = periodMap.get(c.id);
-      return {
-        id: c.id,
-        title: c.title,
-        slug: c.slug,
-        coverImageUrl: c.coverImageUrl,
-        contentType: c.contentType,
-        isFree: c.isFree,
-        priceInr: c.priceInr,
-        sales: p?.curSales || 0,
-        grossInr: roundTwo(p?.curGrossInr || 0),
-        earningsInr: roundTwo(p?.curEarningsInr || 0),
-        lifetimeSales: c.purchasesCount,
-      };
-    })
-    .filter((item) => !item.isFree || item.sales > 0 || item.lifetimeSales > 0)
-    .sort((a, b) => b.sales - a.sales || b.grossInr - a.grossInr || b.lifetimeSales - a.lifetimeSales)
-    .slice(0, 6);
+  const topSelling = selectTopK(
+    pubRows
+      .map((c) => {
+        const p = periodMap.get(c.id);
+        return {
+          id: c.id,
+          title: c.title,
+          slug: c.slug,
+          coverImageUrl: c.coverImageUrl,
+          contentType: c.contentType,
+          isFree: c.isFree,
+          priceInr: c.priceInr,
+          sales: p?.curSales || 0,
+          grossInr: roundTwo(p?.curGrossInr || 0),
+          earningsInr: roundTwo(p?.curEarningsInr || 0),
+          lifetimeSales: c.purchasesCount,
+        };
+      })
+      .filter((item) => !item.isFree || item.sales > 0 || item.lifetimeSales > 0),
+    6,
+    (a, b) => b.sales - a.sales || b.grossInr - a.grossInr || b.lifetimeSales - a.lifetimeSales
+  );
 
   const totalOrdersCount = Number((ordersCountRes.rows?.[0] as Record<string, unknown>)?.total || 0);
 
@@ -1382,27 +1386,29 @@ export async function getCreatorEarningsAnalytics(
       ? roundTwo(conversionRate - prevConversionRate)
       : null;
 
-  const topEarning = pubRows
-    .map((c) => {
-      const p = periodMap.get(c.id);
-      return {
-        id: c.id,
-        title: c.title,
-        slug: c.slug,
-        coverImageUrl: c.coverImageUrl,
-        contentType: c.contentType,
-        isFree: c.isFree,
-        priceInr: c.priceInr,
-        sales: p?.curSales || 0,
-        grossInr: roundTwo(p?.curGrossInr || 0),
-        commissionInr: roundTwo(p?.curCommissionInr || 0),
-        earningsInr: roundTwo(p?.curEarningsInr || 0),
-        lifetimeSales: c.purchasesCount,
-      };
-    })
-    .filter((item) => !item.isFree || item.earningsInr > 0 || item.lifetimeSales > 0)
-    .sort((a, b) => b.earningsInr - a.earningsInr || b.sales - a.sales || b.lifetimeSales - a.lifetimeSales)
-    .slice(0, 6);
+  const topEarning = selectTopK(
+    pubRows
+      .map((c) => {
+        const p = periodMap.get(c.id);
+        return {
+          id: c.id,
+          title: c.title,
+          slug: c.slug,
+          coverImageUrl: c.coverImageUrl,
+          contentType: c.contentType,
+          isFree: c.isFree,
+          priceInr: c.priceInr,
+          sales: p?.curSales || 0,
+          grossInr: roundTwo(p?.curGrossInr || 0),
+          commissionInr: roundTwo(p?.curCommissionInr || 0),
+          earningsInr: roundTwo(p?.curEarningsInr || 0),
+          lifetimeSales: c.purchasesCount,
+        };
+      })
+      .filter((item) => !item.isFree || item.earningsInr > 0 || item.lifetimeSales > 0),
+    6,
+    (a, b) => b.earningsInr - a.earningsInr || b.sales - a.sales || b.lifetimeSales - a.lifetimeSales
+  );
 
   const historyTotal = Number((historyCountRes.rows?.[0] as Record<string, unknown>)?.total || 0);
 

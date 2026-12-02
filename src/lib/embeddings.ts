@@ -10,6 +10,7 @@ import {
   subjects,
   users,
 } from '../db/schema.ts';
+import { LruCache } from './dsa.ts';
 
 const GEMINI_EMBED_MODEL = 'gemini-embedding-2';
 const LOCAL_VECTOR_DIM = 128;
@@ -25,7 +26,8 @@ const EDU_STOP_WORDS = new Set([
   'mein', 'mai', 'wala', 'wali', 'wale', 'kaun', 'kya', 'kaise', 'in',
 ]);
 
-const ABBREVIATION_MAP: Record<string, string> = {
+const ABBREVIATION_MAP = new Map<string, string>(
+  Object.entries({
   ch: 'chapter',
   chap: 'chapter',
   chp: 'chapter',
@@ -154,7 +156,8 @@ const ABBREVIATION_MAP: Record<string, string> = {
   x: '10',
   xi: '11',
   xii: '12',
-};
+  })
+);
 
 // Conceptual clusters so local offline embeddings capture academic domain similarity
 const SEMANTIC_CONCEPT_CLUSTERS: Array<{ id: number; keywords: string[] }> = [
@@ -169,6 +172,15 @@ const SEMANTIC_CONCEPT_CLUSTERS: Array<{ id: number; keywords: string[] }> = [
   { id: 8, keywords: ['exam', 'previous', 'year', 'questions', 'revision', 'practice', 'mock', 'test', 'solution', 'solutions', 'exercise', 'chapter', 'full', 'notes', 'summary', 'jee', 'neet', 'gate', 'upsc', 'board'] },
   { id: 9, keywords: ['video', 'lecture', 'tutorial', 'explanation', 'walkthrough', 'demonstration', 'course', 'recorded', 'lesson', 'seminar'] },
 ];
+
+// Precomputed O(1) keyword -> bitmask of concept cluster IDs (replaces nested linear scans in computeLocalSemanticVector)
+const CONCEPT_KEYWORD_MASK = new Map<string, number>();
+for (const cluster of SEMANTIC_CONCEPT_CLUSTERS) {
+  const bit = 1 << cluster.id;
+  for (const kw of cluster.keywords) {
+    CONCEPT_KEYWORD_MASK.set(kw, (CONCEPT_KEYWORD_MASK.get(kw) || 0) | bit);
+  }
+}
 
 export interface ExtractedEducationalMeta {
   normalizedText: string;
@@ -208,7 +220,7 @@ export function normalizeEduQuery(input: string): string {
   for (const w of rawWords) {
     const clean = w.replace(/^[.+\-/]+|[.+\-/]+$/g, '');
     if (!clean) continue;
-    const mapped = ABBREVIATION_MAP[clean];
+    const mapped = ABBREVIATION_MAP.get(clean);
     if (mapped) {
       expanded.push(...mapped.split(/\s+/));
     } else {
@@ -412,11 +424,12 @@ export function computeLocalSemanticVector(rawText: string): number[] {
       }
     }
 
-    // Concept cluster boost
-    for (const cluster of SEMANTIC_CONCEPT_CLUSTERS) {
-      if (cluster.keywords.includes(tok) || cluster.keywords.includes(stem)) {
-        vec[clusterOffset + cluster.id] += 2.6;
-      }
+    // Concept cluster boost via O(1) precomputed bitmask lookup
+    let clusterMask = (CONCEPT_KEYWORD_MASK.get(tok) || 0) | (CONCEPT_KEYWORD_MASK.get(stem) || 0);
+    while (clusterMask !== 0) {
+      const cid = Math.clz32(clusterMask & -clusterMask) ^ 31;
+      vec[clusterOffset + cid] += 2.6;
+      clusterMask &= clusterMask - 1;
     }
   }
 
@@ -443,10 +456,10 @@ function getGenAiClient(): GoogleGenAI | null {
 // Bounded LRU cache for query embeddings so repeated searches cost $0
 const QUERY_EMBED_TTL_MS = 30 * 60 * 1000;
 const MAX_QUERY_EMBED_CACHE = 400;
-const queryEmbedCache = new Map<
+const queryEmbedCache = new LruCache<
   string,
-  { model: string; vector: number[]; fallbackVector: number[]; expiresAt: number }
->();
+  { model: string; vector: number[]; fallbackVector: number[] }
+>(MAX_QUERY_EMBED_CACHE, QUERY_EMBED_TTL_MS);
 
 export async function getQueryEmbedding(query: string): Promise<{
   model: string;
@@ -461,7 +474,7 @@ export async function getQueryEmbedding(query: string): Promise<{
   }
 
   const existing = queryEmbedCache.get(norm);
-  if (existing && existing.expiresAt > Date.now()) {
+  if (existing) {
     return {
       model: existing.model,
       vector: existing.vector,
@@ -489,15 +502,10 @@ export async function getQueryEmbedding(query: string): Promise<{
     }
   }
 
-  if (queryEmbedCache.size >= MAX_QUERY_EMBED_CACHE) {
-    const oldestKey = queryEmbedCache.keys().next().value;
-    if (oldestKey) queryEmbedCache.delete(oldestKey);
-  }
   queryEmbedCache.set(norm, {
     model,
     vector,
     fallbackVector,
-    expiresAt: Date.now() + QUERY_EMBED_TTL_MS,
   });
 
   return { model, vector, fallbackVector };

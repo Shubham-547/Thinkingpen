@@ -78,13 +78,13 @@
     <link
       rel="preload"
       as="style"
-      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700;800&display=swap"
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700;800&display=optional"
       onload="this.onload=null;this.rel='stylesheet'"
     />
     <noscript>
       <link
         rel="stylesheet"
-        href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700;800&display=swap"
+        href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700;800&display=optional"
       />
     </noscript>
     <script>
@@ -100,7 +100,8 @@
   </head>
   <body class="bg-[#F8FAFC] text-[#0F172A] dark:bg-[#0B1120] dark:text-[#F1F5F9] antialiased selection:bg-[#0F2547] selection:text-white">
     <div id="app-shell" class="min-h-screen flex flex-col">
-      <div id="sp-ssr-boot" class="flex-1 bg-gradient-to-b from-[#dceaff] via-[#eef4ff] to-[#f4f7ff] dark:from-[#0b152b] dark:via-[#0e182e] dark:to-[#0B1120] pt-16 sm:pt-[84px] lg:pt-[88px] pb-7 sm:pb-10">
+      <div id="sp-ssr-header-spacer" class="h-14 sm:h-[68px] w-full shrink-0 bg-[#eaf1ff] dark:bg-[#0B1120] border-b border-indigo-100/90 dark:border-slate-800" aria-hidden="true"></div>
+      <div id="sp-ssr-boot" class="flex-1 bg-gradient-to-b from-[#dceaff] via-[#eef4ff] to-[#f4f7ff] dark:from-[#0b152b] dark:via-[#0e182e] dark:to-[#0B1120] pt-2 sm:pt-4 lg:pt-5 pb-7 sm:pb-10">
         <div class="max-w-[1440px] mx-auto px-3 sm:px-5 lg:px-8 space-y-3.5 sm:space-y-5">
           <section class="relative rounded-2xl lg:rounded-3xl overflow-hidden border border-indigo-200/75 dark:border-slate-800 shadow-[0_12px_34px_rgba(65,70,165,0.10)] dark:shadow-none bg-gradient-to-br from-[#e2eeff] via-[#d7e8ff] to-[#c7e0ff] dark:from-[#0e1933] dark:via-[#111e3d] dark:to-[#0b152b]">
             <picture class="contents">
@@ -121,6 +122,7 @@
             <div class="lg:hidden absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-[#e8f1ff] via-[#e8f1ff]/90 to-transparent dark:from-[#0c162d] dark:via-[#0c162d]/90 dark:to-transparent pointer-events-none"></div>
             <div class="relative z-10 px-3.5 sm:px-7 lg:px-12 pt-4 pb-5 sm:py-8 lg:py-11">
               <div class="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-bold text-[#14143c] dark:text-slate-100 bg-white/95 dark:bg-slate-900/85 border border-indigo-100 dark:border-slate-700/80 rounded-full px-3 py-1 shadow-sm mb-2.5 sm:mb-4">
+                <svg class="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-600 dark:text-amber-400 shrink-0" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"></path></svg>
                 <span>India's Largest Education Platform</span>
               </div>
               <div class="max-w-[58%] sm:max-w-[56%] lg:max-w-[55%]">
@@ -135,14 +137,23 @@
                 </p>
               </div>
               <div class="mt-4 sm:mt-6 flex items-center bg-white dark:bg-[#0B1120] border border-indigo-200/80 dark:border-slate-700 rounded-full p-1 shadow-[0_6px_18px_rgba(80,80,160,0.13)] dark:shadow-none w-full lg:max-w-[540px]">
+                <svg class="w-4 h-4 sm:w-5 sm:h-5 text-slate-600 dark:text-slate-400 ml-3 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
                 <input
                   type="search"
                   readonly
                   aria-label="Search for notes, lectures, articles"
                   placeholder="Search for notes, lectures, articles..."
-                  class="flex-1 min-w-0 bg-transparent border-0 outline-none px-4 py-1.5 sm:py-2 text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-500"
+                  class="flex-1 min-w-0 bg-transparent border-0 outline-none px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-500"
                 />
-                <a href="#/explore" class="min-h-[40px] sm:min-h-[44px] inline-flex items-center px-5 sm:px-7 py-1.5 text-xs sm:text-sm font-bold rounded-full bg-gradient-to-r from-[#5a1fd8] to-[#7429e8] text-white shadow-sm whitespace-nowrap shrink-0">Search</a>
+                <a href="#/explore" class="min-h-[40px] sm:min-h-[44px] inline-flex items-center px-4 sm:px-7 py-1.5 sm:py-2 text-xs sm:text-sm font-bold rounded-full bg-gradient-to-r from-[#5a1fd8] to-[#7429e8] text-white shadow-sm whitespace-nowrap shrink-0">Search</a>
+              </div>
+              <div class="mt-3 sm:mt-4 grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2.5 sm:gap-3.5 max-w-md sm:max-w-none">
+                <a href="#/become-creator" class="min-h-[40px] sm:min-h-[44px] inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-6 py-2 text-xs sm:text-sm font-bold rounded-full bg-gradient-to-r from-[#5a1fd8] to-[#7429e8] text-white shadow-[0_8px_18px_rgba(90,31,216,0.28)] whitespace-nowrap">
+                  <span>Upload Content →</span>
+                </a>
+                <a href="#/explore" class="min-h-[40px] sm:min-h-[44px] inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-6 py-2 text-xs sm:text-sm font-bold rounded-full bg-white/95 dark:bg-slate-900/90 border border-[#5a1fd8]/55 dark:border-violet-400/50 text-[#0f0f4d] dark:text-white shadow-sm whitespace-nowrap">
+                  <span>Explore Resources</span>
+                </a>
               </div>
             </div>
           </section>

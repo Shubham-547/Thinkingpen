@@ -421,6 +421,10 @@ export function renderCoverImage(urlOrItem, titleArg, aspectClass = 'aspect-[4/3
   const sources = getResponsiveImageSources(url, thumbWidth);
   const imgSrc = sources?.fallbackSrc || url;
   const fullSrc = sources?.fullSrc || url;
+  const is16x10 = finalAspect.includes('16/10');
+  const is16x9 = finalAspect.includes('16/9');
+  const intrinsicW = 480;
+  const intrinsicH = is16x10 ? 300 : is16x9 ? 270 : 360;
 
   return `
     <div class="${finalAspect} w-full overflow-hidden bg-slate-100 dark:bg-slate-900 relative">
@@ -432,6 +436,8 @@ export function renderCoverImage(urlOrItem, titleArg, aspectClass = 'aspect-[4/3
           data-full-src="${esc(fullSrc)}"
           alt="${esc(title)}"
           data-zoom-title="${esc(title)}"
+          width="${intrinsicW}"
+          height="${intrinsicH}"
           referrerpolicy="no-referrer"
           ${fetchPriorityAttr}
           decoding="async"

@@ -203,22 +203,39 @@ export async function purgeExpiredDeletedContents(): Promise<number> {
 
     if (expired.length === 0) return 0;
 
+    const expiredIds = expired.map((e) => e.id);
+    const [purchaseRefs, commissionRefs, allExpiredFiles] = await Promise.all([
+      db
+        .select({ contentId: purchases.contentId })
+        .from(purchases)
+        .where(inArray(purchases.contentId, expiredIds)),
+      db
+        .select({ contentId: commissionRecords.contentId })
+        .from(commissionRecords)
+        .where(inArray(commissionRecords.contentId, expiredIds)),
+      db.select().from(contentFiles).where(inArray(contentFiles.contentId, expiredIds)),
+    ]);
+
+    const protectedContentIds = new Set<number>([
+      ...purchaseRefs.map((p) => p.contentId),
+      ...commissionRefs.map((c) => c.contentId),
+    ]);
+
+    const filesByContentId = new Map<number, typeof allExpiredFiles>();
+    for (const f of allExpiredFiles) {
+      const list = filesByContentId.get(f.contentId) || [];
+      list.push(f);
+      filesByContentId.set(f.contentId, list);
+    }
+
     let purgedCount = 0;
     for (const item of expired) {
-      const [purchaseRef, commissionRef] = await Promise.all([
-        db.select({ id: purchases.id }).from(purchases).where(eq(purchases.contentId, item.id)).limit(1),
-        db
-          .select({ id: commissionRecords.id })
-          .from(commissionRecords)
-          .where(eq(commissionRecords.contentId, item.id))
-          .limit(1),
-      ]);
       // Never cascade-delete content that has buyer purchases or commission accounting records
-      if (purchaseRef.length > 0 || commissionRef.length > 0) {
+      if (protectedContentIds.has(item.id)) {
         continue;
       }
 
-      const files = await db.select().from(contentFiles).where(eq(contentFiles.contentId, item.id));
+      const files = filesByContentId.get(item.id) || [];
       for (const f of files) {
         if (f.storageProvider === 'local' && f.storagePath && f.storagePath !== 'external') {
           const refRows = await db
@@ -2758,6 +2775,34 @@ router.post('/contents', requireAuth, requireCreator, async (req: AuthRequest, r
       return res.status(400).json({
         error: 'You must confirm copyright ownership or publishing permission before submitting.',
       });
+    }
+
+    if (categoryId !== null) {
+      if (!Number.isInteger(categoryId) || categoryId <= 0) {
+        return res.status(400).json({ error: 'Selected category ID is invalid.' });
+      }
+      const [validCat] = await db
+        .select({ id: categories.id })
+        .from(categories)
+        .where(eq(categories.id, categoryId))
+        .limit(1);
+      if (!validCat) {
+        return res.status(400).json({ error: 'Selected category does not exist.' });
+      }
+    }
+
+    if (subjectId !== null) {
+      if (!Number.isInteger(subjectId) || subjectId <= 0) {
+        return res.status(400).json({ error: 'Selected subject ID is invalid.' });
+      }
+      const [validSubj] = await db
+        .select({ id: subjects.id })
+        .from(subjects)
+        .where(eq(subjects.id, subjectId))
+        .limit(1);
+      if (!validSubj) {
+        return res.status(400).json({ error: 'Selected subject does not exist.' });
+      }
     }
 
     const settingsMap = await getCachedAdminSettingsMap();

@@ -322,7 +322,49 @@ router.get('/users/track', async (req: AuthRequest, res) => {
     const rawQ = String(req.query.q || '').trim();
     const cleanQ = rawQ.replace(/^@+/, '').toLowerCase();
 
-    const allUsers = await db
+    // Check if the query specifically targets Primary Super Admin (targeted lookup without loading all users)
+    if (cleanQ) {
+      const superAdmins = await db
+        .select({
+          email: users.email,
+          publicUid: users.publicUid,
+          username: users.username,
+        })
+        .from(users)
+        .where(eq(users.role, 'admin'))
+        .limit(20);
+
+      for (const adminRow of superAdmins) {
+        if (!isSuperAdminEmail(adminRow.email)) continue;
+        const hitsSuperAdmin =
+          adminRow.email.toLowerCase() === cleanQ ||
+          (adminRow.publicUid && adminRow.publicUid.toLowerCase() === cleanQ) ||
+          (adminRow.username && adminRow.username.toLowerCase() === cleanQ);
+        if (hitsSuperAdmin) {
+          return res.json({
+            protected: true,
+            message:
+              'Primary Super Admin details and activity are strictly protected and cannot be accessed by anyone.',
+            results: [],
+          });
+        }
+      }
+    }
+
+    const pattern = cleanQ ? `%${cleanQ}%` : null;
+    const numericId = /^\d+$/.test(cleanQ) ? Number(cleanQ) : null;
+
+    const searchWhere = pattern
+      ? sql`(
+          ${users.publicUid} ILIKE ${pattern}
+          OR ${users.username} ILIKE ${pattern}
+          OR ${users.name} ILIKE ${pattern}
+          OR ${users.email} ILIKE ${pattern}
+          ${numericId && Number.isSafeInteger(numericId) ? sql`OR ${users.id} = ${numericId}` : sql``}
+        )`
+      : sql`true`;
+
+    const candidateUsers = await db
       .select({
         id: users.id,
         publicUid: users.publicUid,
@@ -338,59 +380,35 @@ router.get('/users/track', async (req: AuthRequest, res) => {
       })
       .from(users)
       .leftJoin(userProfiles, eq(userProfiles.userId, users.id))
-      .orderBy(desc(users.createdAt));
-
-    // Check if the query specifically targets Primary Super Admin
-    if (cleanQ) {
-      const superAdminRow = allUsers.find((u) => isSuperAdminEmail(u.email));
-      if (superAdminRow) {
-        const hitsSuperAdmin =
-          superAdminRow.email.toLowerCase() === cleanQ ||
-          (superAdminRow.publicUid && superAdminRow.publicUid.toLowerCase() === cleanQ) ||
-          (superAdminRow.username && superAdminRow.username.toLowerCase() === cleanQ);
-        if (hitsSuperAdmin) {
-          return res.json({
-            protected: true,
-            message:
-              'Primary Super Admin details and activity are strictly protected and cannot be accessed by anyone.',
-            results: [],
-          });
-        }
-      }
-    }
+      .where(searchWhere)
+      .orderBy(desc(users.createdAt))
+      .limit(55);
 
     // Filter out Primary Super Admin ALWAYS; delegated admins and regular users ARE trackable
-    const trackable = allUsers.filter((u) => {
-      if (isSuperAdminEmail(u.email)) return false;
-      if (!cleanQ) return true;
-      return (
-        (u.publicUid && u.publicUid.toLowerCase().includes(cleanQ)) ||
-        (u.username && u.username.toLowerCase().includes(cleanQ)) ||
-        u.name.toLowerCase().includes(cleanQ) ||
-        u.email.toLowerCase().includes(cleanQ) ||
-        String(u.id) === cleanQ
-      );
-    });
-
-    const sliced = trackable.slice(0, 50);
+    const sliced = candidateUsers.filter((u) => !isSuperAdminEmail(u.email)).slice(0, 50);
     const userIds = sliced.map((u) => u.id);
 
     if (userIds.length === 0) {
       return res.json({ protected: false, results: [] });
     }
 
-    const [recentSessions, spendAgg, visitAgg, contentAgg] = await Promise.all([
-      db
-        .select({
-          userId: userActivitySessions.userId,
-          pagePath: userActivitySessions.pagePath,
-          pageTitle: userActivitySessions.pageTitle,
-          contentId: userActivitySessions.contentId,
-          lastSeenAt: userActivitySessions.lastSeenAt,
-        })
-        .from(userActivitySessions)
-        .where(inArray(userActivitySessions.userId, userIds))
-        .orderBy(desc(userActivitySessions.lastSeenAt)),
+    const userIdParams = sql.join(
+      userIds.map((uid) => sql`${uid}`),
+      sql`, `
+    );
+
+    const [recentSessionsRes, spendAgg, visitAgg, contentAgg] = await Promise.all([
+      db.execute(sql`
+        SELECT DISTINCT ON (user_id)
+          user_id,
+          page_path,
+          page_title,
+          content_id,
+          last_seen_at
+        FROM user_activity_sessions
+        WHERE user_id IN (${userIdParams})
+        ORDER BY user_id, last_seen_at DESC
+      `),
       db
         .select({
           userId: payments.userId,
@@ -427,10 +445,13 @@ router.get('/users/track', async (req: AuthRequest, res) => {
       number,
       { pagePath: string; pageTitle: string | null; contentId: number | null; lastSeenAt: Date }
     >();
-    for (const s of recentSessions) {
-      if (!latestByUser.has(s.userId)) {
-        latestByUser.set(s.userId, s);
-      }
+    for (const row of recentSessionsRes.rows as Array<Record<string, unknown>>) {
+      latestByUser.set(Number(row.user_id), {
+        pagePath: String(row.page_path || '/'),
+        pageTitle: row.page_title ? String(row.page_title) : null,
+        contentId: row.content_id ? Number(row.content_id) : null,
+        lastSeenAt: new Date(String(row.last_seen_at)),
+      });
     }
     const spendByUser = new Map(spendAgg.map((r) => [r.userId, Number(r.totalSpentInr || 0)]));
     const visitByUser = new Map(

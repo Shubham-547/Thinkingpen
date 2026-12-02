@@ -327,7 +327,6 @@ async function startServer() {
   app.get('/sitemap.xml', async (req, res) => {
     const originHint = `${req.protocol}://${req.get('host') || ''}`;
     const baseUrl = getTrustedAppBaseUrl(originHint);
-    const today = new Date().toISOString().slice(0, 10);
     const escapeXml = (s: string) =>
       String(s || '')
         .replace(/&/g, '&amp;')
@@ -336,65 +335,64 @@ async function startServer() {
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&apos;');
 
-    const staticEntries: Array<{ loc: string; changefreq: string; priority: string; lastmod: string }> = [
-      { loc: `${baseUrl}/`, changefreq: 'daily', priority: '1.0', lastmod: today },
-      { loc: `${baseUrl}/explore`, changefreq: 'daily', priority: '0.9', lastmod: today },
-      { loc: `${baseUrl}/notes`, changefreq: 'daily', priority: '0.9', lastmod: today },
-      { loc: `${baseUrl}/study-materials`, changefreq: 'daily', priority: '0.9', lastmod: today },
-      { loc: `${baseUrl}/pdf-library`, changefreq: 'daily', priority: '0.9', lastmod: today },
-      { loc: `${baseUrl}/articles`, changefreq: 'daily', priority: '0.8', lastmod: today },
-      { loc: `${baseUrl}/videos`, changefreq: 'daily', priority: '0.8', lastmod: today },
-      { loc: `${baseUrl}/poems-stories`, changefreq: 'weekly', priority: '0.7', lastmod: today },
-      { loc: `${baseUrl}/categories`, changefreq: 'weekly', priority: '0.8', lastmod: today },
-      { loc: `${baseUrl}/creators`, changefreq: 'daily', priority: '0.8', lastmod: today },
-      { loc: `${baseUrl}/about`, changefreq: 'monthly', priority: '0.5', lastmod: today },
-      { loc: `${baseUrl}/contact`, changefreq: 'monthly', priority: '0.5', lastmod: today },
-      { loc: `${baseUrl}/privacy`, changefreq: 'monthly', priority: '0.4', lastmod: today },
-      { loc: `${baseUrl}/terms`, changefreq: 'monthly', priority: '0.4', lastmod: today },
-      { loc: `${baseUrl}/copyright`, changefreq: 'monthly', priority: '0.4', lastmod: today },
-    ];
+    const xmlPayload = await getOrCompute(`catalog:sitemap_xml_v1:${baseUrl}`, 900_000, async () => {
+      const today = new Date().toISOString().slice(0, 10);
+      const staticEntries: Array<{ loc: string; changefreq: string; priority: string; lastmod: string }> = [
+        { loc: `${baseUrl}/`, changefreq: 'daily', priority: '1.0', lastmod: today },
+        { loc: `${baseUrl}/explore`, changefreq: 'daily', priority: '0.9', lastmod: today },
+        { loc: `${baseUrl}/notes`, changefreq: 'daily', priority: '0.9', lastmod: today },
+        { loc: `${baseUrl}/study-materials`, changefreq: 'daily', priority: '0.9', lastmod: today },
+        { loc: `${baseUrl}/pdf-library`, changefreq: 'daily', priority: '0.9', lastmod: today },
+        { loc: `${baseUrl}/articles`, changefreq: 'daily', priority: '0.8', lastmod: today },
+        { loc: `${baseUrl}/videos`, changefreq: 'daily', priority: '0.8', lastmod: today },
+        { loc: `${baseUrl}/poems-stories`, changefreq: 'weekly', priority: '0.7', lastmod: today },
+        { loc: `${baseUrl}/categories`, changefreq: 'weekly', priority: '0.8', lastmod: today },
+        { loc: `${baseUrl}/creators`, changefreq: 'daily', priority: '0.8', lastmod: today },
+        { loc: `${baseUrl}/about`, changefreq: 'monthly', priority: '0.5', lastmod: today },
+        { loc: `${baseUrl}/contact`, changefreq: 'monthly', priority: '0.5', lastmod: today },
+        { loc: `${baseUrl}/privacy`, changefreq: 'monthly', priority: '0.4', lastmod: today },
+        { loc: `${baseUrl}/terms`, changefreq: 'monthly', priority: '0.4', lastmod: today },
+        { loc: `${baseUrl}/copyright`, changefreq: 'monthly', priority: '0.4', lastmod: today },
+      ];
 
-    try {
-      const [publishedRows, creatorRows] = await Promise.all([
-        db
-          .select({ slug: contents.slug, updatedAt: contents.updatedAt })
-          .from(contents)
-          .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt)))
-          .orderBy(desc(contents.updatedAt))
-          .limit(500),
-        db
-          .select({ id: users.id, updatedAt: users.updatedAt })
-          .from(users)
-          .where(and(eq(users.status, 'active'), inArray(users.role, ['creator', 'admin'])))
-          .orderBy(desc(users.updatedAt))
-          .limit(200),
-      ]);
+      try {
+        const [publishedRows, creatorRows] = await Promise.all([
+          db
+            .select({ slug: contents.slug, updatedAt: contents.updatedAt })
+            .from(contents)
+            .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt)))
+            .orderBy(desc(contents.updatedAt))
+            .limit(500),
+          db
+            .select({ id: users.id, updatedAt: users.updatedAt })
+            .from(users)
+            .where(and(eq(users.status, 'active'), inArray(users.role, ['creator', 'admin'])))
+            .orderBy(desc(users.updatedAt))
+            .limit(200),
+        ]);
 
-      for (const item of publishedRows) {
-        if (!item.slug) continue;
-        staticEntries.push({
-          loc: `${baseUrl}/content/${encodeURIComponent(item.slug)}`,
-          changefreq: 'weekly',
-          priority: '0.8',
-          lastmod: (item.updatedAt ? new Date(item.updatedAt) : new Date()).toISOString().slice(0, 10),
-        });
+        for (const item of publishedRows) {
+          if (!item.slug) continue;
+          staticEntries.push({
+            loc: `${baseUrl}/content/${encodeURIComponent(item.slug)}`,
+            changefreq: 'weekly',
+            priority: '0.8',
+            lastmod: (item.updatedAt ? new Date(item.updatedAt) : new Date()).toISOString().slice(0, 10),
+          });
+        }
+        for (const cr of creatorRows) {
+          staticEntries.push({
+            loc: `${baseUrl}/creator-profile/${cr.id}`,
+            changefreq: 'weekly',
+            priority: '0.6',
+            lastmod: (cr.updatedAt ? new Date(cr.updatedAt) : new Date()).toISOString().slice(0, 10),
+          });
+        }
+      } catch (err) {
+        console.warn('Sitemap dynamic lookup fallback:', (err as Error).message);
       }
-      for (const cr of creatorRows) {
-        staticEntries.push({
-          loc: `${baseUrl}/creator-profile/${cr.id}`,
-          changefreq: 'weekly',
-          priority: '0.6',
-          lastmod: (cr.updatedAt ? new Date(cr.updatedAt) : new Date()).toISOString().slice(0, 10),
-        });
-      }
-    } catch (err) {
-      console.warn('Sitemap dynamic lookup fallback:', (err as Error).message);
-    }
 
-    res.type('application/xml');
-    res.setHeader('Cache-Control', 'public, max-age=900');
-    res.send(
-      [
+      return [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
         ...staticEntries.map(
@@ -402,8 +400,12 @@ async function startServer() {
             `  <url>\n    <loc>${escapeXml(u.loc)}</loc>\n    <lastmod>${escapeXml(u.lastmod)}</lastmod>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`
         ),
         '</urlset>',
-      ].join('\n')
-    );
+      ].join('\n');
+    });
+
+    res.type('application/xml');
+    res.setHeader('Cache-Control', 'public, max-age=900');
+    res.send(xmlPayload);
   });
 
   // Agentic browsing manifest per llms.txt specification (cached under catalog: prefix for auto-invalidation)
@@ -688,8 +690,12 @@ async function startServer() {
         },
       })
     );
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/assets/') || req.path.startsWith('/src/assets/')) {
+        return res.status(404).end();
+      }
+      res.setHeader('Cache-Control', 'no-cache');
+      return res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 

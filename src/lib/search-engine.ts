@@ -13,6 +13,7 @@ import {
   videoWatchProgress,
 } from '../db/schema.ts';
 import { getOrCompute } from './cache.ts';
+import { damerauLevenshteinFast, LruCache, selectTopK } from './dsa.ts';
 import {
   computeLocalSemanticVector,
   cosineSimilarity,
@@ -67,6 +68,9 @@ export interface IndexedCatalogItem {
   effectiveTopic: string | null;
   effectiveChapterOrder: number | null;
   effectiveStudyLabel: string | null;
+  normEffectiveClassLevel: string;
+  normEffectiveChapter: string;
+  normEffectiveTopic: string;
   normTitle: string;
   normCreator: string;
   normSubject: string;
@@ -79,6 +83,12 @@ export interface IndexedCatalogItem {
   titleTokens: string[];
   metaTokens: string[];
   allTokens: string[];
+  tagSet: Set<string>;
+  titleTokenSet: Set<string>;
+  titleStemSet: Set<string>;
+  metaTokenSet: Set<string>;
+  metaStemSet: Set<string>;
+  allTokenSet: Set<string>;
   stemmedTokenSet: Set<string>;
   embeddingModel: string;
   vectorJson: number[];
@@ -86,7 +96,40 @@ export interface IndexedCatalogItem {
   ctrScore: number;
 }
 
-const CATALOG_INDEX_CACHE_KEY = 'catalog:search_index_v1';
+interface CatalogIndexBundle {
+  items: IndexedCatalogItem[];
+  byId: Map<number, IndexedCatalogItem>;
+  popularOrder: IndexedCatalogItem[];
+  vocabSet: Set<string>;
+  vocabArr: string[];
+  facets: {
+    classLevels: string[];
+    chapters: string[];
+    topics: string[];
+    teachers: Array<{ id: number; name: string }>;
+  };
+}
+
+const CATALOG_INDEX_CACHE_KEY = 'catalog:search_index_v2';
+const userSignalsLru = new LruCache<
+  number,
+  {
+    personalizationEnabled: boolean;
+    preferredLanguage: string | null;
+    recentQueries: string[];
+    interestTokens: Set<string>;
+    watchedContentIds: Set<number>;
+    completedContentIds: Set<number>;
+  }
+>(500, 20_000);
+
+export function invalidateUserSignalsCache(userId?: number): void {
+  if (userId) {
+    userSignalsLru.delete(userId);
+  } else {
+    userSignalsLru.clear();
+  }
+}
 
 function buildIndexedCatalogItem(
   row: {
@@ -193,8 +236,18 @@ function buildIndexedCatalogItem(
     ].join(' '),
     true
   );
+  const titleTokenSet = new Set(titleTokens);
+  const titleStemSet = new Set(titleTokens.map(stemEduToken));
+  const metaTokenSet = new Set(metaTokens);
+  const metaStemSet = new Set(metaTokens.map(stemEduToken));
   const allTokens = Array.from(new Set([...titleTokens, ...metaTokens, ...tokenizeEdu(normDesc, true)]));
+  const allTokenSet = new Set(allTokens);
   const stemmedTokenSet = new Set(allTokens.map(stemEduToken));
+  const tagSet = new Set(tags);
+
+  const effectiveClassLevel = row.classLevel || extracted.classLevel;
+  const effectiveChapter = row.chapter || (extracted.chapterOrder ? `Chapter ${extracted.chapterOrder}` : null);
+  const effectiveTopic = row.topic || row.subjectName || null;
 
   const fallbackVectorJson =
     (embed?.fallbackVectorJson as number[] | undefined) ||
@@ -206,11 +259,14 @@ function buildIndexedCatalogItem(
     coverImageUrl: resolvePublicCoverUrl(row.id, row.coverImageUrl),
     creatorAvatar: resolvePublicAvatarUrl(row.creatorId, row.creatorAvatar),
     tags,
-    effectiveClassLevel: row.classLevel || extracted.classLevel,
-    effectiveChapter: row.chapter || (extracted.chapterOrder ? `Chapter ${extracted.chapterOrder}` : null),
-    effectiveTopic: row.topic || row.subjectName || null,
+    effectiveClassLevel,
+    effectiveChapter,
+    effectiveTopic,
     effectiveChapterOrder: row.chapterOrder ?? extracted.chapterOrder,
     effectiveStudyLabel: row.studyLabel || extracted.studyLabelHint,
+    normEffectiveClassLevel: effectiveClassLevel ? normalizeEduQuery(effectiveClassLevel) : '',
+    normEffectiveChapter: effectiveChapter ? normalizeEduQuery(effectiveChapter) : '',
+    normEffectiveTopic: effectiveTopic ? normalizeEduQuery(effectiveTopic) : '',
     normTitle,
     normCreator,
     normSubject,
@@ -223,6 +279,12 @@ function buildIndexedCatalogItem(
     titleTokens,
     metaTokens,
     allTokens,
+    tagSet,
+    titleTokenSet,
+    titleStemSet,
+    metaTokenSet,
+    metaStemSet,
+    allTokenSet,
     stemmedTokenSet,
     embeddingModel: embed?.embeddingModel || 'local-edu-v1',
     vectorJson,
@@ -231,7 +293,7 @@ function buildIndexedCatalogItem(
   };
 }
 
-export async function getIndexedCatalog(): Promise<IndexedCatalogItem[]> {
+async function getIndexedCatalogBundle(): Promise<CatalogIndexBundle> {
   return getOrCompute(CATALOG_INDEX_CACHE_KEY, 45_000, async () => {
     const rows = await db
       .select({
@@ -277,7 +339,16 @@ export async function getIndexedCatalog(): Promise<IndexedCatalogItem[]> {
       .leftJoin(subjects, eq(contents.subjectId, subjects.id))
       .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt)));
 
-    if (rows.length === 0) return [];
+    if (rows.length === 0) {
+      return {
+        items: [],
+        byId: new Map(),
+        popularOrder: [],
+        vocabSet: new Set(),
+        vocabArr: [],
+        facets: { classLevels: [], chapters: [], topics: [], teachers: [] },
+      };
+    }
     const ids = rows.map((r) => r.id);
 
     const [tagRows, embedRows, ctrRows] = await Promise.all([
@@ -313,7 +384,7 @@ export async function getIndexedCatalog(): Promise<IndexedCatalogItem[]> {
       }
     }
 
-    return rows.map((row) =>
+    const items = rows.map((row) =>
       buildIndexedCatalogItem(
         row,
         tagsMap.get(row.id) || [],
@@ -321,7 +392,49 @@ export async function getIndexedCatalog(): Promise<IndexedCatalogItem[]> {
         ctrMap.get(row.id) || 0
       )
     );
+
+    const byId = new Map<number, IndexedCatalogItem>();
+    const vocabSet = new Set<string>();
+    const facetClasses = new Set<string>();
+    const facetChapters = new Set<string>();
+    const facetTopics = new Set<string>();
+    const facetTeachers = new Map<number, string>();
+
+    for (const item of items) {
+      byId.set(item.id, item);
+      if (item.effectiveClassLevel) facetClasses.add(item.effectiveClassLevel);
+      if (item.effectiveChapter) facetChapters.add(item.effectiveChapter);
+      if (item.effectiveTopic) facetTopics.add(item.effectiveTopic);
+      facetTeachers.set(item.creatorId, item.creatorName);
+      for (const tok of item.titleTokens) {
+        if (tok.length >= 3) vocabSet.add(tok);
+      }
+      for (const tok of item.metaTokens) {
+        if (tok.length >= 3) vocabSet.add(tok);
+      }
+    }
+
+    const popularOrder = [...items].sort((a, b) => b.viewsCount - a.viewsCount || b.id - a.id);
+
+    return {
+      items,
+      byId,
+      popularOrder,
+      vocabSet,
+      vocabArr: Array.from(vocabSet),
+      facets: {
+        classLevels: Array.from(facetClasses).sort(),
+        chapters: Array.from(facetChapters).sort(),
+        topics: Array.from(facetTopics).sort(),
+        teachers: Array.from(facetTeachers.entries()).map(([id, name]) => ({ id, name })),
+      },
+    };
   });
+}
+
+export async function getIndexedCatalog(): Promise<IndexedCatalogItem[]> {
+  const bundle = await getIndexedCatalogBundle();
+  return bundle.items;
 }
 
 function scoreCatalogItemWithQuery(
@@ -341,9 +454,14 @@ function scoreCatalogItemWithQuery(
   let matchedTokensCount = 0;
 
   for (const qt of queryTokens) {
-    const sTitle = scoreTokenAgainstPool(qt, item.titleTokens);
-    const sMeta = scoreTokenAgainstPool(qt, item.metaTokens);
-    const sAll = Math.max(sTitle, sMeta, scoreTokenAgainstPool(qt, item.allTokens));
+    const qStem = stemEduToken(qt);
+    const sTitle = scoreTokenAgainstPoolFast(qt, qStem, item.titleTokens, item.titleTokenSet, item.titleStemSet);
+    const sMeta = scoreTokenAgainstPoolFast(qt, qStem, item.metaTokens, item.metaTokenSet, item.metaStemSet);
+    const sAll = Math.max(
+      sTitle,
+      sMeta,
+      scoreTokenAgainstPoolFast(qt, qStem, item.allTokens, item.allTokenSet, item.stemmedTokenSet)
+    );
 
     titleMatchSum += sTitle;
     metaMatchSum += sMeta;
@@ -367,8 +485,8 @@ function scoreCatalogItemWithQuery(
   let intentBonus = 0;
   if (
     parsedIntent.classLevel &&
-    item.effectiveClassLevel &&
-    normalizeEduQuery(item.effectiveClassLevel).includes(normalizeEduQuery(parsedIntent.classLevel))
+    item.normEffectiveClassLevel &&
+    item.normEffectiveClassLevel.includes(normalizeEduQuery(parsedIntent.classLevel))
   ) {
     intentBonus += 0.14;
   }
@@ -419,33 +537,7 @@ function scoreCatalogItemWithQuery(
   };
 }
 
-// ===== FUZZY MATCHING (LEVENSHTEIN + CHARACTER TRIGRAM) =====
-function damerauLevenshtein(a: string, b: string, maxDist = 2): number {
-  const la = a.length;
-  const lb = b.length;
-  if (Math.abs(la - lb) > maxDist) return maxDist + 1;
-  if (a === b) return 0;
-
-  const dp: number[][] = Array.from({ length: la + 1 }, () => new Array(lb + 1).fill(0));
-  for (let i = 0; i <= la; i += 1) dp[i][0] = i;
-  for (let j = 0; j <= lb; j += 1) dp[0][j] = j;
-
-  for (let i = 1; i <= la; i += 1) {
-    let rowMin = maxDist + 1;
-    for (let j = 1; j <= lb; j += 1) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      let val = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
-        val = Math.min(val, dp[i - 2][j - 2] + cost);
-      }
-      dp[i][j] = val;
-      if (val < rowMin) rowMin = val;
-    }
-    if (rowMin > maxDist) return maxDist + 1;
-  }
-  return dp[la][lb];
-}
-
+// ===== FUZZY MATCHING (ROLLING-ROW LEVENSHTEIN + CHARACTER TRIGRAM + O(1) SET/STEM SHORT-CIRCUIT) =====
 function trigramDice(a: string, b: string): number {
   if (a.length < 3 || b.length < 3) return a === b ? 1 : 0;
   const getTris = (s: string) => {
@@ -461,15 +553,21 @@ function trigramDice(a: string, b: string): number {
   return (2 * overlap) / (ta.size + tb.size);
 }
 
-function scoreTokenAgainstPool(queryToken: string, targetTokens: string[]): number {
+function scoreTokenAgainstPoolFast(
+  queryToken: string,
+  qStem: string,
+  targetTokens: string[],
+  tokenSet?: Set<string>,
+  stemSet?: Set<string>
+): number {
   if (!queryToken || targetTokens.length === 0) return 0;
-  const qStem = stemEduToken(queryToken);
-  let best = 0;
+  // O(1) exact and stemmed short-circuit before scanning candidate tokens
+  if (tokenSet?.has(queryToken)) return 1;
+  let best = stemSet?.has(qStem) ? 0.92 : 0;
 
   for (const target of targetTokens) {
-    if (target === queryToken) return 1;
-    const tStem = stemEduToken(target);
-    if (tStem === qStem) {
+    if (!tokenSet && target === queryToken) return 1;
+    if (!stemSet && stemEduToken(target) === qStem) {
       best = Math.max(best, 0.92);
       continue;
     }
@@ -477,9 +575,9 @@ function scoreTokenAgainstPool(queryToken: string, targetTokens: string[]): numb
       best = Math.max(best, 0.86);
       continue;
     }
-    if (queryToken.length >= 4 && target.length >= 4) {
+    if (best < 0.8 && queryToken.length >= 4 && target.length >= 4) {
       const allowed = queryToken.length >= 7 ? 2 : 1;
-      const dist = damerauLevenshtein(queryToken, target, allowed);
+      const dist = damerauLevenshteinFast(queryToken, target, allowed);
       if (dist <= allowed) {
         best = Math.max(best, dist === 1 ? 0.8 : 0.68);
         continue;
@@ -491,6 +589,10 @@ function scoreTokenAgainstPool(queryToken: string, targetTokens: string[]): numb
     }
   }
   return best;
+}
+
+function scoreTokenAgainstPool(queryToken: string, targetTokens: string[]): number {
+  return scoreTokenAgainstPoolFast(queryToken, stemEduToken(queryToken), targetTokens);
 }
 
 export function serializeCardItem(item: IndexedCatalogItem, extras?: Record<string, unknown>) {
@@ -638,6 +740,9 @@ export async function getUserPersonalizationSignals(userId?: number): Promise<{
     };
   }
 
+  const cached = userSignalsLru.get(userId);
+  if (cached) return cached;
+
   const [profileRow, historyRows, progressRows] = await Promise.all([
     db
       .select({
@@ -681,7 +786,7 @@ export async function getUserPersonalizationSignals(userId?: number): Promise<{
     }
   }
 
-  return {
+  const result = {
     personalizationEnabled: enabled,
     preferredLanguage: profileRow[0]?.languagePreference || null,
     recentQueries: recentQueries.slice(0, 6),
@@ -689,6 +794,8 @@ export async function getUserPersonalizationSignals(userId?: number): Promise<{
     watchedContentIds: new Set(progressRows.map((p) => p.contentId)),
     completedContentIds: new Set(progressRows.filter((p) => p.completed).map((p) => p.contentId)),
   };
+  userSignalsLru.set(userId, result);
+  return result;
 }
 
 export interface SearchParams {
@@ -709,7 +816,8 @@ export interface SearchParams {
 }
 
 export async function runSmartSearch(params: SearchParams, userId?: number) {
-  const catalog = await getIndexedCatalog();
+  const bundle = await getIndexedCatalogBundle();
+  const catalog = bundle.items;
   const qRaw = String(params.q || '').trim().slice(0, 160);
   const qNorm = normalizeEduQuery(qRaw);
   const parsedIntent = extractEducationalMeta(qRaw);
@@ -718,19 +826,6 @@ export async function runSmartSearch(params: SearchParams, userId?: number) {
     : parsedIntent.tokens;
 
   const userSignals = await getUserPersonalizationSignals(userId);
-
-  // Build available facets across the whole active catalog (never fake options)
-  const facetClasses = new Set<string>();
-  const facetChapters = new Set<string>();
-  const facetTopics = new Set<string>();
-  const facetTeachers = new Map<number, string>();
-  for (const item of catalog) {
-    if (item.effectiveClassLevel) facetClasses.add(item.effectiveClassLevel);
-    if (item.effectiveChapter) facetChapters.add(item.effectiveChapter);
-    if (item.effectiveTopic) facetTopics.add(item.effectiveTopic);
-    facetTeachers.set(item.creatorId, item.creatorName);
-  }
-
   const filteredCatalog = catalog.filter((item) => passesStructuredFilters(item, params));
 
   let scoredResults: Array<{
@@ -815,14 +910,8 @@ export async function runSmartSearch(params: SearchParams, userId?: number) {
   let alternativeQueries: string[] = [];
 
   if (total === 0 && catalog.length > 0) {
-    // 1. Typo correction & broader alternative queries built strictly from real catalog vocabulary
-    const vocab = new Set<string>();
-    for (const item of catalog) {
-      for (const tok of [...item.titleTokens, ...item.metaTokens]) {
-        if (tok.length >= 3) vocab.add(tok);
-      }
-    }
-    const vocabArr = Array.from(vocab);
+    // 1. Typo correction & broader alternative queries built from precomputed catalog vocabulary
+    const { vocabSet: vocab, vocabArr, popularOrder } = bundle;
 
     if (queryTokens.length > 0) {
       const correctedTokens = queryTokens.map((qt) => {
@@ -830,7 +919,7 @@ export async function runSmartSearch(params: SearchParams, userId?: number) {
         let bestWord = qt;
         let bestDist = 3;
         for (const vw of vocabArr) {
-          const d = damerauLevenshtein(qt, vw, 2);
+          const d = damerauLevenshteinFast(qt, vw, 2);
           if (d < bestDist) {
             bestDist = d;
             bestWord = vw;
@@ -848,7 +937,7 @@ export async function runSmartSearch(params: SearchParams, userId?: number) {
       alternativeQueries.push(sub);
     }
     if (alternativeQueries.length < 3) {
-      for (const item of [...catalog].sort((a, b) => b.viewsCount - a.viewsCount).slice(0, 6)) {
+      for (const item of popularOrder.slice(0, 6)) {
         const cand =
           item.subjectName && item.subjectName.toLowerCase() !== 'other'
             ? item.subjectName
@@ -862,17 +951,17 @@ export async function runSmartSearch(params: SearchParams, userId?: number) {
       .filter((q) => q && q.toLowerCase() !== 'other')
       .slice(0, 4);
 
-    // 2. Closest semantic/popular real resources in ScholarPress catalog
+    // 2. Closest semantic/popular real resources via O(N log K) MinHeapTopK
     const fallbackVec = computeLocalSemanticVector(qNorm || params.category || '');
-    const rankedFallback = catalog
-      .map((item) => ({
+    const topFallback = selectTopK(
+      catalog.map((item) => ({
         item,
         sim: cosineSimilarity(fallbackVec, item.fallbackVectorJson) * 0.7 + computeQualityScore(item) * 0.3,
-      }))
-      .sort((a, b) => b.sim - a.sim)
-      .slice(0, 4)
-      .map((x) => serializeCardItem(x.item));
-    relatedRecommendations = rankedFallback;
+      })),
+      4,
+      (a, b) => b.sim - a.sim
+    );
+    relatedRecommendations = topFallback.map((x) => serializeCardItem(x.item));
   }
 
   return {
@@ -893,12 +982,7 @@ export async function runSmartSearch(params: SearchParams, userId?: number) {
     },
     relatedRecommendations,
     alternativeQueries,
-    facets: {
-      classLevels: Array.from(facetClasses).sort(),
-      chapters: Array.from(facetChapters).sort(),
-      topics: Array.from(facetTopics).sort(),
-      teachers: Array.from(facetTeachers.entries()).map(([id, name]) => ({ id, name })),
-    },
+    facets: bundle.facets,
   };
 }
 
@@ -906,13 +990,15 @@ export async function runSmartSearch(params: SearchParams, userId?: number) {
  * Fast, categorized autocomplete suggestions (ZERO Gemini/LLM API calls per keystroke).
  */
 export async function getSmartSuggestions(rawQ: string, userId?: number) {
-  const catalog = await getIndexedCatalog();
+  const bundle = await getIndexedCatalogBundle();
+  const catalog = bundle.items;
   const qNorm = normalizeEduQuery(rawQ);
   const tokens = tokenizeEdu(qNorm, true);
+  const tokenStems = tokens.map(stemEduToken);
 
   const [userSignals, suggestionsMeta] = await Promise.all([
     getUserPersonalizationSignals(userId),
-    getOrCompute('search:suggestions_meta_v1', 45_000, async () => {
+    getOrCompute('search:suggestions_meta_v2', 45_000, async () => {
       const [popularHistoryRows, catRows, subjRows] = await Promise.all([
         db
           .select({
@@ -926,10 +1012,30 @@ export async function getSmartSuggestions(rawQ: string, userId?: number) {
         db.select().from(categories),
         db.select().from(subjects),
       ]);
-      return { popularHistoryRows, catRows, subjRows };
+      const catSlugById = new Map(catRows.map((c) => [c.id, c.slug]));
+      const preSubjs = subjRows.map((s) => {
+        const norm = normalizeEduQuery(s.name);
+        return {
+          name: s.name,
+          slug: s.slug,
+          categorySlug: catSlugById.get(s.categoryId),
+          norm,
+          tokens: norm.split(' ').filter(Boolean),
+        };
+      });
+      const preCats = catRows.map((c) => {
+        const norm = normalizeEduQuery(c.name);
+        return {
+          name: c.name,
+          slug: c.slug,
+          norm,
+          tokens: norm.split(' ').filter(Boolean),
+        };
+      });
+      return { popularHistoryRows, preCats, preSubjs };
     }),
   ]);
-  const { popularHistoryRows, catRows, subjRows } = suggestionsMeta;
+  const { popularHistoryRows, preCats, preSubjs } = suggestionsMeta;
 
   const recentSearches = userSignals.personalizationEnabled
     ? userSignals.recentQueries.filter((rq) =>
@@ -937,60 +1043,77 @@ export async function getSmartSuggestions(rawQ: string, userId?: number) {
       ).slice(0, 4)
     : [];
 
-  // Matching Videos & Learning Resources
-  const matchingVideos = (
-    qNorm.length > 0
-      ? catalog
-          .map((item) => {
-            const exact = item.normTitle.includes(qNorm) ? 1.5 : item.normAll.includes(qNorm) ? 1.1 : 0;
-            const tokCov =
-              tokens.length > 0
-                ? tokens.reduce((acc, t) => acc + scoreTokenAgainstPool(t, item.allTokens), 0) / tokens.length
-                : 0;
-            const videoBoost = /video|lecture|tutorial/i.test(item.contentType) ? 0.15 : 0;
-            const score = exact + tokCov + videoBoost + computeQualityScore(item) * 0.2;
-            return { item, score, matched: exact > 0 || tokCov >= 0.45 };
-          })
-          .filter((x) => x.matched)
-          .sort((a, b) => b.score - a.score)
-          .slice(0, 5)
-          .map((x) => ({
-            id: x.item.id,
-            title: x.item.title,
-            slug: x.item.slug,
-            contentType: x.item.contentType,
-            creatorName: x.item.creatorName,
-            categoryName: x.item.categoryName,
-            subjectName: x.item.subjectName,
-            classLevel: x.item.effectiveClassLevel,
-            coverImageUrl: x.item.coverImageUrl,
-            isFree: x.item.isFree,
-            priceInr: x.item.priceInr,
-          }))
-      : []
-  );
+  // Matching Videos & Learning Resources via O(N log K) MinHeapTopK
+  let matchingVideos: Array<{
+    id: number;
+    title: string;
+    slug: string;
+    contentType: string;
+    creatorName: string;
+    categoryName: string | null;
+    subjectName: string | null;
+    classLevel: string | null;
+    coverImageUrl: string | null;
+    isFree: boolean;
+    priceInr: string;
+  }> = [];
 
-  // Matching Subjects & Categories
+  if (qNorm.length > 0) {
+    const matchedCandidates: Array<{ item: IndexedCatalogItem; score: number }> = [];
+    for (const item of catalog) {
+      const exact = item.normTitle.includes(qNorm) ? 1.5 : item.normAll.includes(qNorm) ? 1.1 : 0;
+      let tokSum = 0;
+      if (tokens.length > 0) {
+        for (let idx = 0; idx < tokens.length; idx += 1) {
+          tokSum += scoreTokenAgainstPoolFast(
+            tokens[idx],
+            tokenStems[idx],
+            item.allTokens,
+            item.allTokenSet,
+            item.stemmedTokenSet
+          );
+        }
+      }
+      const tokCov = tokens.length > 0 ? tokSum / tokens.length : 0;
+      if (exact > 0 || tokCov >= 0.45) {
+        const videoBoost = /video|lecture|tutorial/i.test(item.contentType) ? 0.15 : 0;
+        const score = exact + tokCov + videoBoost + computeQualityScore(item) * 0.2;
+        matchedCandidates.push({ item, score });
+      }
+    }
+    matchingVideos = selectTopK(matchedCandidates, 5, (a, b) => b.score - a.score).map((x) => ({
+      id: x.item.id,
+      title: x.item.title,
+      slug: x.item.slug,
+      contentType: x.item.contentType,
+      creatorName: x.item.creatorName,
+      categoryName: x.item.categoryName,
+      subjectName: x.item.subjectName,
+      classLevel: x.item.effectiveClassLevel,
+      coverImageUrl: x.item.coverImageUrl,
+      isFree: x.item.isFree,
+      priceInr: x.item.priceInr,
+    }));
+  }
+
+  // Matching Subjects & Categories (using pre-normalized entries)
   const matchingSubjects: Array<{ name: string; slug: string; categorySlug?: string; kind: 'subject' | 'category' }> = [];
   if (qNorm.length > 0) {
-    const catSlugById = new Map(catRows.map((c) => [c.id, c.slug]));
-    for (const s of subjRows) {
-      const sn = normalizeEduQuery(s.name);
-      const hit = sn.includes(qNorm) || tokens.some((t) => scoreTokenAgainstPool(t, sn.split(' ')) >= 0.72);
+    for (const s of preSubjs) {
+      const hit = s.norm.includes(qNorm) || tokens.some((t) => scoreTokenAgainstPool(t, s.tokens) >= 0.72);
       if (hit) {
         matchingSubjects.push({
           name: s.name,
           slug: s.slug,
-          categorySlug: catSlugById.get(s.categoryId),
+          categorySlug: s.categorySlug,
           kind: 'subject',
         });
       }
       if (matchingSubjects.length >= 4) break;
     }
     if (matchingSubjects.length < 4) {
-      for (const c of catRows) {
-        const cn = normalizeEduQuery(c.name);
-        const hit = cn.includes(qNorm) || tokens.some((t) => scoreTokenAgainstPool(t, cn.split(' ')) >= 0.72);
+      for (const c of preCats) {
+        const hit = c.norm.includes(qNorm) || tokens.some((t) => scoreTokenAgainstPool(t, c.tokens) >= 0.72);
         if (hit) {
           matchingSubjects.push({ name: c.name, slug: c.slug, kind: 'category' });
         }
@@ -1037,29 +1160,30 @@ export async function getSmartSuggestions(rawQ: string, userId?: number) {
     }
   }
 
-  // Popular Searches (when query empty or sparse, derived strictly from real history + popular catalog items)
+  // Popular Searches (only computed when qNorm is empty)
   const popularSearches: string[] = [];
-  const seenPop = new Set<string>(seenSugg);
-  for (const h of popularHistoryRows) {
-    const clean = h.query.trim();
-    if (clean && !seenPop.has(clean.toLowerCase())) {
-      seenPop.add(clean.toLowerCase());
-      popularSearches.push(clean);
-    }
-    if (popularSearches.length >= 4) break;
-  }
-  if (popularSearches.length < 4) {
-    const topItems = [...catalog].sort((a, b) => b.viewsCount - a.viewsCount);
-    for (const item of topItems) {
-      const label =
-        item.subjectName && item.subjectName.toLowerCase() !== 'other'
-          ? item.subjectName
-          : item.title;
-      if (label && !seenPop.has(label.toLowerCase())) {
-        seenPop.add(label.toLowerCase());
-        popularSearches.push(label);
+  if (qNorm.length === 0) {
+    const seenPop = new Set<string>(seenSugg);
+    for (const h of popularHistoryRows) {
+      const clean = h.query.trim();
+      if (clean && !seenPop.has(clean.toLowerCase())) {
+        seenPop.add(clean.toLowerCase());
+        popularSearches.push(clean);
       }
       if (popularSearches.length >= 4) break;
+    }
+    if (popularSearches.length < 4) {
+      for (const item of bundle.popularOrder) {
+        const label =
+          item.subjectName && item.subjectName.toLowerCase() !== 'other'
+            ? item.subjectName
+            : item.title;
+        if (label && !seenPop.has(label.toLowerCase())) {
+          seenPop.add(label.toLowerCase());
+          popularSearches.push(label);
+        }
+        if (popularSearches.length >= 4) break;
+      }
     }
   }
 
@@ -1079,8 +1203,9 @@ export async function getSmartSuggestions(rawQ: string, userId?: number) {
  * Produces non-empty sections strictly from real PostgreSQL catalog & progress records.
  */
 export async function getVideoRecommendations(sourceContentId: number, userId?: number) {
-  const catalog = await getIndexedCatalog();
-  const source = catalog.find((c) => c.id === sourceContentId);
+  const bundle = await getIndexedCatalogBundle();
+  const catalog = bundle.items;
+  const source = bundle.byId.get(sourceContentId);
   if (!source) {
     return {
       sourceId: sourceContentId,
@@ -1107,28 +1232,32 @@ export async function getVideoRecommendations(sourceContentId: number, userId?: 
     const sameSubject = source.subjectId && cand.subjectId === source.subjectId ? 0.25 : 0;
     const sameCategory = source.categoryId && cand.categoryId === source.categoryId ? 0.16 : 0;
     const sameClass =
-      source.effectiveClassLevel &&
-      cand.effectiveClassLevel &&
-      normalizeEduQuery(source.effectiveClassLevel) === normalizeEduQuery(cand.effectiveClassLevel)
+      source.normEffectiveClassLevel &&
+      cand.normEffectiveClassLevel &&
+      source.normEffectiveClassLevel === cand.normEffectiveClassLevel
         ? 0.2
         : 0;
     const sameChapter =
-      source.effectiveChapter &&
-      cand.effectiveChapter &&
-      normalizeEduQuery(source.effectiveChapter) === normalizeEduQuery(cand.effectiveChapter)
+      source.normEffectiveChapter &&
+      cand.normEffectiveChapter &&
+      source.normEffectiveChapter === cand.normEffectiveChapter
         ? 0.24
         : 0;
     const sameTopic =
-      source.effectiveTopic &&
-      cand.effectiveTopic &&
-      normalizeEduQuery(source.effectiveTopic) === normalizeEduQuery(cand.effectiveTopic)
+      source.normEffectiveTopic &&
+      cand.normEffectiveTopic &&
+      source.normEffectiveTopic === cand.normEffectiveTopic
         ? 0.2
         : 0;
+    let tagOverlapCount = 0;
+    if (source.tags.length > 0 && cand.tagSet.size > 0) {
+      for (const t of source.tags) {
+        if (cand.tagSet.has(t)) tagOverlapCount += 1;
+      }
+    }
     const tagOverlap =
-      source.tags.length > 0 && cand.tags.length > 0
-        ? (source.tags.filter((t) => cand.tags.includes(t)).length /
-            Math.max(1, source.tags.length)) *
-          0.18
+      source.tags.length > 0 && cand.tagSet.size > 0
+        ? (tagOverlapCount / Math.max(1, source.tags.length)) * 0.18
         : 0;
     const langBonus = source.language === cand.language ? 0.06 : 0;
     const quality = computeQualityScore(cand) * 0.14;
@@ -1218,21 +1347,21 @@ export async function getVideoRecommendations(sourceContentId: number, userId?: 
   // 6. Recommended for You (personalized when logged-in & enabled)
   let recommendedForYou: Array<ReturnType<typeof serializeCardItem>> = [];
   if (userId && userSignals.personalizationEnabled) {
-    recommendedForYou = candidates
-      .filter((c) => !usedIds.has(c.id) && !userSignals.completedContentIds.has(c.id))
-      .map((c) => {
-        let pScore = computeQualityScore(c);
-        if (userSignals.preferredLanguage && c.language === userSignals.preferredLanguage) pScore += 0.15;
-        let overlap = 0;
-        for (const st of c.stemmedTokenSet) {
-          if (userSignals.interestTokens.has(st)) overlap += 1;
-        }
-        pScore += Math.min(0.45, overlap * 0.1);
-        return { c, pScore };
-      })
-      .sort((a, b) => b.pScore - a.pScore)
-      .slice(0, 4)
-      .map((x) => serializeCardItem(x.c, { recSection: 'recommendedForYou' }));
+    const recCandidates: Array<{ c: IndexedCatalogItem; pScore: number }> = [];
+    for (const c of candidates) {
+      if (usedIds.has(c.id) || userSignals.completedContentIds.has(c.id)) continue;
+      let pScore = computeQualityScore(c);
+      if (userSignals.preferredLanguage && c.language === userSignals.preferredLanguage) pScore += 0.15;
+      let overlap = 0;
+      for (const st of c.stemmedTokenSet) {
+        if (userSignals.interestTokens.has(st)) overlap += 1;
+      }
+      pScore += Math.min(0.45, overlap * 0.1);
+      recCandidates.push({ c, pScore });
+    }
+    recommendedForYou = selectTopK(recCandidates, 4, (a, b) => b.pScore - a.pScore).map((x) =>
+      serializeCardItem(x.c, { recSection: 'recommendedForYou' })
+    );
   }
 
   return {
@@ -1316,31 +1445,30 @@ export async function getHomePersonalizedRecommendations(userId?: number, limit 
 
   const signals = await getUserPersonalizationSignals(userId);
   if (!userId || !signals.personalizationEnabled) {
-    // Non-personalized top quality resources fallback for homepage/logged-out API callers
-    const items = [...catalog]
-      .sort((a, b) => computeQualityScore(b) - computeQualityScore(a))
-      .slice(0, limit)
-      .map((c) => serializeCardItem(c));
-    return { personalized: false, items };
+    // Non-personalized top quality resources fallback using O(N log K) MinHeapTopK
+    const topQuality = selectTopK(
+      catalog.map((c) => ({ c, score: computeQualityScore(c) })),
+      limit,
+      (a, b) => b.score - a.score
+    );
+    return { personalized: false, items: topQuality.map((x) => serializeCardItem(x.c)) };
   }
 
-  const scored = catalog
-    .filter((c) => !signals.completedContentIds.has(c.id))
-    .map((c) => {
-      let score = computeQualityScore(c);
-      if (signals.preferredLanguage && c.language === signals.preferredLanguage) score += 0.16;
-      let overlap = 0;
-      for (const st of c.stemmedTokenSet) {
-        if (signals.interestTokens.has(st)) overlap += 1;
-      }
-      score += Math.min(0.45, overlap * 0.1);
-      return { c, score };
-    })
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit)
-    .map((x) => serializeCardItem(x.c));
+  const scoredCandidates: Array<{ c: IndexedCatalogItem; score: number }> = [];
+  for (const c of catalog) {
+    if (signals.completedContentIds.has(c.id)) continue;
+    let score = computeQualityScore(c);
+    if (signals.preferredLanguage && c.language === signals.preferredLanguage) score += 0.16;
+    let overlap = 0;
+    for (const st of c.stemmedTokenSet) {
+      if (signals.interestTokens.has(st)) overlap += 1;
+    }
+    score += Math.min(0.45, overlap * 0.1);
+    scoredCandidates.push({ c, score });
+  }
 
-  return { personalized: true, items: scored };
+  const topScored = selectTopK(scoredCandidates, limit, (a, b) => b.score - a.score);
+  return { personalized: true, items: topScored.map((x) => serializeCardItem(x.c)) };
 }
 
 export async function logSearchHistoryEntry(params: {
@@ -1376,6 +1504,7 @@ export async function logSearchHistoryEntry(params: {
       })
       .returning({ id: userSearchHistory.id });
 
+    userSignalsLru.delete(params.userId);
     return inserted?.id || null;
   } catch {
     return null;

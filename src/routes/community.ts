@@ -27,25 +27,33 @@ function parsePositiveInt(val: unknown): number | null {
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
-// Toggle bookmark
+// Toggle bookmark (race-safe atomic transaction)
 router.post('/bookmarks/:contentId', requireAuth, async (req: AuthRequest, res) => {
   try {
     const contentId = parsePositiveInt(req.params.contentId);
     if (!contentId) return res.status(400).json({ error: 'Invalid content ID.' });
     const userId = req.user!.id;
 
-    const [existing] = await db
-      .select()
-      .from(bookmarks)
+    const deleted = await db
+      .delete(bookmarks)
       .where(and(eq(bookmarks.userId, userId), eq(bookmarks.contentId, contentId)))
-      .limit(1);
+      .returning({ id: bookmarks.id });
 
-    if (existing) {
-      await db.delete(bookmarks).where(eq(bookmarks.id, existing.id));
+    if (deleted.length > 0) {
       return res.json({ bookmarked: false });
     }
 
-    await db.insert(bookmarks).values({ userId, contentId });
+    const [contentExists] = await db
+      .select({ id: contents.id })
+      .from(contents)
+      .where(eq(contents.id, contentId))
+      .limit(1);
+    if (!contentExists) return res.status(404).json({ error: 'Publication not found.' });
+
+    await db
+      .insert(bookmarks)
+      .values({ userId, contentId })
+      .onConflictDoNothing({ target: [bookmarks.userId, bookmarks.contentId] });
     return res.json({ bookmarked: true });
   } catch (error) {
     console.error('Bookmark toggle error:', error);
@@ -53,43 +61,59 @@ router.post('/bookmarks/:contentId', requireAuth, async (req: AuthRequest, res) 
   }
 });
 
-// Toggle like
+// Toggle like (race-safe atomic transaction)
 router.post('/likes/:contentId', requireAuth, async (req: AuthRequest, res) => {
   try {
     const contentId = parsePositiveInt(req.params.contentId);
     if (!contentId) return res.status(400).json({ error: 'Invalid content ID.' });
     const userId = req.user!.id;
 
-    const [existing] = await db
-      .select()
-      .from(likes)
-      .where(and(eq(likes.userId, userId), eq(likes.contentId, contentId)))
-      .limit(1);
+    const result = await db.transaction(async (tx) => {
+      const deleted = await tx
+        .delete(likes)
+        .where(and(eq(likes.userId, userId), eq(likes.contentId, contentId)))
+        .returning({ id: likes.id });
 
-    if (existing) {
-      await db.delete(likes).where(eq(likes.id, existing.id));
-      await db
-        .update(contents)
-        .set({ likesCount: sql`GREATEST(0, ${contents.likesCount} - 1)` })
-        .where(eq(contents.id, contentId));
-      invalidateCatalogCache();
-      return res.json({ liked: false });
-    }
+      if (deleted.length > 0) {
+        await tx
+          .update(contents)
+          .set({ likesCount: sql`GREATEST(0, ${contents.likesCount} - 1)` })
+          .where(eq(contents.id, contentId));
+        return { liked: false, found: true };
+      }
 
-    await db.insert(likes).values({ userId, contentId });
-    await db
-      .update(contents)
-      .set({ likesCount: sql`${contents.likesCount} + 1` })
-      .where(eq(contents.id, contentId));
+      const [contentExists] = await tx
+        .select({ id: contents.id })
+        .from(contents)
+        .where(eq(contents.id, contentId))
+        .limit(1);
+      if (!contentExists) return { liked: false, found: false };
+
+      const inserted = await tx
+        .insert(likes)
+        .values({ userId, contentId })
+        .onConflictDoNothing({ target: [likes.userId, likes.contentId] })
+        .returning({ id: likes.id });
+
+      if (inserted.length > 0) {
+        await tx
+          .update(contents)
+          .set({ likesCount: sql`${contents.likesCount} + 1` })
+          .where(eq(contents.id, contentId));
+      }
+      return { liked: true, found: true };
+    });
+
+    if (!result.found) return res.status(404).json({ error: 'Publication not found.' });
     invalidateCatalogCache();
-    return res.json({ liked: true });
+    return res.json({ liked: result.liked });
   } catch (error) {
     console.error('Like toggle error:', error);
     return res.status(500).json({ error: 'Unable to update like.' });
   }
 });
 
-// Toggle follow creator
+// Toggle follow creator (race-safe atomic transaction)
 router.post('/follow/:creatorId', requireAuth, async (req: AuthRequest, res) => {
   try {
     const creatorId = parsePositiveInt(req.params.creatorId);
@@ -100,36 +124,56 @@ router.post('/follow/:creatorId', requireAuth, async (req: AuthRequest, res) => 
       return res.status(400).json({ error: 'You cannot follow your own profile.' });
     }
 
-    const [existing] = await db
-      .select()
-      .from(followers)
-      .where(and(eq(followers.followerId, followerId), eq(followers.creatorId, creatorId)))
-      .limit(1);
+    const result = await db.transaction(async (tx) => {
+      const deleted = await tx
+        .delete(followers)
+        .where(and(eq(followers.followerId, followerId), eq(followers.creatorId, creatorId)))
+        .returning({ id: followers.id });
 
-    if (existing) {
-      await db.delete(followers).where(eq(followers.id, existing.id));
-      await db
-        .update(creatorProfiles)
-        .set({ followerCount: sql`GREATEST(0, ${creatorProfiles.followerCount} - 1)` })
-        .where(eq(creatorProfiles.userId, creatorId));
-      return res.json({ following: false });
-    }
+      if (deleted.length > 0) {
+        await tx
+          .update(creatorProfiles)
+          .set({ followerCount: sql`GREATEST(0, ${creatorProfiles.followerCount} - 1)` })
+          .where(eq(creatorProfiles.userId, creatorId));
+        return { following: false, found: true, notify: false };
+      }
 
-    await db.insert(followers).values({ followerId, creatorId });
-    await db
-      .update(creatorProfiles)
-      .set({ followerCount: sql`${creatorProfiles.followerCount} + 1` })
-      .where(eq(creatorProfiles.userId, creatorId));
+      const [creatorExists] = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.id, creatorId))
+        .limit(1);
+      if (!creatorExists) return { following: false, found: false, notify: false };
 
-    await db.insert(notifications).values({
-      userId: creatorId,
-      type: 'new_follower',
-      title: 'New follower',
-      message: `${req.user!.name} started following your publications.`,
-      link: '#/creator',
+      const inserted = await tx
+        .insert(followers)
+        .values({ followerId, creatorId })
+        .onConflictDoNothing({ target: [followers.followerId, followers.creatorId] })
+        .returning({ id: followers.id });
+
+      if (inserted.length > 0) {
+        await tx
+          .update(creatorProfiles)
+          .set({ followerCount: sql`${creatorProfiles.followerCount} + 1` })
+          .where(eq(creatorProfiles.userId, creatorId));
+        return { following: true, found: true, notify: true };
+      }
+      return { following: true, found: true, notify: false };
     });
 
-    return res.json({ following: true });
+    if (!result.found) return res.status(404).json({ error: 'Creator not found.' });
+
+    if (result.notify) {
+      await db.insert(notifications).values({
+        userId: creatorId,
+        type: 'new_follower',
+        title: 'New follower',
+        message: `${req.user!.name} started following your publications.`,
+        link: '#/creator',
+      });
+    }
+
+    return res.json({ following: result.following });
   } catch (error) {
     console.error('Follow toggle error:', error);
     return res.status(500).json({ error: 'Unable to update follow status.' });

@@ -333,31 +333,36 @@ router.get('/contents', optionalAuth, async (req: AuthRequest, res) => {
     const computeFeed = async () => {
       const conditions = [eq(contents.status, 'approved'), isNull(contents.deletedAt)];
 
-      if (categorySlug) {
-        const [cat] = await db
-          .select({ id: categories.id })
-          .from(categories)
-          .where(eq(categories.slug, categorySlug))
-          .limit(1);
-        if (cat) conditions.push(eq(contents.categoryId, cat.id));
-        else {
+      if (categorySlug || subjectSlug) {
+        const taxonomyMap = await getOrCompute('catalog:taxonomy_slug_map_v1', 300_000, async () => {
+          const [catList, subjList] = await Promise.all([
+            db.select({ id: categories.id, slug: categories.slug }).from(categories),
+            db.select({ id: subjects.id, slug: subjects.slug }).from(subjects),
+          ]);
           return {
-            items: [],
-            total: 0,
-            limit,
-            nextCursor: null,
-            hasMore: false,
+            categoryIdBySlug: new Map(catList.map((c) => [c.slug, c.id])),
+            subjectIdBySlug: new Map(subjList.map((s) => [s.slug, s.id])),
           };
-        }
-      }
+        });
 
-      if (subjectSlug) {
-        const [subj] = await db
-          .select({ id: subjects.id })
-          .from(subjects)
-          .where(eq(subjects.slug, subjectSlug))
-          .limit(1);
-        if (subj) conditions.push(eq(contents.subjectId, subj.id));
+        if (categorySlug) {
+          const catId = taxonomyMap.categoryIdBySlug.get(categorySlug);
+          if (catId) conditions.push(eq(contents.categoryId, catId));
+          else {
+            return {
+              items: [],
+              total: 0,
+              limit,
+              nextCursor: null,
+              hasMore: false,
+            };
+          }
+        }
+
+        if (subjectSlug) {
+          const subjId = taxonomyMap.subjectIdBySlug.get(subjectSlug);
+          if (subjId) conditions.push(eq(contents.subjectId, subjId));
+        }
       }
 
       if (contentType) {

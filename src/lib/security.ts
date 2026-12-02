@@ -276,31 +276,86 @@ export function generateReceiptNumber(): string {
   return `SP-${datePart}-${rand}`;
 }
 
+function decodeHtmlEntitiesForSchemeCheck(value: string): string {
+  return value
+    .replace(/&#(\d+);?/g, (_, dec: string) => {
+      const code = Number(dec);
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&colon;/gi, ':')
+    .replace(/&tab;/gi, '\t')
+    .replace(/&newline;/gi, '\n');
+}
+
+function isSafeHtmlAttributeUri(attrName: string, rawUri: string): boolean {
+  const trimmed = String(rawUri || '').trim();
+  if (!trimmed) return true;
+  const decoded = decodeHtmlEntitiesForSchemeCheck(trimmed);
+  // Strip ASCII control characters & whitespace when checking URI scheme (catches java\tscript:, &#x09;, etc.)
+  const schemeNormalized = decoded.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
+
+  if (schemeNormalized.startsWith('javascript:') || schemeNormalized.startsWith('vbscript:')) {
+    return false;
+  }
+
+  if (schemeNormalized.startsWith('data:')) {
+    const lowerAttr = attrName.toLowerCase();
+    if (lowerAttr !== 'src' && lowerAttr !== 'poster') return false;
+    return /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed);
+  }
+
+  return true;
+}
+
 /**
  * Sanitizes rich-text HTML authored by creators to prevent XSS while preserving
  * clean academic formatting (headings, lists, tables, blockquotes, images, code).
  */
 export function sanitizeHtml(raw: string | null | undefined): string {
   if (!raw) return '';
-  let clean = raw;
-  // Remove dangerous elements completely
-  clean = clean.replace(/<\s*(script|iframe|object|embed|style|form|input|button|textarea|select|meta|link|base|svg|math)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '');
-  clean = clean.replace(/<\s*(script|iframe|object|embed|style|form|input|button|meta|link|base|svg|math)[^>]*\/?>/gi, '');
-  // Remove inline event handlers (onclick=, onerror=, etc.) and dangerous attributes
-  clean = clean.replace(/\s+(?:on[a-z]+|srcdoc|formaction)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
-  // Neutralize javascript:, vbscript:, and non-raster data: URIs (strictly block data: on href and non-raster data: on src)
-  clean = clean.replace(/href\s*=\s*(["'])\s*(?:javascript|vbscript|data)\s*:[^"']*\1/gi, 'href="#"');
-  clean = clean.replace(/src\s*=\s*(["'])\s*(?:javascript|vbscript)\s*:[^"']*\1/gi, 'src="#"');
+  let clean = String(raw);
+
+  // Iteratively strip dangerous paired & self-closing/unclosed elements until fixed point
+  // (defeats nested constructs like <scr<script>ipt> or unclosed <script src=...>)
+  let prev = '';
+  let passes = 0;
+  while (clean !== prev && passes < 6) {
+    prev = clean;
+    passes += 1;
+    clean = clean.replace(
+      /<\s*(script|iframe|object|embed|style|form|input|button|textarea|select|meta|link|base|svg|math|foreignobject|frame|frameset|applet)(?:[\s/>][^>]*)?>[\s\S]*?<\s*\/\s*\1\s*>/gi,
+      ''
+    );
+    clean = clean.replace(
+      /<\s*\/?\s*(script|iframe|object|embed|style|form|input|button|textarea|select|meta|link|base|svg|math|foreignobject|frame|frameset|applet)(?:[\s/>][^>]*)?\/?>/gi,
+      ''
+    );
+  }
+
+  // Remove inline event handlers (onclick=, /onerror=, etc.) and dangerous attributes
+  // Note: [\s/]+ catches <img/onerror=alert(1)> bypasses in addition to whitespace-delimited attrs
   clean = clean.replace(
-    /src\s*=\s*(["'])\s*data\s*:([^"']*)\1/gi,
-    (match, quote: string, payload: string) => {
-      const trimmed = payload.trim();
-      if (/^image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)) {
-        return `src=${quote}data:${trimmed}${quote}`;
+    /(?:[\s/]+)(?:on[a-z0-9_-]+|srcdoc|formaction|background|dynsrc|lowsrc)\s*(?:=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?/gi,
+    ''
+  );
+
+  // Neutralize dangerous URIs across quoted AND unquoted href, src, action, poster, xlink:href attributes
+  clean = clean.replace(
+    /(href|src|action|poster|xlink:href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi,
+    (_match, attr: string, dq?: string, sq?: string, uq?: string) => {
+      const value = dq ?? sq ?? uq ?? '';
+      const quote = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
+      if (!isSafeHtmlAttributeUri(attr, value)) {
+        return `${attr}=${quote}#${quote}`;
       }
-      return `src=${quote}#${quote}`;
+      return `${attr}=${quote}${value}${quote}`;
     }
   );
+
   return clean.trim();
 }
 
