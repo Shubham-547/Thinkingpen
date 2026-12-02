@@ -83,11 +83,11 @@ function formatCompactCount(num) {
 
 function getTypeBadgeStyle(contentType = '') {
   const t = String(contentType);
-  if (/note/i.test(t)) return { label: 'Notes', cls: 'bg-[#1a73e8] text-white' };
-  if (/video|lecture|tutorial/i.test(t)) return { label: 'Lecture', cls: 'bg-[#17a968] text-white' };
-  if (/article|research|essay/i.test(t)) return { label: 'Article', cls: 'bg-[#8b3dff] text-white' };
-  if (/story|stories/i.test(t)) return { label: 'Story', cls: 'bg-[#f58b0a] text-white' };
-  if (/poem|poetry/i.test(t)) return { label: 'Poetry', cls: 'bg-[#e63372] text-white' };
+  if (/note/i.test(t)) return { label: 'Notes', cls: 'bg-[#1558b8] text-white' };
+  if (/video|lecture|tutorial/i.test(t)) return { label: 'Lecture', cls: 'bg-[#0f7a4b] text-white' };
+  if (/article|research|essay/i.test(t)) return { label: 'Article', cls: 'bg-[#7c3aed] text-white' };
+  if (/story|stories/i.test(t)) return { label: 'Story', cls: 'bg-[#b45309] text-white' };
+  if (/poem|poetry/i.test(t)) return { label: 'Poetry', cls: 'bg-[#be185d] text-white' };
   if (/pdf|book|doc/i.test(t)) return { label: 'PDF', cls: 'bg-[#4f46e5] text-white' };
   return { label: t || 'Resource', cls: 'bg-[#5a1fd8] text-white' };
 }
@@ -135,7 +135,7 @@ function renderHomeTrendingCard(item) {
           <span class="px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums shrink-0 ${
             item.isFree
               ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-              : 'bg-orange-50 text-[#d9480f] dark:bg-orange-950/60 dark:text-amber-300'
+              : 'bg-orange-50 text-[#c2410c] dark:bg-orange-950/60 dark:text-amber-300'
           }">
             ${item.isFree ? 'Free' : formatInr(item.priceInr)}
           </span>
@@ -176,7 +176,7 @@ function renderHomeMarkup(container, data) {
       surface:
         'bg-[#eef5ff] hover:bg-[#e2eeff] dark:bg-blue-950/35 dark:hover:bg-blue-950/55 border-blue-200/80 dark:border-blue-900/60',
       iconBg: 'bg-gradient-to-br from-[#3b82f6] to-[#1d63eb]',
-      arrowCls: 'text-[#2563eb] bg-white/90 dark:bg-blue-900/70 dark:text-blue-200',
+      arrowCls: 'text-[#1d4ed8] bg-white/90 dark:bg-blue-900/70 dark:text-blue-200',
       svg: '<path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>',
     },
     {
@@ -186,7 +186,7 @@ function renderHomeMarkup(container, data) {
       surface:
         'bg-[#ebf9f1] hover:bg-[#ddf4e7] dark:bg-emerald-950/35 dark:hover:bg-emerald-950/55 border-emerald-200/80 dark:border-emerald-900/60',
       iconBg: 'bg-gradient-to-br from-[#22c55e] to-[#0ea865]',
-      arrowCls: 'text-[#159958] bg-white/90 dark:bg-emerald-900/70 dark:text-emerald-200',
+      arrowCls: 'text-[#0f7a4b] bg-white/90 dark:bg-emerald-900/70 dark:text-emerald-200',
       svg: '<path stroke-linecap="round" stroke-linejoin="round" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"></path><path stroke-linecap="round" stroke-linejoin="round" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>',
     },
     {
@@ -196,7 +196,7 @@ function renderHomeMarkup(container, data) {
       surface:
         'bg-[#f3eeff] hover:bg-[#eae0ff] dark:bg-violet-950/35 dark:hover:bg-violet-950/55 border-violet-200/80 dark:border-violet-900/60',
       iconBg: 'bg-gradient-to-br from-[#9353f8] to-[#7432db]',
-      arrowCls: 'text-[#7432db] bg-white/90 dark:bg-violet-900/70 dark:text-violet-200',
+      arrowCls: 'text-[#6d28d9] bg-white/90 dark:bg-violet-900/70 dark:text-violet-200',
       svg: '<path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>',
     },
     {
@@ -206,7 +206,7 @@ function renderHomeMarkup(container, data) {
       surface:
         'bg-[#fff6e8] hover:bg-[#ffedd4] dark:bg-amber-950/35 dark:hover:bg-amber-950/55 border-amber-200/80 dark:border-amber-900/60',
       iconBg: 'bg-gradient-to-br from-[#fb923c] to-[#ea7b0c]',
-      arrowCls: 'text-[#d97706] bg-white/90 dark:bg-amber-900/70 dark:text-amber-200',
+      arrowCls: 'text-[#b45309] bg-white/90 dark:bg-amber-900/70 dark:text-amber-200',
       svg: '<path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path>',
     },
     {
@@ -216,7 +216,7 @@ function renderHomeMarkup(container, data) {
       surface:
         'bg-[#ffeff5] hover:bg-[#ffe1ec] dark:bg-rose-950/35 dark:hover:bg-rose-950/55 border-rose-200/80 dark:border-rose-900/60',
       iconBg: 'bg-gradient-to-br from-[#f43f7a] to-[#d92363]',
-      arrowCls: 'text-[#d92363] bg-white/90 dark:bg-rose-900/70 dark:text-rose-200',
+      arrowCls: 'text-[#be185d] bg-white/90 dark:bg-rose-900/70 dark:text-rose-200',
       svg: '<path stroke-linecap="round" stroke-linejoin="round" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"></path>',
     },
     {
@@ -226,397 +226,482 @@ function renderHomeMarkup(container, data) {
       surface:
         'bg-[#e9f9f9] hover:bg-[#d8f4f4] dark:bg-teal-950/35 dark:hover:bg-teal-950/55 border-teal-200/80 dark:border-teal-900/60',
       iconBg: 'bg-gradient-to-br from-[#14b8b8] to-[#0d9696]',
-      arrowCls: 'text-[#0d9494] bg-white/90 dark:bg-teal-900/70 dark:text-teal-200',
+      arrowCls: 'text-[#0f766e] bg-white/90 dark:bg-teal-900/70 dark:text-teal-200',
       svg: '<path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"></path>',
     },
   ];
 
-  const categoryIconColors = [
-    'text-[#2563eb] dark:text-blue-400',
-    'text-[#1d74f5] dark:text-sky-400',
-    'text-[#eab308] dark:text-amber-400',
+  const CATEGORY_ICON_COLORS = [
+    'text-[#1d4ed8] dark:text-blue-400',
+    'text-[#1558b8] dark:text-sky-400',
+    'text-[#b45309] dark:text-amber-400',
     'text-[#7c3aed] dark:text-violet-400',
     'text-[#9333ea] dark:text-purple-400',
-    'text-[#f59e0b] dark:text-yellow-400',
+    'text-[#b45309] dark:text-yellow-400',
   ];
+
+  const renderTrendingSlotHtml = (trendingItems, booting) => {
+    if (trendingItems.length) {
+      return trendingItems.map(renderHomeTrendingCard).join('');
+    }
+    if (booting) {
+      return Array.from({ length: 4 })
+        .map(
+          () => `
+          <div class="shrink-0 w-[195px] sm:w-[225px] lg:w-auto rounded-2xl bg-white dark:bg-[#0D1629] border border-indigo-100/90 dark:border-slate-800 overflow-hidden flex flex-col animate-pulse">
+            <div class="aspect-[16/10] w-full bg-slate-200/75 dark:bg-slate-800"></div>
+            <div class="p-2.5 sm:p-3 flex-1 flex flex-col">
+              <div class="min-h-[2.45rem] sm:min-h-[2.65rem] mb-2.5 space-y-1.5">
+                <div class="h-3.5 w-11/12 bg-slate-200 dark:bg-slate-800 rounded"></div>
+                <div class="h-3.5 w-2/3 bg-slate-200 dark:bg-slate-800 rounded"></div>
+              </div>
+              <div class="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                <div class="h-3 w-16 bg-slate-200 dark:bg-slate-800 rounded"></div>
+                <div class="h-[21px] w-11 bg-slate-200 dark:bg-slate-800 rounded-full"></div>
+              </div>
+            </div>
+          </div>`
+        )
+        .join('');
+    }
+    return `<p class="col-span-full w-full text-sm text-slate-600 dark:text-slate-400 py-8 text-center bg-white dark:bg-[#111A2E] rounded-2xl">No published resources yet. Be the first to share your notes or video lecture.</p>`;
+  };
+
+  const renderCategoriesSlotHtml = (popularCategories, booting) => {
+    if (popularCategories.length) {
+      return popularCategories
+        .map(
+          (cat, idx) => `
+      <li>
+        <a href="#/explore?category=${esc(cat.slug)}" class="group flex items-center justify-between gap-3 py-3 min-h-[44px] hover:text-[#5a1fd8] dark:hover:text-violet-300 transition-colors">
+          <div class="flex items-center gap-3 min-w-0">
+            <span class="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${CATEGORY_ICON_COLORS[idx % CATEGORY_ICON_COLORS.length]}">
+              <svg class="w-4 h-4 sm:w-[18px] sm:h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">${getCategoryIconSvg(idx)}</svg>
+            </span>
+            <span class="text-sm font-semibold text-[#14143c] dark:text-slate-100 group-hover:text-[#5a1fd8] dark:group-hover:text-violet-300 truncate">${esc(cat.name)}</span>
+          </div>
+          <span class="w-5 h-5 rounded-full bg-indigo-50 dark:bg-slate-800 text-[#1d4ed8] dark:text-sky-400 flex items-center justify-center shrink-0 group-hover:translate-x-0.5 transition-transform" aria-hidden="true">
+            <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"></path></svg>
+          </span>
+        </a>
+      </li>`
+        )
+        .join('');
+    }
+    if (booting) {
+      return Array.from({ length: 6 })
+        .map(
+          () => `
+          <li class="flex items-center justify-between gap-3 py-3 min-h-[52px] animate-pulse">
+            <div class="flex items-center gap-3 flex-1 min-w-0">
+              <span class="w-7 h-7 rounded-lg bg-slate-200 dark:bg-slate-800 shrink-0"></span>
+              <span class="h-3.5 w-32 bg-slate-200 dark:bg-slate-800 rounded"></span>
+            </div>
+            <span class="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 shrink-0"></span>
+          </li>`
+        )
+        .join('');
+    }
+    return `<li class="py-4 text-xs text-slate-600 dark:text-slate-400">Categories coming soon.</li>`;
+  };
 
   const popularCategories = (data.categories || []).slice(0, 6);
   const trendingItems = (data.trending || []).slice(0, 4);
 
   container.innerHTML = `
-    ${
-      announcement
-        ? `<div class="bg-[#1b1a88] text-white text-xs sm:text-sm py-2 px-4 text-center">
-             <div class="max-w-7xl mx-auto">${esc(announcement)}</div>
-           </div>`
-        : ''
-    }
+    <div id="sp-home-root">
+      <div id="home-announcement-slot">${
+        announcement
+          ? `<div class="bg-[#1b1a88] text-white text-xs sm:text-sm py-2 px-4 text-center">
+               <div class="max-w-7xl mx-auto">${esc(announcement)}</div>
+             </div>`
+          : ''
+      }</div>
 
-    <!-- Compact Sticky Search Bar when Hero Search scrolls past the Fixed Header (Mobile / Tablet) -->
-    <div id="home-sticky-search-bar" class="hidden xl:hidden fixed top-14 sm:top-[68px] inset-x-0 z-30 bg-[#eaf1ff]/95 dark:bg-[#0B1120]/95 backdrop-blur-md border-b border-indigo-100/90 dark:border-slate-800 px-3.5 sm:px-6 py-2 shadow-sm">
-      <form id="home-sticky-search-form" class="max-w-2xl mx-auto flex items-center bg-white dark:bg-[#111A2E] border border-indigo-200/80 dark:border-slate-700 rounded-full p-1 shadow-xs">
-        <svg class="w-4 h-4 text-slate-500 ml-3 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
-        <input
-          type="search"
-          id="home-sticky-search-input"
-          placeholder="Search notes, lectures, articles..."
-          class="flex-1 min-w-0 bg-transparent border-0 outline-none focus:outline-none px-2.5 py-1 text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400"
-        />
-        <button
-          type="submit"
-          class="min-h-[38px] px-4 py-1 text-xs font-bold rounded-full bg-gradient-to-r from-[#5a1fd8] to-[#7429e8] hover:from-[#4a14c4] hover:to-[#6320d4] text-white shadow-xs transition-colors whitespace-nowrap shrink-0"
-        >
-          Search
-        </button>
-      </form>
-    </div>
+      <!-- Compact Sticky Search Bar when Hero Search scrolls past the Fixed Header (Mobile / Tablet) -->
+      <div id="home-sticky-search-bar" class="hidden xl:hidden fixed top-14 sm:top-[68px] inset-x-0 z-30 bg-[#eaf1ff]/95 dark:bg-[#0B1120]/95 backdrop-blur-md border-b border-indigo-100/90 dark:border-slate-800 px-3.5 sm:px-6 py-2 shadow-sm">
+        <form id="home-sticky-search-form" class="max-w-2xl mx-auto flex items-center bg-white dark:bg-[#111A2E] border border-indigo-200/80 dark:border-slate-700 rounded-full p-1 shadow-xs">
+          <svg class="w-4 h-4 text-slate-600 ml-3 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
+          <input
+            type="search"
+            id="home-sticky-search-input"
+            aria-label="Search notes, lectures, articles"
+            placeholder="Search notes, lectures, articles..."
+            class="flex-1 min-w-0 bg-transparent border-0 outline-none focus:outline-none px-2.5 py-1 text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-600 dark:placeholder:text-slate-400"
+          />
+          <button
+            type="submit"
+            class="min-h-[38px] px-4 py-1 text-xs font-bold rounded-full bg-gradient-to-r from-[#5a1fd8] to-[#7429e8] hover:from-[#4a14c4] hover:to-[#6320d4] text-white shadow-xs transition-colors whitespace-nowrap shrink-0"
+          >
+            Search
+          </button>
+        </form>
+      </div>
 
-    <!-- Sky-Periwinkle Hero + Responsive Home Canvas (Matches Mobile Image 1 & Desktop Image 2) -->
-    <div class="bg-gradient-to-b from-[#dceaff] via-[#eef4ff] to-[#f4f7ff] dark:from-[#0b152b] dark:via-[#0e182e] dark:to-[#0B1120] pt-2 sm:pt-4 lg:pt-5 pb-7 sm:pb-10">
-      <div class="max-w-[1440px] mx-auto px-3 sm:px-5 lg:px-8 space-y-3.5 sm:space-y-5">
+      <!-- Sky-Periwinkle Hero + Responsive Home Canvas -->
+      <div class="bg-gradient-to-b from-[#dceaff] via-[#eef4ff] to-[#f4f7ff] dark:from-[#0b152b] dark:via-[#0e182e] dark:to-[#0B1120] pt-2 sm:pt-4 lg:pt-5 pb-7 sm:pb-10">
+        <div class="max-w-[1440px] mx-auto px-3 sm:px-5 lg:px-8 space-y-3.5 sm:space-y-5">
 
-        <!-- HERO SECTION -->
-        <section class="relative rounded-2xl lg:rounded-3xl overflow-hidden border border-indigo-200/75 dark:border-slate-800 shadow-[0_12px_34px_rgba(65,70,165,0.10)] dark:shadow-none bg-gradient-to-br from-[#e2eeff] via-[#d7e8ff] to-[#c7e0ff] dark:from-[#0e1933] dark:via-[#111e3d] dark:to-[#0b152b]">
-          <!-- Hero Desk Artwork (Responsive AVIF/WebP 768w & 1280w — 98%+ smaller than PNG) -->
-          ${(() => {
-            const heroSrc = getResponsiveImageSources(HOME_HERO_BANNER, 768);
-            return `
-              <picture class="contents">
-                ${heroSrc?.avifSrcSet ? `<source type="image/avif" srcset="${esc(heroSrc.avifSrcSet)}" sizes="(max-width: 768px) 75vw, 100vw" />` : ''}
-                ${heroSrc?.webpSrcSet ? `<source type="image/webp" srcset="${esc(heroSrc.webpSrcSet)}" sizes="(max-width: 768px) 75vw, 100vw" />` : ''}
-                <img
-                  src="${esc(heroSrc?.fallbackSrc || HOME_HERO_BANNER)}"
-                  alt="ScholarPress study desk with books, glowing lightbulb, laptop, graduation cap, and globe"
-                  width="1280"
-                  height="720"
-                  loading="eager"
-                  fetchpriority="high"
-                  decoding="sync"
-                  class="absolute right-0 top-0 h-[230px] sm:h-[285px] lg:h-full w-[72%] sm:w-[68%] lg:w-full object-cover object-[84%_center] sm:object-[80%_center] lg:object-right select-none pointer-events-none"
+          <!-- HERO SECTION -->
+          <section class="relative rounded-2xl lg:rounded-3xl overflow-hidden border border-indigo-200/75 dark:border-slate-800 shadow-[0_12px_34px_rgba(65,70,165,0.10)] dark:shadow-none bg-gradient-to-br from-[#e2eeff] via-[#d7e8ff] to-[#c7e0ff] dark:from-[#0e1933] dark:via-[#111e3d] dark:to-[#0b152b]">
+            ${(() => {
+              const heroSrc = getResponsiveImageSources(HOME_HERO_BANNER, 768);
+              return `
+                <picture class="contents">
+                  ${heroSrc?.avifSrcSet ? `<source type="image/avif" srcset="${esc(heroSrc.avifSrcSet)}" sizes="(max-width: 768px) 75vw, 100vw" />` : ''}
+                  ${heroSrc?.webpSrcSet ? `<source type="image/webp" srcset="${esc(heroSrc.webpSrcSet)}" sizes="(max-width: 768px) 75vw, 100vw" />` : ''}
+                  <img
+                    src="${esc(heroSrc?.fallbackSrc || HOME_HERO_BANNER)}"
+                    alt="ScholarPress study desk with books, glowing lightbulb, laptop, graduation cap, and globe"
+                    width="1280"
+                    height="720"
+                    loading="eager"
+                    fetchpriority="high"
+                    decoding="sync"
+                    class="absolute right-0 top-0 h-[230px] sm:h-[285px] lg:h-full w-[72%] sm:w-[68%] lg:w-full object-cover object-[84%_center] sm:object-[80%_center] lg:object-right select-none pointer-events-none"
+                  />
+                </picture>
+              `;
+            })()}
+            <div class="absolute inset-0 bg-gradient-to-r from-[#e6f0ff] via-[#e6f0ff]/95 via-[44%] sm:via-[46%] lg:via-[42%] to-transparent dark:from-[#0c162d] dark:via-[#0d1831]/94 dark:via-[46%] dark:to-[#0d1831]/20 pointer-events-none"></div>
+            <div class="lg:hidden absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-[#e8f1ff] via-[#e8f1ff]/90 to-transparent dark:from-[#0c162d] dark:via-[#0c162d]/90 dark:to-transparent pointer-events-none"></div>
+
+            <div class="relative z-10 px-3.5 sm:px-7 lg:px-12 pt-4 pb-5 sm:py-8 lg:py-11">
+              <div class="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-bold text-[#14143c] dark:text-slate-100 bg-white/95 dark:bg-slate-900/85 border border-indigo-100 dark:border-slate-700/80 rounded-full px-3 py-1 shadow-sm mb-2.5 sm:mb-4">
+                <svg class="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-600 dark:text-amber-400 shrink-0" fill="currentColor" viewBox="0 0 20 20"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"></path></svg>
+                <span>India's Largest Education Platform</span>
+              </div>
+
+              <div class="max-w-[58%] sm:max-w-[56%] lg:max-w-[55%]">
+                <h1 class="font-display text-[1.75rem] sm:text-4xl lg:text-[3.4rem] font-extrabold tracking-tight text-[#0f0f4d] dark:text-white leading-[1.06]">
+                  Welcome to <br class="sm:hidden" /><span class="text-[#5a1fd8] dark:text-violet-400">ScholarPress</span>
+                </h1>
+                <p class="text-[15px] sm:text-xl lg:text-[1.75rem] font-bold text-[#14143c] dark:text-slate-100 mt-1 sm:mt-1.5 leading-snug">
+                  Learn, Create, Share &amp; Earn
+                </p>
+                <p class="text-[11.5px] sm:text-sm lg:text-[15px] text-[#2b2b4a] dark:text-slate-300 leading-snug sm:leading-relaxed mt-1.5 sm:mt-2.5 max-w-lg">
+                  Explore notes, lectures, articles, poems and stories. Share your knowledge with the world and grow together.
+                </p>
+              </div>
+
+              <form id="hero-search-form" class="mt-4 sm:mt-6 flex items-center bg-white dark:bg-[#0B1120] border border-indigo-200/80 dark:border-slate-700 rounded-full p-1 shadow-[0_6px_18px_rgba(80,80,160,0.13)] dark:shadow-none w-full lg:max-w-[540px]">
+                <svg class="w-4 h-4 sm:w-5 sm:h-5 text-slate-600 dark:text-slate-400 ml-3 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
+                <input
+                  type="search"
+                  id="hero-search-input"
+                  aria-label="Search for notes, lectures, articles"
+                  placeholder="Search for notes, lectures, articles..."
+                  class="flex-1 min-w-0 bg-transparent border-0 outline-none focus:outline-none px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-600 dark:placeholder:text-slate-400"
                 />
-              </picture>
-            `;
-          })()}
-          <!-- Directional Left Readability Gradient -->
-          <div class="absolute inset-0 bg-gradient-to-r from-[#e6f0ff] via-[#e6f0ff]/95 via-[44%] sm:via-[46%] lg:via-[42%] to-transparent dark:from-[#0c162d] dark:via-[#0d1831]/94 dark:via-[46%] dark:to-[#0d1831]/20 pointer-events-none"></div>
-          <!-- Mobile Lower Surface Fade so Search & CTAs sit cleanly -->
-          <div class="lg:hidden absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-[#e8f1ff] via-[#e8f1ff]/90 to-transparent dark:from-[#0c162d] dark:via-[#0c162d]/90 dark:to-transparent pointer-events-none"></div>
+                <button
+                  type="submit"
+                  class="min-h-[40px] sm:min-h-[44px] px-4 sm:px-7 py-1.5 sm:py-2 text-xs sm:text-sm font-bold rounded-full bg-gradient-to-r from-[#5a1fd8] to-[#7429e8] hover:from-[#4a14c4] hover:to-[#6320d4] text-white shadow-sm transition-colors whitespace-nowrap shrink-0"
+                >
+                  Search
+                </button>
+              </form>
 
-          <!-- Foreground Content -->
-          <div class="relative z-10 px-3.5 sm:px-7 lg:px-12 pt-4 pb-5 sm:py-8 lg:py-11">
-            <!-- Top Badge -->
-            <div class="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-bold text-[#14143c] dark:text-slate-100 bg-white/95 dark:bg-slate-900/85 border border-indigo-100 dark:border-slate-700/80 rounded-full px-3 py-1 shadow-sm mb-2.5 sm:mb-4">
-              <svg class="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-600 dark:text-amber-400 shrink-0" fill="currentColor" viewBox="0 0 20 20"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"></path></svg>
-              <span>India's Largest Education Platform</span>
+              <div class="mt-3 sm:mt-4 grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2.5 sm:gap-3.5 max-w-md sm:max-w-none">
+                <a
+                  id="home-hero-upload-btn"
+                  href="${uploadHref}"
+                  class="min-h-[40px] sm:min-h-[44px] inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-6 py-2 text-xs sm:text-sm font-bold rounded-full bg-gradient-to-r from-[#5a1fd8] to-[#7429e8] hover:from-[#4a14c4] hover:to-[#6320d4] text-white shadow-[0_8px_18px_rgba(90,31,216,0.28)] transition-colors whitespace-nowrap"
+                >
+                  <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"></path></svg>
+                  <span>Upload Content →</span>
+                </a>
+                <a
+                  href="#/explore"
+                  class="min-h-[40px] sm:min-h-[44px] inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-6 py-2 text-xs sm:text-sm font-bold rounded-full bg-white/95 hover:bg-white dark:bg-slate-900/90 dark:hover:bg-slate-900 border border-[#5a1fd8]/55 dark:border-violet-400/50 text-[#0f0f4d] dark:text-white shadow-sm transition-colors whitespace-nowrap"
+                >
+                  <svg class="w-4 h-4 text-[#5a1fd8] dark:text-violet-400 shrink-0" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z" clip-rule="evenodd"></path></svg>
+                  <span>Explore Resources</span>
+                </a>
+              </div>
             </div>
+          </section>
 
-            <!-- Headline Block (Left Column on Mobile & Desktop) -->
-            <div class="max-w-[58%] sm:max-w-[56%] lg:max-w-[55%]">
-              <h1 class="font-display text-[1.75rem] sm:text-4xl lg:text-[3.4rem] font-extrabold tracking-tight text-[#0f0f4d] dark:text-white leading-[1.06]">
-                Welcome to <br class="sm:hidden" /><span class="text-[#5a1fd8] dark:text-violet-400">ScholarPress</span>
-              </h1>
-              <p class="text-[15px] sm:text-xl lg:text-[1.75rem] font-bold text-[#14143c] dark:text-slate-100 mt-1 sm:mt-1.5 leading-snug">
-                Learn, Create, Share &amp; Earn
-              </p>
-              <p class="text-[11.5px] sm:text-sm lg:text-[15px] text-[#2b2b4a] dark:text-slate-300 leading-snug sm:leading-relaxed mt-1.5 sm:mt-2.5 max-w-lg">
-                Explore notes, lectures, articles, poems and stories. Share your knowledge with the world and grow together.
-              </p>
+          <!-- 6-TILE QUICK CATEGORY STRIP -->
+          <section aria-label="Quick Categories" class="lg:bg-white lg:dark:bg-[#111A2E] lg:rounded-2xl lg:p-3 lg:border lg:border-indigo-100/90 lg:dark:border-slate-800 lg:shadow-[0_10px_28px_rgba(70,80,160,0.08)] lg:dark:shadow-none">
+            <div class="grid grid-cols-2 lg:grid-cols-6 gap-2.5 sm:gap-3">
+              ${quickFormatTiles
+                .map(
+                  (tile) => `
+                <a href="${tile.href}" class="group flex items-center gap-2.5 sm:gap-3 rounded-2xl px-2.5 sm:px-3 py-2.5 sm:py-3 border shadow-[0_4px_12px_rgba(70,80,160,0.05)] lg:shadow-none transition-all ${tile.surface}">
+                  <div class="w-9 h-9 sm:w-10 sm:h-10 rounded-xl ${tile.iconBg} text-white flex items-center justify-center shrink-0 shadow-sm">
+                    <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">${tile.svg}</svg>
+                  </div>
+                  <div class="min-w-0 flex-1">
+                    <div class="font-bold text-[13px] sm:text-sm text-[#14143c] dark:text-white truncate leading-tight">${tile.title}</div>
+                    <div class="text-[10.5px] sm:text-[11px] text-slate-600 dark:text-slate-400 truncate mt-0.5">${tile.sub}</div>
+                  </div>
+                  <span class="w-6 h-6 rounded-full ${tile.arrowCls} flex items-center justify-center shrink-0 shadow-xs group-hover:translate-x-0.5 transition-transform" aria-hidden="true">
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6"></path></svg>
+                  </span>
+                </a>
+              `
+                )
+                .join('')}
             </div>
+          </section>
 
-            <!-- Search Bar (Full width on Mobile like Image 1, max-w-xl on Desktop like Image 2) -->
-            <form id="hero-search-form" class="mt-4 sm:mt-6 flex items-center bg-white dark:bg-[#0B1120] border border-indigo-200/80 dark:border-slate-700 rounded-full p-1 shadow-[0_6px_18px_rgba(80,80,160,0.13)] dark:shadow-none w-full lg:max-w-[540px]">
-              <svg class="w-4 h-4 sm:w-5 sm:h-5 text-slate-600 dark:text-slate-400 ml-3 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
-              <input
-                type="search"
-                id="hero-search-input"
-                placeholder="Search for notes, lectures, articles..."
-                class="flex-1 min-w-0 bg-transparent border-0 outline-none focus:outline-none px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400"
-              />
-              <button
-                type="submit"
-                class="min-h-[40px] sm:min-h-[44px] px-4 sm:px-7 py-1.5 sm:py-2 text-xs sm:text-sm font-bold rounded-full bg-gradient-to-r from-[#5a1fd8] to-[#7429e8] hover:from-[#4a14c4] hover:to-[#6320d4] text-white shadow-sm transition-colors whitespace-nowrap shrink-0"
-              >
-                Search
-              </button>
-            </form>
-
-            <!-- Action Buttons (2 Side-by-Side Pills on Mobile & Desktop) -->
-            <div class="mt-3 sm:mt-4 grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2.5 sm:gap-3.5 max-w-md sm:max-w-none">
-              <a
-                href="${uploadHref}"
-                class="min-h-[40px] sm:min-h-[44px] inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-6 py-2 text-xs sm:text-sm font-bold rounded-full bg-gradient-to-r from-[#5a1fd8] to-[#7429e8] hover:from-[#4a14c4] hover:to-[#6320d4] text-white shadow-[0_8px_18px_rgba(90,31,216,0.28)] transition-colors whitespace-nowrap"
-              >
-                <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"></path></svg>
-                <span>Upload Content →</span>
-              </a>
-              <a
-                href="#/explore"
-                class="min-h-[40px] sm:min-h-[44px] inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-6 py-2 text-xs sm:text-sm font-bold rounded-full bg-white/95 hover:bg-white dark:bg-slate-900/90 dark:hover:bg-slate-900 border border-[#5a1fd8]/55 dark:border-violet-400/50 text-[#0f0f4d] dark:text-white shadow-sm transition-colors whitespace-nowrap"
-              >
-                <svg class="w-4 h-4 text-[#5a1fd8] dark:text-violet-400 shrink-0" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z" clip-rule="evenodd"></path></svg>
-                <span>Explore Resources</span>
-              </a>
-            </div>
-          </div>
-        </section>
-
-        <!-- 6-TILE QUICK CATEGORY STRIP (2x3 on Mobile Image 1, 6-col Single Row on Desktop Image 2) -->
-        <section aria-label="Quick Categories" class="lg:bg-white lg:dark:bg-[#111A2E] lg:rounded-2xl lg:p-3 lg:border lg:border-indigo-100/90 lg:dark:border-slate-800 lg:shadow-[0_10px_28px_rgba(70,80,160,0.08)] lg:dark:shadow-none">
-          <div class="grid grid-cols-2 lg:grid-cols-6 gap-2.5 sm:gap-3">
-            ${quickFormatTiles
-              .map(
-                (tile) => `
-              <a href="${tile.href}" class="group flex items-center gap-2.5 sm:gap-3 rounded-2xl px-2.5 sm:px-3 py-2.5 sm:py-3 border shadow-[0_4px_12px_rgba(70,80,160,0.05)] lg:shadow-none transition-all ${tile.surface}">
-                <div class="w-9 h-9 sm:w-10 sm:h-10 rounded-xl ${tile.iconBg} text-white flex items-center justify-center shrink-0 shadow-sm">
-                  <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">${tile.svg}</svg>
+          <!-- STATS + BECOME A CREATOR STRIP -->
+          <section class="bg-white/95 dark:bg-[#111A2E] rounded-2xl border border-indigo-100/90 dark:border-slate-800 shadow-[0_8px_24px_rgba(70,80,160,0.07)] dark:shadow-none overflow-hidden lg:grid lg:grid-cols-12">
+            <div class="lg:col-span-7 grid grid-cols-3 lg:grid-cols-4 divide-x divide-indigo-100/90 dark:divide-slate-800">
+              <div class="px-2.5 sm:px-4 py-3 sm:py-4 flex items-center justify-center sm:justify-start gap-2 sm:gap-3">
+                <div class="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-[#1d4ed8] dark:text-blue-400 flex items-center justify-center shrink-0">
+                  <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="currentColor" viewBox="0 0 20 20"><path d="M9 6a3 3 0 11-6 0 3 3 0 016 0zM17 6a3 3 0 11-6 0 3 3 0 016 0zM12.93 17c.046-.327.07-.66.07-1a6.97 6.97 0 00-1.5-4.33A5 5 0 0119 16v1h-6.07zM6 11a5 5 0 015 5v1H1v-1a5 5 0 015-5z"></path></svg>
                 </div>
-                <div class="min-w-0 flex-1">
-                  <div class="font-bold text-[13px] sm:text-sm text-[#14143c] dark:text-white truncate leading-tight">${tile.title}</div>
-                  <div class="text-[10.5px] sm:text-[11px] text-slate-600 dark:text-slate-400 truncate mt-0.5">${tile.sub}</div>
+                <div class="min-w-0">
+                  <div id="home-stat-members" class="font-display text-sm sm:text-lg font-extrabold text-[#0f0f4d] dark:text-white tabular-nums leading-tight">${esc(formatCompactCount(stats.registeredMembers))}</div>
+                  <div class="text-[10px] sm:text-[11px] text-slate-600 dark:text-slate-400 truncate">Happy Users</div>
                 </div>
-                <span class="w-6 h-6 rounded-full ${tile.arrowCls} flex items-center justify-center shrink-0 shadow-xs group-hover:translate-x-0.5 transition-transform" aria-hidden="true">
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6"></path></svg>
-                </span>
-              </a>
-            `
-              )
-              .join('')}
-          </div>
-        </section>
+              </div>
+              <div class="px-2.5 sm:px-4 py-3 sm:py-4 flex items-center justify-center sm:justify-start gap-2 sm:gap-3">
+                <div class="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-[#3b5bdb] dark:text-indigo-400 flex items-center justify-center shrink-0">
+                  <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M4 4a2 2 0 012-2h4.586A2 2 0 0112 2.586L15.414 6A2 2 0 0116 7.414V16a2 2 0 01-2 2H6a2 2 0 01-2-2V4zm2 6a1 1 0 011-1h6a1 1 0 110 2H7a1 1 0 01-1-1zm1 3a1 1 0 100 2h6a1 1 0 100-2H7z" clip-rule="evenodd"></path></svg>
+                </div>
+                <div class="min-w-0">
+                  <div id="home-stat-works" class="font-display text-sm sm:text-lg font-extrabold text-[#0f0f4d] dark:text-white tabular-nums leading-tight">${esc(formatCompactCount(stats.publishedWorks))}</div>
+                  <div class="text-[10px] sm:text-[11px] text-slate-600 dark:text-slate-400 truncate">Study Resources</div>
+                </div>
+              </div>
+              <div class="px-2.5 sm:px-4 py-3 sm:py-4 flex items-center justify-center sm:justify-start gap-2 sm:gap-3">
+                <div class="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-[#1558b8] dark:text-sky-400 flex items-center justify-center shrink-0">
+                  <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="currentColor" viewBox="0 0 20 20"><path d="M13 6a3 3 0 11-6 0 3 3 0 016 0zM18 8a2 2 0 11-4 0 2 2 0 014 0zM14 15a4 4 0 00-8 0v3h8v-3zM6 8a2 2 0 11-4 0 2 2 0 014 0zM16 18v-3a5.972 5.972 0 00-.75-2.906A3.005 3.005 0 0119 15v3h-3zM4.75 12.094A5.973 5.973 0 004 15v3H1v-3a3 3 0 013.75-2.906z"></path></svg>
+                </div>
+                <div class="min-w-0">
+                  <div id="home-stat-creators" class="font-display text-sm sm:text-lg font-extrabold text-[#0f0f4d] dark:text-white tabular-nums leading-tight">${esc(formatCompactCount(stats.activeCreators))}</div>
+                  <div class="text-[10px] sm:text-[11px] text-slate-600 dark:text-slate-400 truncate">Active Creators</div>
+                </div>
+              </div>
+              <div class="hidden lg:flex px-4 py-4 items-center gap-3">
+                <div class="w-9 h-9 rounded-lg bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                  <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 20 20"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"></path></svg>
+                </div>
+                <div class="min-w-0">
+                  <div id="home-stat-share" class="font-display text-lg font-extrabold text-[#0f0f4d] dark:text-white tabular-nums leading-tight">${creatorKeep}%</div>
+                  <div class="text-[11px] text-slate-600 dark:text-slate-400 truncate">Creator Share</div>
+                </div>
+              </div>
+            </div>
 
-        <!-- STATS + BECOME A CREATOR STRIP (3-Stat Bar on Mobile Image 1; 4-Stat + Gradient Banner on Desktop Image 2) -->
-        <section class="bg-white/95 dark:bg-[#111A2E] rounded-2xl border border-indigo-100/90 dark:border-slate-800 shadow-[0_8px_24px_rgba(70,80,160,0.07)] dark:shadow-none overflow-hidden lg:grid lg:grid-cols-12">
-          <div class="lg:col-span-7 grid grid-cols-3 lg:grid-cols-4 divide-x divide-indigo-100/90 dark:divide-slate-800">
-            <div class="px-2.5 sm:px-4 py-3 sm:py-4 flex items-center justify-center sm:justify-start gap-2 sm:gap-3">
-              <div class="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-[#2563eb] dark:text-blue-400 flex items-center justify-center shrink-0">
-                <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="currentColor" viewBox="0 0 20 20"><path d="M9 6a3 3 0 11-6 0 3 3 0 016 0zM17 6a3 3 0 11-6 0 3 3 0 016 0zM12.93 17c.046-.327.07-.66.07-1a6.97 6.97 0 00-1.5-4.33A5 5 0 0119 16v1h-6.07zM6 11a5 5 0 015 5v1H1v-1a5 5 0 015-5z"></path></svg>
+            <div class="hidden lg:flex lg:col-span-5 bg-gradient-to-r from-[#2863eb] via-[#4a36dc] to-[#6320df] text-white px-5 py-3.5 items-center justify-between gap-4 rounded-l-full">
+              <div class="flex items-center gap-3 min-w-0 pl-1">
+                <div class="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                  <svg class="w-6 h-6 text-[#ffc830]" fill="currentColor" viewBox="0 0 24 24"><path d="M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94.63 1.5 1.98 2.63 3.61 2.96V19H7v2h10v-2h-4v-3.1c1.63-.33 2.98-1.46 3.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2zM5 8V7h2v3.82C5.84 10.4 5 9.3 5 8zm14 0c0 1.3-.84 2.4-2 2.82V7h2v1z"></path></svg>
+                </div>
+                <div class="min-w-0">
+                  <div class="font-bold text-sm leading-snug">Share Your Knowledge</div>
+                  <div class="text-xs text-indigo-100">Earn from Your Content</div>
+                </div>
               </div>
-              <div class="min-w-0">
-                <div class="font-display text-sm sm:text-lg font-extrabold text-[#0f0f4d] dark:text-white tabular-nums leading-tight">${esc(formatCompactCount(stats.registeredMembers))}</div>
-                <div class="text-[10px] sm:text-[11px] text-slate-600 dark:text-slate-400 truncate">Happy Users</div>
-              </div>
-            </div>
-            <div class="px-2.5 sm:px-4 py-3 sm:py-4 flex items-center justify-center sm:justify-start gap-2 sm:gap-3">
-              <div class="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-[#3b5bdb] dark:text-indigo-400 flex items-center justify-center shrink-0">
-                <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M4 4a2 2 0 012-2h4.586A2 2 0 0112 2.586L15.414 6A2 2 0 0116 7.414V16a2 2 0 01-2 2H6a2 2 0 01-2-2V4zm2 6a1 1 0 011-1h6a1 1 0 110 2H7a1 1 0 01-1-1zm1 3a1 1 0 100 2h6a1 1 0 100-2H7z" clip-rule="evenodd"></path></svg>
-              </div>
-              <div class="min-w-0">
-                <div class="font-display text-sm sm:text-lg font-extrabold text-[#0f0f4d] dark:text-white tabular-nums leading-tight">${esc(formatCompactCount(stats.publishedWorks))}</div>
-                <div class="text-[10px] sm:text-[11px] text-slate-600 dark:text-slate-400 truncate">Study Resources</div>
-              </div>
-            </div>
-            <div class="px-2.5 sm:px-4 py-3 sm:py-4 flex items-center justify-center sm:justify-start gap-2 sm:gap-3">
-              <div class="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-[#1a73e8] dark:text-sky-400 flex items-center justify-center shrink-0">
-                <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="currentColor" viewBox="0 0 20 20"><path d="M13 6a3 3 0 11-6 0 3 3 0 016 0zM18 8a2 2 0 11-4 0 2 2 0 014 0zM14 15a4 4 0 00-8 0v3h8v-3zM6 8a2 2 0 11-4 0 2 2 0 014 0zM16 18v-3a5.972 5.972 0 00-.75-2.906A3.005 3.005 0 0119 15v3h-3zM4.75 12.094A5.973 5.973 0 004 15v3H1v-3a3 3 0 013.75-2.906z"></path></svg>
-              </div>
-              <div class="min-w-0">
-                <div class="font-display text-sm sm:text-lg font-extrabold text-[#0f0f4d] dark:text-white tabular-nums leading-tight">${esc(formatCompactCount(stats.activeCreators))}</div>
-                <div class="text-[10px] sm:text-[11px] text-slate-600 dark:text-slate-400 truncate">Active Creators</div>
-              </div>
-            </div>
-            <!-- 4th Stat visible on Desktop matching Image 2 -->
-            <div class="hidden lg:flex px-4 py-4 items-center gap-3">
-              <div class="w-9 h-9 rounded-lg bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
-                <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 20 20"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"></path></svg>
-              </div>
-              <div class="min-w-0">
-                <div class="font-display text-lg font-extrabold text-[#0f0f4d] dark:text-white tabular-nums leading-tight">${creatorKeep}%</div>
-                <div class="text-[11px] text-slate-600 dark:text-slate-400 truncate">Creator Share</div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Desktop Gradient Become a Creator Pill Banner (Image 2 Right Side) -->
-          <div class="hidden lg:flex lg:col-span-5 bg-gradient-to-r from-[#2863eb] via-[#4a36dc] to-[#6320df] text-white px-5 py-3.5 items-center justify-between gap-4 rounded-l-full">
-            <div class="flex items-center gap-3 min-w-0 pl-1">
-              <div class="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
-                <svg class="w-6 h-6 text-[#ffc830]" fill="currentColor" viewBox="0 0 24 24"><path d="M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94.63 1.5 1.98 2.63 3.61 2.96V19H7v2h10v-2h-4v-3.1c1.63-.33 2.98-1.46 3.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2zM5 8V7h2v3.82C5.84 10.4 5 9.3 5 8zm14 0c0 1.3-.84 2.4-2 2.82V7h2v1z"></path></svg>
-              </div>
-              <div class="min-w-0">
-                <div class="font-bold text-sm leading-snug">Share Your Knowledge</div>
-                <div class="text-xs text-indigo-100/95">Earn from Your Content</div>
-              </div>
-            </div>
-            <a
-              href="${creatorCtaHref}"
-              class="min-h-[42px] inline-flex items-center justify-center px-5 py-2 rounded-full bg-[#ffc422] hover:bg-[#f2b312] text-[#14143c] font-extrabold text-xs shadow-md transition-colors whitespace-nowrap shrink-0"
-            >
-              ${creatorCtaLabel} →
-            </a>
-          </div>
-        </section>
-
-        <!-- MAIN SHOWCASE: TRENDING CONTENT + POPULAR CATEGORIES (Stacked on Mobile Image 1, 9/3 Split on Desktop Image 2) -->
-        <section class="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-stretch">
-          <!-- Trending Content Panel -->
-          <div class="lg:col-span-8 xl:col-span-9 lg:bg-white lg:dark:bg-[#111A2E] lg:rounded-2xl lg:border lg:border-indigo-100/90 lg:dark:border-slate-800 lg:shadow-[0_8px_24px_rgba(70,80,160,0.07)] lg:dark:shadow-none lg:p-5">
-            <div class="flex items-center justify-between gap-4 mb-3 lg:mb-4">
-              <div class="flex items-center gap-2">
-                <span class="text-orange-500 flex items-center justify-center shrink-0">
-                  <svg class="w-5 h-5 sm:w-6 sm:h-6" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M12.395 2.553a1 1 0 00-1.45-.385c-.345.23-.614.558-.822.88-.214.33-.403.713-.57 1.116-.334.804-.614 1.768-.84 2.734a31.365 31.365 0 00-.613 3.58 2.64 2.64 0 01-.945-1.067c-.328-.68-.398-1.534-.398-2.654A1 1 0 005.05 6.05 6.981 6.981 0 003 11a7 7 0 1011.95-4.95c-.592-.591-.98-.985-1.348-1.467-.363-.476-.724-1.063-1.207-2.03zM12.12 15.12A3 3 0 017 13s.879.5 2.5.5c0-1 .5-4 1.25-4.5.5 1 .786 1.293 1.371 1.879A2.99 2.99 0 0113 13a2.99 2.99 0 01-.879 2.121z" clip-rule="evenodd"></path></svg>
-                </span>
-                <h2 class="font-display text-lg sm:text-xl font-extrabold text-[#0f0f4d] dark:text-white">Trending Content</h2>
-              </div>
-              <a href="#/explore?sort=popular" class="inline-flex items-center min-h-[40px] px-1 text-xs sm:text-sm font-bold text-[#2563eb] dark:text-violet-400 hover:underline whitespace-nowrap shrink-0">
-                View All →
+              <a
+                id="home-creator-cta-btn"
+                href="${creatorCtaHref}"
+                class="min-h-[42px] inline-flex items-center justify-center px-5 py-2 rounded-full bg-[#ffc422] hover:bg-[#f2b312] text-[#14143c] font-extrabold text-xs shadow-md transition-colors whitespace-nowrap shrink-0"
+              >
+                ${creatorCtaLabel} →
               </a>
             </div>
-            <!-- Horizontal Swipeable Row on Mobile (Image 1), Crisp 4-Card Grid on Desktop (Image 2) -->
-            <div class="flex lg:grid lg:grid-cols-4 gap-3 sm:gap-3.5 overflow-x-auto lg:overflow-visible snap-x snap-mandatory pb-1 lg:pb-0 -mx-1 px-1 lg:mx-0 lg:px-0">
-              ${
-                trendingItems.length
-                  ? trendingItems.map(renderHomeTrendingCard).join('')
-                  : data._booting
-                  ? Array.from({ length: 4 })
-                      .map(
-                        () => `
-                        <div class="shrink-0 w-[195px] sm:w-[225px] lg:w-auto rounded-2xl bg-white dark:bg-[#0D1629] border border-indigo-100/90 dark:border-slate-800 overflow-hidden flex flex-col animate-pulse">
-                          <div class="aspect-[16/10] w-full bg-slate-200/75 dark:bg-slate-800"></div>
-                          <div class="p-2.5 sm:p-3 flex-1 flex flex-col">
-                            <div class="min-h-[2.45rem] sm:min-h-[2.65rem] mb-2.5 space-y-1.5">
-                              <div class="h-3.5 w-11/12 bg-slate-200 dark:bg-slate-800 rounded"></div>
-                              <div class="h-3.5 w-2/3 bg-slate-200 dark:bg-slate-800 rounded"></div>
-                            </div>
-                            <div class="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                              <div class="h-3 w-16 bg-slate-200 dark:bg-slate-800 rounded"></div>
-                              <div class="h-4 w-10 bg-slate-200 dark:bg-slate-800 rounded-full"></div>
-                            </div>
-                          </div>
-                        </div>`
-                      )
-                      .join('')
-                  : `<p class="col-span-full w-full text-sm text-slate-600 dark:text-slate-400 py-8 text-center bg-white dark:bg-[#111A2E] rounded-2xl">No published resources yet. Be the first to share your notes or video lecture.</p>`
-              }
-            </div>
-          </div>
+          </section>
 
-          <!-- Popular Categories Card -->
-          <aside class="lg:col-span-4 xl:col-span-3 bg-white dark:bg-[#111A2E] rounded-2xl border border-indigo-100/90 dark:border-slate-800 shadow-[0_8px_24px_rgba(70,80,160,0.07)] dark:shadow-none p-4 sm:p-5 flex flex-col">
-            <div class="flex items-center justify-between gap-3 mb-2 sm:mb-2.5">
-              <h2 class="font-display text-lg sm:text-xl font-extrabold text-[#0f0f4d] dark:text-white">Popular Categories</h2>
-              <a href="#/categories" class="inline-flex items-center min-h-[40px] px-1 text-xs font-bold text-[#2563eb] dark:text-violet-400 hover:underline whitespace-nowrap shrink-0">View All →</a>
+          <!-- MAIN SHOWCASE: TRENDING CONTENT + POPULAR CATEGORIES -->
+          <section class="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-stretch">
+            <div class="lg:col-span-8 xl:col-span-9 lg:bg-white lg:dark:bg-[#111A2E] lg:rounded-2xl lg:border lg:border-indigo-100/90 lg:dark:border-slate-800 lg:shadow-[0_8px_24px_rgba(70,80,160,0.07)] lg:dark:shadow-none lg:p-5">
+              <div class="flex items-center justify-between gap-4 mb-3 lg:mb-4">
+                <div class="flex items-center gap-2">
+                  <span class="text-orange-500 flex items-center justify-center shrink-0">
+                    <svg class="w-5 h-5 sm:w-6 sm:h-6" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M12.395 2.553a1 1 0 00-1.45-.385c-.345.23-.614.558-.822.88-.214.33-.403.713-.57 1.116-.334.804-.614 1.768-.84 2.734a31.365 31.365 0 00-.613 3.58 2.64 2.64 0 01-.945-1.067c-.328-.68-.398-1.534-.398-2.654A1 1 0 005.05 6.05 6.981 6.981 0 003 11a7 7 0 1011.95-4.95c-.592-.591-.98-.985-1.348-1.467-.363-.476-.724-1.063-1.207-2.03zM12.12 15.12A3 3 0 017 13s.879.5 2.5.5c0-1 .5-4 1.25-4.5.5 1 .786 1.293 1.371 1.879A2.99 2.99 0 0113 13a2.99 2.99 0 01-.879 2.121z" clip-rule="evenodd"></path></svg>
+                  </span>
+                  <h2 class="font-display text-lg sm:text-xl font-extrabold text-[#0f0f4d] dark:text-white">Trending Content</h2>
+                </div>
+                <a href="#/explore?sort=popular" class="inline-flex items-center min-h-[40px] px-1 text-xs sm:text-sm font-bold text-[#1d4ed8] dark:text-violet-400 hover:underline whitespace-nowrap shrink-0">
+                  View All →
+                </a>
+              </div>
+              <div id="home-trending-slot" class="flex lg:grid lg:grid-cols-4 gap-3 sm:gap-3.5 overflow-x-auto lg:overflow-visible snap-x snap-mandatory pb-1 lg:pb-0 -mx-1 px-1 lg:mx-0 lg:px-0">
+                ${renderTrendingSlotHtml(trendingItems, Boolean(data._booting))}
+              </div>
             </div>
-            <ul class="divide-y divide-slate-100 dark:divide-slate-800 flex-1">
-              ${
-                popularCategories.length
-                  ? popularCategories
-                      .map(
-                        (cat, idx) => `
-                    <li>
-                      <a href="#/explore?category=${esc(cat.slug)}" class="group flex items-center justify-between gap-3 py-3 min-h-[44px] hover:text-[#5a1fd8] dark:hover:text-violet-300 transition-colors">
-                        <div class="flex items-center gap-3 min-w-0">
-                          <span class="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${categoryIconColors[idx % categoryIconColors.length]}">
-                            <svg class="w-4 h-4 sm:w-[18px] sm:h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">${getCategoryIconSvg(idx)}</svg>
-                          </span>
-                          <span class="text-sm font-semibold text-[#14143c] dark:text-slate-100 group-hover:text-[#5a1fd8] dark:group-hover:text-violet-300 truncate">${esc(cat.name)}</span>
-                        </div>
-                        <span class="w-5 h-5 rounded-full bg-indigo-50 dark:bg-slate-800 text-[#2563eb] dark:text-sky-400 flex items-center justify-center shrink-0 group-hover:translate-x-0.5 transition-transform" aria-hidden="true">
-                          <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"></path></svg>
-                        </span>
-                      </a>
-                    </li>
-                  `
-                      )
-                      .join('')
-                  : data._booting
-                  ? Array.from({ length: 6 })
-                      .map(
-                        () => `
-                        <li class="flex items-center justify-between gap-3 py-3 min-h-[52px] animate-pulse">
-                          <div class="flex items-center gap-3 flex-1 min-w-0">
-                            <span class="w-7 h-7 rounded-lg bg-slate-200 dark:bg-slate-800 shrink-0"></span>
-                            <span class="h-3.5 w-32 bg-slate-200 dark:bg-slate-800 rounded"></span>
-                          </div>
-                          <span class="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 shrink-0"></span>
-                        </li>`
-                      )
-                      .join('')
-                  : `<li class="py-4 text-xs text-slate-600 dark:text-slate-400">Categories coming soon.</li>`
-              }
-            </ul>
-          </aside>
-        </section>
+
+            <aside class="lg:col-span-4 xl:col-span-3 bg-white dark:bg-[#111A2E] rounded-2xl border border-indigo-100/90 dark:border-slate-800 shadow-[0_8px_24px_rgba(70,80,160,0.07)] dark:shadow-none p-4 sm:p-5 flex flex-col">
+              <div class="flex items-center justify-between gap-3 mb-2 sm:mb-2.5">
+                <h2 class="font-display text-lg sm:text-xl font-extrabold text-[#0f0f4d] dark:text-white">Popular Categories</h2>
+                <a href="#/categories" class="inline-flex items-center min-h-[40px] px-1 text-xs font-bold text-[#1d4ed8] dark:text-violet-400 hover:underline whitespace-nowrap shrink-0">View All →</a>
+              </div>
+              <ul id="home-categories-slot" class="divide-y divide-slate-100 dark:divide-slate-800 flex-1">
+                ${renderCategoriesSlotHtml(popularCategories, Boolean(data._booting))}
+              </ul>
+            </aside>
+          </section>
+        </div>
       </div>
+
+      <!-- DEEP ROYAL INDIGO TRUST & TAGLINE BAR -->
+      <section class="bg-gradient-to-r from-[#17177a] via-[#261fa0] to-[#3421b5] text-white">
+        <div class="max-w-[1440px] mx-auto px-3.5 sm:px-6 lg:px-8 py-5 sm:py-6">
+          <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4 lg:gap-6">
+            <div class="grid grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-5 flex-1 lg:divide-x lg:divide-white/15">
+              <div class="flex items-center gap-2 sm:gap-3">
+                <div class="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-white/10 text-sky-300 flex items-center justify-center shrink-0">
+                  <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"></path></svg>
+                </div>
+                <div class="min-w-0">
+                  <div class="font-bold text-[11px] sm:text-sm leading-tight truncate">Secure &amp; Trusted</div>
+                  <div class="text-[9.5px] sm:text-xs text-indigo-100 truncate">Your data is safe</div>
+                </div>
+              </div>
+              <div class="flex items-center gap-2 sm:gap-3 lg:pl-5">
+                <div class="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-white/10 text-sky-300 flex items-center justify-center shrink-0">
+                  <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
+                </div>
+                <div class="min-w-0">
+                  <div class="font-bold text-[11px] sm:text-sm leading-tight truncate">Instant Access</div>
+                  <div class="text-[9.5px] sm:text-xs text-indigo-100 truncate">Read &amp; Watch Anytime</div>
+                </div>
+              </div>
+              <div class="hidden lg:flex items-center gap-3 lg:pl-5">
+                <div class="w-10 h-10 rounded-xl bg-white/10 text-sky-300 flex items-center justify-center shrink-0">
+                  <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+                </div>
+                <div class="min-w-0">
+                  <div class="font-bold text-sm leading-tight truncate">Fair Earnings</div>
+                  <div id="home-fair-keep" class="text-xs text-indigo-100 truncate">Keep ${creatorKeep}% (${commissionRate}% fee)</div>
+                </div>
+              </div>
+              <div class="flex items-center gap-2 sm:gap-3 lg:pl-5">
+                <div class="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-white/10 text-sky-300 flex items-center justify-center shrink-0">
+                  <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M18.364 5.636l-3.536 3.536m0 5.656l3.536 3.536M9.172 9.172L5.636 5.636m3.536 9.192l-3.536 3.536M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-5 0a4 4 0 11-8 0 4 4 0 018 0z"></path></svg>
+                </div>
+                <div class="min-w-0">
+                  <div class="font-bold text-[11px] sm:text-sm leading-tight truncate">24×7 Support</div>
+                  <div class="text-[9.5px] sm:text-xs text-indigo-100 truncate">We're here to help</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="flex items-center justify-center lg:justify-end lg:pl-6 lg:border-l lg:border-white/20 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-white/15">
+              <div class="text-center lg:text-right">
+                <p class="font-script font-bold text-xl sm:text-2xl text-white leading-tight tracking-tight">
+                  Together for a <span class="text-[#ffd23f]">Smarter Education!</span>
+                </p>
+                <svg class="w-44 h-2.5 mx-auto lg:ml-auto lg:mr-0 mt-1 text-[#ffd23f]" viewBox="0 0 180 10" fill="none"><path d="M3 7C46 2 128 1.5 177 6.5" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div id="home-personalized-slot"></div>
+
+      <section id="home-latest-feed-slot" class="bg-[#f4f7ff] dark:bg-[#0B1120] py-7 sm:py-9 border-t border-indigo-100/80 dark:border-slate-800/80 min-h-[430px]">
+        <div class="max-w-[1440px] mx-auto px-3.5 sm:px-6 lg:px-8">
+          <div class="flex items-center justify-between gap-4 mb-4">
+            <div>
+              <h2 class="font-display text-lg sm:text-xl font-extrabold text-[#0f0f4d] dark:text-white">Latest Publications</h2>
+              <p class="text-xs text-slate-600 dark:text-slate-400 mt-0.5">Fresh study notes, PDFs, lectures, and articles from our community.</p>
+            </div>
+            <a href="#/explore" class="inline-flex items-center min-h-[40px] px-1 text-xs sm:text-sm font-bold text-[#1d4ed8] dark:text-violet-400 hover:underline whitespace-nowrap shrink-0">Explore Catalog →</a>
+          </div>
+          <div id="home-feed-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5"></div>
+          <div id="home-feed-skeleton" class="hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5 mt-5">
+            ${renderCardSkeletons(4)}
+          </div>
+          <div id="home-feed-sentinel" class="h-2 w-full" aria-hidden="true"></div>
+          <div id="home-feed-footer" class="mt-6 text-center"></div>
+        </div>
+      </section>
     </div>
-
-    <!-- DEEP ROYAL INDIGO TRUST & TAGLINE BAR (Exact Match to Mobile Image 1 & Desktop Image 2) -->
-    <section class="bg-gradient-to-r from-[#17177a] via-[#261fa0] to-[#3421b5] text-white">
-      <div class="max-w-[1440px] mx-auto px-3.5 sm:px-6 lg:px-8 py-5 sm:py-6">
-        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4 lg:gap-6">
-          <div class="grid grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-5 flex-1 lg:divide-x lg:divide-white/15">
-            <div class="flex items-center gap-2 sm:gap-3">
-              <div class="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-white/10 text-sky-300 flex items-center justify-center shrink-0">
-                <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"></path></svg>
-              </div>
-              <div class="min-w-0">
-                <div class="font-bold text-[11px] sm:text-sm leading-tight truncate">Secure &amp; Trusted</div>
-                <div class="text-[9.5px] sm:text-xs text-indigo-200/90 truncate">Your data is safe</div>
-              </div>
-            </div>
-            <div class="flex items-center gap-2 sm:gap-3 lg:pl-5">
-              <div class="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-white/10 text-sky-300 flex items-center justify-center shrink-0">
-                <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
-              </div>
-              <div class="min-w-0">
-                <div class="font-bold text-[11px] sm:text-sm leading-tight truncate">Instant Access</div>
-                <div class="text-[9.5px] sm:text-xs text-indigo-200/90 truncate">Read &amp; Watch Anytime</div>
-              </div>
-            </div>
-            <!-- 3rd item (Fair Earnings) visible on Desktop like Image 2 -->
-            <div class="hidden lg:flex items-center gap-3 lg:pl-5">
-              <div class="w-10 h-10 rounded-xl bg-white/10 text-sky-300 flex items-center justify-center shrink-0">
-                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
-              </div>
-              <div class="min-w-0">
-                <div class="font-bold text-sm leading-tight truncate">Fair Earnings</div>
-                <div class="text-xs text-indigo-200/90 truncate">Keep ${creatorKeep}% (${commissionRate}% fee)</div>
-              </div>
-            </div>
-            <div class="flex items-center gap-2 sm:gap-3 lg:pl-5">
-              <div class="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-white/10 text-sky-300 flex items-center justify-center shrink-0">
-                <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M18.364 5.636l-3.536 3.536m0 5.656l3.536 3.536M9.172 9.172L5.636 5.636m3.536 9.192l-3.536 3.536M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-5 0a4 4 0 11-8 0 4 4 0 018 0z"></path></svg>
-              </div>
-              <div class="min-w-0">
-                <div class="font-bold text-[11px] sm:text-sm leading-tight truncate">24×7 Support</div>
-                <div class="text-[9.5px] sm:text-xs text-indigo-200/90 truncate">We're here to help</div>
-              </div>
-            </div>
-          </div>
-
-          <div class="flex items-center justify-center lg:justify-end lg:pl-6 lg:border-l lg:border-white/20 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-white/15">
-            <div class="text-center lg:text-right">
-              <p class="font-script font-bold text-xl sm:text-2xl text-white leading-tight tracking-tight">
-                Together for a <span class="text-[#ffd23f]">Smarter Education!</span>
-              </p>
-              <svg class="w-44 h-2.5 mx-auto lg:ml-auto lg:mr-0 mt-1 text-[#ffd23f]" viewBox="0 0 180 10" fill="none"><path d="M3 7C46 2 128 1.5 177 6.5" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <div id="home-personalized-slot"></div>
-
-    <!-- CURSOR-PAGINATED LATEST PUBLICATIONS FEED (Loads incrementally near viewport / bottom) -->
-    <section id="home-latest-feed-slot" class="bg-[#f4f7ff] dark:bg-[#0B1120] py-7 sm:py-9 border-t border-indigo-100/80 dark:border-slate-800/80">
-      <div class="max-w-[1440px] mx-auto px-3.5 sm:px-6 lg:px-8">
-        <div class="flex items-center justify-between gap-4 mb-4">
-          <div>
-            <h2 class="font-display text-lg sm:text-xl font-extrabold text-[#0f0f4d] dark:text-white">Latest Publications</h2>
-            <p class="text-xs text-slate-600 dark:text-slate-400 mt-0.5">Fresh study notes, PDFs, lectures, and articles from our community.</p>
-          </div>
-          <a href="#/explore" class="inline-flex items-center min-h-[40px] px-1 text-xs sm:text-sm font-bold text-[#2563eb] dark:text-violet-400 hover:underline whitespace-nowrap shrink-0">Explore Catalog →</a>
-        </div>
-        <div id="home-feed-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5"></div>
-        <div id="home-feed-skeleton" class="hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5 mt-5">
-          ${renderCardSkeletons(4)}
-        </div>
-        <div id="home-feed-sentinel" class="h-2 w-full" aria-hidden="true"></div>
-        <div id="home-feed-footer" class="mt-6 text-center"></div>
-      </div>
-    </section>
   `;
 
+  wireHomeHandlers(data);
+}
+
+function hydrateHomeInPlace(data) {
+  store.settings = data.settings || {};
+  const stats = data.stats || {};
+  const commissionRate = stats.defaultCommissionRate || 10;
+  const creatorKeep = 100 - commissionRate;
+  const announcement = (data.settings?.announcement_banner || '').trim();
+  const isCreatorOrAdmin = store.user?.role === 'creator' || store.user?.role === 'admin';
+  const uploadHref = isCreatorOrAdmin ? '#/creator/upload' : '#/become-creator';
+  const creatorCtaHref = isCreatorOrAdmin ? '#/creator/overview' : '#/become-creator';
+  const creatorCtaLabel = isCreatorOrAdmin ? 'Creator Studio →' : 'Become a Creator →';
+
+  const annEl = document.getElementById('home-announcement-slot');
+  if (annEl) {
+    annEl.innerHTML = announcement
+      ? `<div class="bg-[#1b1a88] text-white text-xs sm:text-sm py-2 px-4 text-center"><div class="max-w-7xl mx-auto">${esc(announcement)}</div></div>`
+      : '';
+  }
+
+  const uploadBtn = document.getElementById('home-hero-upload-btn');
+  if (uploadBtn) uploadBtn.setAttribute('href', uploadHref);
+
+  const statMembers = document.getElementById('home-stat-members');
+  if (statMembers) statMembers.textContent = formatCompactCount(stats.registeredMembers);
+  const statWorks = document.getElementById('home-stat-works');
+  if (statWorks) statWorks.textContent = formatCompactCount(stats.publishedWorks);
+  const statCreators = document.getElementById('home-stat-creators');
+  if (statCreators) statCreators.textContent = formatCompactCount(stats.activeCreators);
+  const statShare = document.getElementById('home-stat-share');
+  if (statShare) statShare.textContent = `${creatorKeep}%`;
+
+  const creatorBtn = document.getElementById('home-creator-cta-btn');
+  if (creatorBtn) {
+    creatorBtn.setAttribute('href', creatorCtaHref);
+    creatorBtn.textContent = creatorCtaLabel;
+  }
+
+  const fairKeep = document.getElementById('home-fair-keep');
+  if (fairKeep) fairKeep.textContent = `Keep ${creatorKeep}% (${commissionRate}% fee)`;
+
+  const trendingSlot = document.getElementById('home-trending-slot');
+  const trendingItems = (data.trending || []).slice(0, 4);
+  if (trendingSlot) {
+    trendingSlot.innerHTML = trendingItems.length
+      ? trendingItems.map(renderHomeTrendingCard).join('')
+      : `<p class="col-span-full w-full text-sm text-slate-600 dark:text-slate-400 py-8 text-center bg-white dark:bg-[#111A2E] rounded-2xl">No published resources yet. Be the first to share your notes or video lecture.</p>`;
+  }
+
+  const categoriesSlot = document.getElementById('home-categories-slot');
+  const popularCategories = (data.categories || []).slice(0, 6);
+  const catColors = [
+    'text-[#1d4ed8] dark:text-blue-400',
+    'text-[#1558b8] dark:text-sky-400',
+    'text-[#b45309] dark:text-amber-400',
+    'text-[#7c3aed] dark:text-violet-400',
+    'text-[#9333ea] dark:text-purple-400',
+    'text-[#b45309] dark:text-yellow-400',
+  ];
+  if (categoriesSlot) {
+    categoriesSlot.innerHTML = popularCategories.length
+      ? popularCategories
+          .map(
+            (cat, idx) => `
+          <li>
+            <a href="#/explore?category=${esc(cat.slug)}" class="group flex items-center justify-between gap-3 py-3 min-h-[44px] hover:text-[#5a1fd8] dark:hover:text-violet-300 transition-colors">
+              <div class="flex items-center gap-3 min-w-0">
+                <span class="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${catColors[idx % catColors.length]}">
+                  <svg class="w-4 h-4 sm:w-[18px] sm:h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">${getCategoryIconSvg(idx)}</svg>
+                </span>
+                <span class="text-sm font-semibold text-[#14143c] dark:text-slate-100 group-hover:text-[#5a1fd8] dark:group-hover:text-violet-300 truncate">${esc(cat.name)}</span>
+              </div>
+              <span class="w-5 h-5 rounded-full bg-indigo-50 dark:bg-slate-800 text-[#1d4ed8] dark:text-sky-400 flex items-center justify-center shrink-0 group-hover:translate-x-0.5 transition-transform" aria-hidden="true">
+                <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"></path></svg>
+              </span>
+            </a>
+          </li>`
+          )
+          .join('')
+      : `<li class="py-4 text-xs text-slate-600 dark:text-slate-400">Categories coming soon.</li>`;
+  }
+
+  wireHomeHandlers(data);
+}
+
+function wireHomeHandlers(data) {
   if (typeof activeHomeSearchCleanup === 'function') {
     activeHomeSearchCleanup();
     activeHomeSearchCleanup = null;
@@ -625,11 +710,14 @@ function renderHomeMarkup(container, data) {
   const cleanupFns = [];
   const heroForm = document.getElementById('hero-search-form');
   const heroInput = document.getElementById('hero-search-input');
-  heroForm?.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const q = heroInput?.value.trim() || '';
-    window.location.hash = q ? `#/explore?q=${encodeURIComponent(q)}` : '#/explore';
-  });
+  if (heroForm && heroForm.dataset.spBound !== '1') {
+    heroForm.dataset.spBound = '1';
+    heroForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const q = heroInput?.value.trim() || '';
+      window.location.hash = q ? `#/explore?q=${encodeURIComponent(q)}` : '#/explore';
+    });
+  }
   const cleanupHeroSearch = attachSmartSearch({
     formEl: heroForm,
     inputEl: heroInput,
@@ -641,11 +729,14 @@ function renderHomeMarkup(container, data) {
   const stickyBar = document.getElementById('home-sticky-search-bar');
   const stickyForm = document.getElementById('home-sticky-search-form');
   const stickyInput = document.getElementById('home-sticky-search-input');
-  stickyForm?.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const q = stickyInput?.value.trim() || '';
-    window.location.hash = q ? `#/explore?q=${encodeURIComponent(q)}` : '#/explore';
-  });
+  if (stickyForm && stickyForm.dataset.spBound !== '1') {
+    stickyForm.dataset.spBound = '1';
+    stickyForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const q = stickyInput?.value.trim() || '';
+      window.location.hash = q ? `#/explore?q=${encodeURIComponent(q)}` : '#/explore';
+    });
+  }
   const cleanupStickySearch = attachSmartSearch({
     formEl: stickyForm,
     inputEl: stickyInput,
@@ -691,7 +782,11 @@ function renderHomeMarkup(container, data) {
     const feedSkel = document.getElementById('home-feed-skeleton');
     const feedSentinel = document.getElementById('home-feed-sentinel');
     const feedFooter = document.getElementById('home-feed-footer');
-    if (feedGrid && feedSentinel) {
+    if (feedSkel && !feedSkel.children.length) {
+      feedSkel.innerHTML = renderCardSkeletons(4);
+    }
+    if (feedGrid && feedSentinel && feedGrid.dataset.spMounted !== '1') {
+      feedGrid.dataset.spMounted = '1';
       const HOME_BATCH_SIZE = 8;
       let homeFeedItems = [];
       const homeSeenIds = new Set();
@@ -755,6 +850,7 @@ function renderHomeMarkup(container, data) {
           if (fresh.length > 0) {
             feedGrid.insertAdjacentHTML('beforeend', fresh.map(renderContentCard).join(''));
           } else if (homeFeedItems.length === 0 && !homeHasMore) {
+            document.getElementById('home-latest-feed-slot')?.classList.remove('min-h-[430px]');
             feedFooter.innerHTML = `<p class="text-xs text-slate-600 dark:text-slate-400">No publications yet.</p>`;
           }
           renderHomeFeedFooter('');
@@ -824,7 +920,7 @@ async function loadHomePersonalizedSections(isStale = () => false) {
               ? `<div>
                   <div class="flex items-center justify-between gap-4 mb-4">
                     <h2 class="font-display text-lg sm:text-xl font-extrabold text-[#0f0f4d] dark:text-white">Continue Watching</h2>
-                    <a href="#/explore" class="inline-flex items-center min-h-[40px] px-1 text-xs sm:text-sm font-bold text-[#2563eb] dark:text-violet-400 hover:underline">Browse More →</a>
+                    <a href="#/explore" class="inline-flex items-center min-h-[40px] px-1 text-xs sm:text-sm font-bold text-[#1d4ed8] dark:text-violet-400 hover:underline">Browse More →</a>
                   </div>
                   <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
                     ${cw.map(renderContentCard).join('')}
@@ -837,7 +933,7 @@ async function loadHomePersonalizedSections(isStale = () => false) {
               ? `<div>
                   <div class="flex items-center justify-between gap-4 mb-4">
                     <h2 class="font-display text-lg sm:text-xl font-extrabold text-[#0f0f4d] dark:text-white">Recommended for You</h2>
-                    <a href="#/explore?sort=relevant" class="inline-flex items-center min-h-[40px] px-1 text-xs sm:text-sm font-bold text-[#2563eb] dark:text-violet-400 hover:underline">Explore All →</a>
+                    <a href="#/explore?sort=relevant" class="inline-flex items-center min-h-[40px] px-1 text-xs sm:text-sm font-bold text-[#1d4ed8] dark:text-violet-400 hover:underline">Explore All →</a>
                   </div>
                   <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
                     ${items.map(renderContentCard).join('')}
@@ -852,19 +948,36 @@ async function loadHomePersonalizedSections(isStale = () => false) {
 }
 
 export async function renderHomePage(container, { isStale = () => false } = {}) {
+  const hasExistingHomeRoot = Boolean(
+    container.querySelector('#home-trending-slot') && container.querySelector('#home-categories-slot')
+  );
   const cached = getCachedHomeSnapshot();
+
   if (cached) {
     if (!store.categories?.length && Array.isArray(cached.categories)) {
       store.categories = cached.categories;
     }
-    renderHomeMarkup(container, cached);
+    if (hasExistingHomeRoot) {
+      hydrateHomeInPlace(cached);
+    } else {
+      renderHomeMarkup(container, cached);
+    }
     loadHomePersonalizedSections(isStale);
+  } else if (hasExistingHomeRoot) {
+    wireHomeHandlers(HOME_BOOT_PLACEHOLDER);
   } else {
     renderHomeMarkup(container, HOME_BOOT_PLACEHOLDER);
   }
 
   try {
-    const data = await apiFetch('/api/catalog/home');
+    let data = null;
+    if (typeof window !== 'undefined' && window.__spEarlyHomePromise) {
+      data = await window.__spEarlyHomePromise;
+      window.__spEarlyHomePromise = null;
+    }
+    if (!data) {
+      data = await apiFetch('/api/catalog/home');
+    }
     saveHomeSnapshot(data);
     if (isStale() || !container.isConnected) return;
     if (!store.categories?.length && Array.isArray(data.categories)) {
@@ -873,7 +986,11 @@ export async function renderHomePage(container, { isStale = () => false } = {}) 
     if (cached && JSON.stringify(cached) === JSON.stringify(data)) {
       return;
     }
-    renderHomeMarkup(container, data);
+    if (container.querySelector('#home-trending-slot') && container.querySelector('#home-categories-slot')) {
+      hydrateHomeInPlace(data);
+    } else {
+      renderHomeMarkup(container, data);
+    }
     loadHomePersonalizedSections(isStale);
   } catch (err) {
     if (isStale() || !container.isConnected) return;
@@ -941,7 +1058,7 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
               value="${esc(state.q)}"
               placeholder="Search notes, lectures, chapters, topics..."
               aria-label="Search ScholarPress"
-              class="flex-1 min-w-0 bg-transparent border-0 outline-none text-sm text-slate-900 dark:text-white placeholder:text-slate-500 dark:placeholder:text-slate-400 py-1"
+              class="flex-1 min-w-0 bg-transparent border-0 outline-none text-sm text-slate-900 dark:text-white placeholder:text-slate-600 dark:placeholder:text-slate-400 py-1"
             />
             <button
               type="submit"
@@ -987,7 +1104,7 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
               type="button"
               id="ex-filter-close-btn"
               aria-label="Close filters"
-              class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              class="p-1.5 rounded-lg text-slate-600 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
             >
               <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -997,7 +1114,7 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
 
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label for="ex-category" class="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Category</label>
+              <label for="ex-category" class="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">Category</label>
               <select id="ex-category" class="w-full min-h-[38px] px-3 py-1.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-white">
                 <option value="">All Categories</option>
                 ${store.categories
@@ -1008,7 +1125,7 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
               </select>
             </div>
             <div>
-              <label for="ex-subject" class="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Subject</label>
+              <label for="ex-subject" class="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">Subject</label>
               <select id="ex-subject" class="w-full min-h-[38px] px-3 py-1.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-white">
                 <option value="">All Subjects</option>
                 ${(store.subjects || [])
@@ -1019,7 +1136,7 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
               </select>
             </div>
             <div>
-              <label for="ex-type" class="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Content Type</label>
+              <label for="ex-type" class="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">Content Type</label>
               <select id="ex-type" ${preset.lockType ? 'disabled' : ''} class="w-full min-h-[38px] px-3 py-1.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-white disabled:opacity-60">
                 <option value="">All Formats</option>
                 ${CONTENT_TYPES.map(
@@ -1041,14 +1158,14 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
 
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             <div>
-              <label for="ex-class" class="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">Class / Level</label>
+              <label for="ex-class" class="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">Class / Level</label>
               <select id="ex-class" class="w-full min-h-[38px] px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-white">
                 <option value="all">All Levels</option>
                 ${state.classLevel && state.classLevel !== 'all' ? `<option value="${esc(state.classLevel)}" selected>${esc(state.classLevel)}</option>` : ''}
               </select>
             </div>
             <div>
-              <label for="ex-language" class="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">Language</label>
+              <label for="ex-language" class="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">Language</label>
               <select id="ex-language" class="w-full min-h-[38px] px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-white">
                 <option value="all">All Languages</option>
                 ${LANGUAGES.map(
@@ -1057,7 +1174,7 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
               </select>
             </div>
             <div>
-              <label for="ex-duration" class="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">Duration</label>
+              <label for="ex-duration" class="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">Duration</label>
               <select id="ex-duration" class="w-full min-h-[38px] px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-white">
                 <option value="all" ${state.duration === 'all' ? 'selected' : ''}>Any Duration</option>
                 <option value="short" ${state.duration === 'short' ? 'selected' : ''}>Under 10 mins</option>
@@ -1066,16 +1183,16 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
               </select>
             </div>
             <div>
-              <label for="ex-teacher" class="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">Teacher / Creator</label>
+              <label for="ex-teacher" class="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">Teacher / Creator</label>
               <select id="ex-teacher" class="w-full min-h-[38px] px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-white">
                 <option value="">All Creators</option>
                 ${state.teacher ? `<option value="${esc(state.teacher)}" selected>${esc(state.teacher)}</option>` : ''}
               </select>
             </div>
             <div class="sm:col-span-2 lg:col-span-2">
-              <label for="ex-chapter" class="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">Chapter / Topic</label>
+              <label for="ex-chapter" class="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">Chapter / Topic</label>
               <input id="ex-chapter" type="text" value="${esc(state.chapter || state.topic)}" placeholder="Filter by chapter or topic..."
-                class="w-full min-h-[38px] px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-white" />
+                class="w-full min-h-[38px] px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-white placeholder:text-slate-600 dark:placeholder:text-slate-400" />
             </div>
           </div>
 
@@ -1111,7 +1228,7 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
               <button type="submit" id="ex-apply-btn" class="min-h-[38px] px-4 py-1.5 text-xs font-semibold rounded-lg bg-[#0F2547] hover:bg-[#1B3B6F] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 transition-colors whitespace-nowrap shrink-0">
                 Apply
               </button>
-              <button type="button" id="ex-reset-btn" class="min-h-[38px] px-3 py-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white whitespace-nowrap shrink-0">
+              <button type="button" id="ex-reset-btn" class="min-h-[38px] px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white whitespace-nowrap shrink-0">
                 Reset
               </button>
             </div>
@@ -1128,7 +1245,7 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
           : ''
       }
 
-      <div id="explore-results-meta" class="text-xs text-slate-500 dark:text-slate-400 mb-4 tabular-nums"></div>
+      <div id="explore-results-meta" class="text-xs text-slate-600 dark:text-slate-400 mb-4 tabular-nums"></div>
       <div id="explore-virtual-top" aria-hidden="true"></div>
       <div id="explore-results-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6"></div>
       <div id="explore-virtual-bottom" aria-hidden="true"></div>
@@ -1228,7 +1345,7 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
         <div class="flex items-center justify-between gap-4 mb-4">
           <div>
             <h2 class="font-display text-lg sm:text-xl font-semibold text-slate-900 dark:text-white">External Educational Videos</h2>
-            <p class="text-xs text-slate-500 dark:text-slate-400">Supplementary external video lectures matched to your topic.</p>
+            <p class="text-xs text-slate-600 dark:text-slate-400">Supplementary external video lectures matched to your topic.</p>
           </div>
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
@@ -1237,15 +1354,14 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
               (ev) => `
             <a href="${esc(ev.watchUrl)}" target="_blank" rel="noopener noreferrer" class="group bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col hover:border-slate-300 dark:hover:border-slate-700 transition-colors">
               <div class="aspect-video bg-slate-100 dark:bg-slate-900 overflow-hidden">
-                <img src="${esc(ev.thumbnailUrl)}" alt="${esc(ev.title)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-[1.02] transition-transform" />
+                <img src="${esc(ev.thumbnailUrl)}" alt="${esc(ev.title)}" width="480" height="270" loading="lazy" decoding="async" class="w-full h-full object-cover group-hover:scale-[1.02] transition-transform" />
               </div>
               <div class="p-4 flex-1 flex flex-col">
-                <div class="text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">${esc(ev.sourceLabel || 'External Educational Video')}</div>
+                <div class="text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">${esc(ev.sourceLabel || 'External Educational Video')}</div>
                 <div class="font-display text-sm font-semibold text-slate-900 dark:text-white line-clamp-2 mb-2 flex-1">${esc(ev.title)}</div>
-                <div class="text-xs text-slate-500 dark:text-slate-400 truncate">${esc(ev.channelTitle)} ↗</div>
+                <div class="text-xs text-slate-600 dark:text-slate-400 truncate">${esc(ev.channelTitle)} ↗</div>
               </div>
-            </a>
-          `
+            </a>`
             )
             .join('')}
         </div>
@@ -1450,13 +1566,13 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
         grid.innerHTML = `
           <div class="col-span-full bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-8 sm:p-10 text-center space-y-4">
             <h3 class="font-display text-xl font-semibold text-slate-900 dark:text-white">No exact match found</h3>
-            <p class="text-sm text-slate-500 dark:text-slate-400 max-w-lg mx-auto">
+            <p class="text-sm text-slate-600 dark:text-slate-400 max-w-lg mx-auto">
               We couldn't find an exact match for your current query and filters.
             </p>
             ${
               altQueries.length > 0
                 ? `<div class="flex flex-wrap items-center justify-center gap-2 pt-1 text-xs">
-                     <span class="text-slate-500 dark:text-slate-400">Try searching:</span>
+                     <span class="text-slate-600 dark:text-slate-400">Try searching:</span>
                      ${altQueries
                        .map(
                          (aq) =>
@@ -1829,7 +1945,7 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
 }
 
 export async function renderCategoriesPage(container, { isStale = () => false } = {}) {
-  container.innerHTML = `<div class="max-w-7xl mx-auto px-4 py-12 text-sm text-slate-500">Loading categories...</div>`;
+  container.innerHTML = `<div class="max-w-7xl mx-auto px-4 py-12 text-sm text-slate-600 dark:text-slate-400">Loading categories...</div>`;
   try {
     const data = await apiFetch('/api/catalog/categories');
     store.categories = data.categories || [];
@@ -1852,13 +1968,13 @@ export async function renderCategoriesPage(container, { isStale = () => false } 
                   <a href="#/explore?category=${esc(cat.slug)}" class="font-display text-xl font-semibold text-slate-900 dark:text-white hover:text-[#1B3B6F] dark:hover:text-sky-400">
                     ${esc(cat.name)}
                   </a>
-                  <span class="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">${cat.contentCount} works</span>
+                  <span class="font-mono text-xs text-slate-600 dark:text-slate-400 tabular-nums">${cat.contentCount} works</span>
                 </div>
                 <p class="text-sm text-slate-600 dark:text-slate-400 mb-4">${esc(cat.description || '')}</p>
                 ${
                   cat.subjects?.length
                     ? `<div class="pt-3 border-t border-slate-100 dark:border-slate-800">
-                        <div class="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-2">Subjects</div>
+                        <div class="text-xs font-semibold text-slate-600 dark:text-slate-400 mb-2">Subjects</div>
                         <div class="flex flex-wrap gap-x-4 gap-y-1.5 text-sm">
                           ${cat.subjects
                             .map(
@@ -1890,7 +2006,7 @@ export async function renderCategoriesPage(container, { isStale = () => false } 
 }
 
 export async function renderCreatorsDirectoryPage(container, { isStale = () => false } = {}) {
-  container.innerHTML = `<div class="max-w-7xl mx-auto px-4 py-12 text-sm text-slate-500">Loading creators...</div>`;
+  container.innerHTML = `<div class="max-w-7xl mx-auto px-4 py-12 text-sm text-slate-600 dark:text-slate-400">Loading creators...</div>`;
   try {
     const data = await apiFetch('/api/catalog/creators');
     if (isStale() || !container.isConnected) return;
@@ -1917,14 +2033,14 @@ export async function renderCreatorsDirectoryPage(container, { isStale = () => f
                   </div>
                   <div class="min-w-0">
                     <h2 class="font-display text-lg font-semibold text-slate-900 dark:text-white truncate">${esc(cr.displayName || cr.name)}</h2>
-                    <div class="text-xs text-slate-500 dark:text-slate-400">
+                    <div class="text-xs text-slate-600 dark:text-slate-400">
                       ${cr.verified ? 'Verified Publisher · ' : ''}${esc(cr.tagline || 'Independent Educator')}
                     </div>
                   </div>
                 </div>
                 <p class="text-sm text-slate-600 dark:text-slate-400 line-clamp-3 mb-4">${esc(cr.bio || cr.expertise || '')}</p>
               </div>
-              <div class="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              <div class="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400 tabular-nums">
                 <span>${cr.publishedCount} published works</span>
                 <span>${cr.followerCount} followers · ${cr.totalSales} sales</span>
               </div>
@@ -1942,7 +2058,7 @@ export async function renderCreatorsDirectoryPage(container, { isStale = () => f
 }
 
 export async function renderCreatorPublicProfilePage(container, creatorId, { isStale = () => false } = {}) {
-  container.innerHTML = `<div class="max-w-7xl mx-auto px-4 py-12 text-sm text-slate-500">Loading creator profile...</div>`;
+  container.innerHTML = `<div class="max-w-7xl mx-auto px-4 py-12 text-sm text-slate-600 dark:text-slate-400">Loading creator profile...</div>`;
   try {
     const data = await apiFetch(`/api/catalog/creators/${creatorId}`);
     if (isStale() || !container.isConnected) return;
@@ -1959,13 +2075,13 @@ export async function renderCreatorPublicProfilePage(container, creatorId, { isS
                 ${esc((cr.displayName || cr.name).slice(0, 2).toUpperCase())}
               </div>
               <div class="min-w-0">
-                <div class="text-xs text-slate-500 dark:text-slate-400 mb-1">
+                <div class="text-xs text-slate-600 dark:text-slate-400 mb-1">
                   ${cr.verified ? 'Verified Publisher' : 'Creator'} · Member since ${formatDate(cr.createdAt)}
                 </div>
                 <h1 class="font-display text-2xl sm:text-3xl font-semibold text-slate-900 dark:text-white">${esc(cr.displayName || cr.name)}</h1>
                 ${cr.tagline ? `<p class="text-sm font-medium text-[#1B3B6F] dark:text-sky-400 mt-1">${esc(cr.tagline)}</p>` : ''}
                 <p class="text-sm text-slate-600 dark:text-slate-400 mt-3 max-w-2xl leading-relaxed">${esc(cr.bio || 'Publishing educational study notes and digital resources on ScholarPress.')}</p>
-                ${cr.expertise ? `<p class="text-xs text-slate-500 dark:text-slate-400 mt-2">Expertise: ${esc(cr.expertise)}</p>` : ''}
+                ${cr.expertise ? `<p class="text-xs text-slate-600 dark:text-slate-400 mt-2">Expertise: ${esc(cr.expertise)}</p>` : ''}
               </div>
             </div>
 
@@ -1977,7 +2093,7 @@ export async function renderCreatorPublicProfilePage(container, creatorId, { isS
               }">
                 ${isFollowing ? 'Following' : 'Follow Creator'}
               </button>
-              <div class="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              <div class="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
                 <span id="profile-follower-count">${followers}</span> followers · ${data.contents.length} publications
               </div>
             </div>
@@ -1986,7 +2102,7 @@ export async function renderCreatorPublicProfilePage(container, creatorId, { isS
 
         <h2 class="font-display text-2xl font-semibold text-slate-900 dark:text-white mb-6">Published Works</h2>
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          ${data.contents.length ? data.contents.map(renderContentCard).join('') : '<p class="text-sm text-slate-500">No published resources yet.</p>'}
+          ${data.contents.length ? data.contents.map(renderContentCard).join('') : '<p class="text-sm text-slate-600 dark:text-slate-400">No published resources yet.</p>'}
         </div>
       </div>
     `;

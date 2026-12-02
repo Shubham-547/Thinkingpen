@@ -1115,7 +1115,7 @@ router.get('/files/:fileId', optionalAuth, async (req: AuthRequest, res) => {
     res.setHeader(
       'Cache-Control',
       isCoverFile || content.isFree
-        ? 'public, max-age=604800, stale-while-revalidate=86400'
+        ? 'public, max-age=2592000, stale-while-revalidate=86400'
         : 'private, max-age=300'
     );
     const disposition = isDownload ? 'attachment' : 'inline';
@@ -1272,9 +1272,14 @@ router.get('/covers/:id', optionalAuth, async (req: AuthRequest, res) => {
     res.setHeader('Content-Type', variant.contentType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
+    const hasVersionHash = typeof req.query.v === 'string' && /^[a-f0-9]{6,16}$/i.test(req.query.v);
     res.setHeader(
       'Cache-Control',
-      isPublicApproved ? 'public, max-age=604800, stale-while-revalidate=86400' : 'private, max-age=300'
+      isPublicApproved
+        ? hasVersionHash
+          ? 'public, max-age=31536000, immutable'
+          : 'public, max-age=604800, stale-while-revalidate=86400'
+        : 'private, max-age=300'
     );
     return res.sendFile(variant.filePath);
   } catch (error) {
@@ -1375,7 +1380,13 @@ router.get('/avatars/:id', async (req, res) => {
     res.setHeader('Content-Type', variant.contentType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=86400');
+    const hasAvatarVersion = typeof req.query.v === 'string' && /^[a-f0-9]{6,16}$/i.test(req.query.v);
+    res.setHeader(
+      'Cache-Control',
+      hasAvatarVersion
+        ? 'public, max-age=31536000, immutable'
+        : 'public, max-age=604800, stale-while-revalidate=86400'
+    );
     return res.sendFile(variant.filePath);
   } catch (error) {
     console.error('Avatar delivery error:', error);

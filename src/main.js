@@ -492,14 +492,39 @@ function computeHeaderSignature() {
 function renderShell() {
   const shell = document.getElementById('app-shell');
   if (!shell) return;
-  const ssrBootHtml = getRoutePath() === '/' ? document.getElementById('sp-ssr-boot')?.outerHTML || '' : '';
   lastHeaderSignature = computeHeaderSignature();
+
+  const existingHeaderSlot = document.getElementById('site-header-slot');
+  const existingPageRoot = document.getElementById('page-root');
+  if (existingHeaderSlot && existingPageRoot) {
+    existingHeaderSlot.innerHTML = renderHeaderHtml();
+    if (getRoutePath() !== '/') {
+      existingPageRoot.innerHTML = '';
+    }
+    if (!document.getElementById('site-footer-slot')) {
+      existingPageRoot.insertAdjacentHTML(
+        'afterend',
+        `<div id="site-footer-slot">${renderFooterHtml()}</div><div id="mobile-bottom-nav-slot">${renderMobileBottomNavHtml()}</div>`
+      );
+    }
+    wireHeaderEvents();
+    return;
+  }
+
+  const existingSsrBoot = getRoutePath() === '/' ? document.getElementById('sp-ssr-boot') : null;
+  if (existingSsrBoot && existingSsrBoot.parentNode) {
+    existingSsrBoot.parentNode.removeChild(existingSsrBoot);
+  }
   shell.innerHTML = `
     <div id="site-header-slot">${renderHeaderHtml()}</div>
-    <main id="page-root" class="flex-1">${ssrBootHtml}</main>
+    <main id="page-root" class="flex-1 min-h-[calc(100dvh-3.5rem)] sm:min-h-[calc(100dvh-68px)]"></main>
     <div id="site-footer-slot">${renderFooterHtml()}</div>
     <div id="mobile-bottom-nav-slot">${renderMobileBottomNavHtml()}</div>
   `;
+  if (existingSsrBoot) {
+    const pageRoot = document.getElementById('page-root');
+    if (pageRoot) pageRoot.appendChild(existingSsrBoot);
+  }
   wireHeaderEvents();
 }
 
@@ -1013,7 +1038,7 @@ async function routeCurrentView() {
       main.innerHTML = `
         <div class="max-w-xl mx-auto px-4 py-14 text-center">
           <h2 class="font-display text-xl font-semibold text-slate-900 dark:text-white mb-2">Unable to load page</h2>
-          <p class="text-sm text-slate-500 dark:text-slate-400 mb-5">${esc(err?.message || 'Unexpected navigation error.')}</p>
+          <p class="text-sm text-slate-600 dark:text-slate-400 mb-5">${esc(err?.message || 'Unexpected navigation error.')}</p>
           <a href="#/" class="inline-flex px-4 py-2 text-xs font-semibold rounded-lg bg-[#5a1fd8] text-white">Return Home</a>
         </div>
       `;

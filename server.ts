@@ -643,11 +643,20 @@ async function startServer() {
   app.use(
     '/assets',
     express.static(publicAssetsDir, {
-      maxAge: '7d',
+      maxAge: '30d',
       etag: true,
       setHeaders: (res, filePath) => {
         setModernImageMime(res, filePath);
-        res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
+        res.setHeader('Vary', 'Accept');
+        const base = path.basename(filePath);
+        const isImmutableAsset =
+          /-(?:\d+w)\.(?:avif|webp)$/i.test(base) || /_[a-f0-9]{6,}\./i.test(base);
+        res.setHeader(
+          'Cache-Control',
+          isImmutableAsset
+            ? 'public, max-age=31536000, immutable'
+            : 'public, max-age=2592000, stale-while-revalidate=86400'
+        );
       },
     })
   );
@@ -657,14 +666,22 @@ async function startServer() {
   app.use(
     '/src/assets/images',
     express.static(srcImagesDir, {
-      maxAge: '7d',
+      maxAge: '365d',
       etag: true,
       setHeaders: (res, filePath) => {
         setModernImageMime(res, filePath);
-        res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
+        res.setHeader('Vary', 'Accept');
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
       },
     })
   );
+
+  // Serve public root icon assets with 30-day SWR cache lifetime in both dev and production
+  app.get('/scholarpress-app-icon.png', (_req, res) => {
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'public, max-age=2592000, stale-while-revalidate=86400');
+    return res.sendFile(path.resolve(process.cwd(), 'public/scholarpress-app-icon.png'));
+  });
 
   // Frontend delivery: Vite dev middleware in development, static dist/ in production
   if (process.env.NODE_ENV !== 'production') {
@@ -678,7 +695,7 @@ async function startServer() {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(
       express.static(distDir, {
-        maxAge: '1d',
+        maxAge: '30d',
         etag: true,
         setHeaders: (res, filePath) => {
           setModernImageMime(res, filePath);
@@ -686,6 +703,8 @@ async function startServer() {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           } else if (filePath.endsWith('index.html')) {
             res.setHeader('Cache-Control', 'no-cache');
+          } else if (/\.(?:png|webp|avif|svg|jpe?g|ico|woff2)$/i.test(filePath)) {
+            res.setHeader('Cache-Control', 'public, max-age=2592000, stale-while-revalidate=86400');
           }
         },
       })
