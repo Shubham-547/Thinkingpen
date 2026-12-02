@@ -202,18 +202,28 @@ export async function refreshCurrentUser() {
   }
 }
 
-export async function loadGlobalCatalogMeta() {
+export async function loadGlobalCatalogMeta({ includePayments = false, force = true } = {}) {
   try {
+    const needCategories = force || !store.categories?.length || !store.subjects?.length;
     const [catData, payCfg] = await Promise.all([
-      apiFetch('/api/catalog/categories'),
-      apiFetch('/api/payments/config'),
+      needCategories ? apiFetch('/api/catalog/categories') : Promise.resolve(null),
+      includePayments ? apiFetch('/api/payments/config') : Promise.resolve(null),
     ]);
-    store.categories = catData.categories || [];
-    store.subjects = catData.subjects || [];
-    store.paymentConfig = payCfg || store.paymentConfig;
+    if (catData) {
+      store.categories = catData.categories || [];
+      store.subjects = catData.subjects || [];
+    }
+    if (payCfg) {
+      store.paymentConfig = payCfg || store.paymentConfig;
+    }
   } catch (err) {
     console.warn('Could not load global catalog metadata:', err);
   }
+}
+
+export async function ensureCatalogCategories() {
+  if (store.categories?.length && store.subjects?.length) return;
+  await loadGlobalCatalogMeta({ includePayments: false, force: false });
 }
 
 export function esc(value) {
@@ -373,8 +383,8 @@ export function getResponsiveImageSources(url, preferredWidth = 480) {
     };
   }
 
-  // 3) Dynamic uploaded files served by /api/catalog/files/:id (on-the-fly cached sharp WebP/AVIF variants)
-  if (/^\/api\/catalog\/files\/\d+/i.test(trimmed)) {
+  // 3) Dynamic uploaded files, DB-backed covers, and avatars (on-the-fly cached sharp WebP/AVIF variants)
+  if (/^\/api\/catalog\/(files|covers|avatars)\/\d+/i.test(trimmed)) {
     const sep = trimmed.includes('?') ? '&' : '?';
     const wSmall = Math.min(480, preferredWidth);
     const wMed = Math.max(768, preferredWidth);
@@ -684,7 +694,7 @@ export function renderContentCard(item) {
         }
       </a>
       <div class="p-5 flex-1 flex flex-col">
-        <div class="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400 mb-2">
+        <div class="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-xs text-slate-600 dark:text-slate-400 mb-2">
           ${metaParts.map((m) => `<span>${esc(m)}</span>`).join('<span aria-hidden="true">·</span>')}
         </div>
         <a href="#/content/${esc(item.slug)}" class="font-display text-lg font-semibold text-slate-900 dark:text-slate-100 leading-snug hover:text-[#1B3B6F] dark:hover:text-sky-300 transition-colors line-clamp-2 mb-2">
@@ -703,7 +713,7 @@ export function renderContentCard(item) {
         <div class="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 text-xs">
           <div class="min-w-0 truncate text-slate-600 dark:text-slate-400">
             <a href="#/creator-profile/${esc(item.creatorId)}" class="hover:text-slate-900 dark:hover:text-white font-medium">${esc(item.creatorName)}</a>
-            <span class="mx-1.5 text-slate-300 dark:text-slate-700">·</span>
+            <span class="mx-1.5 text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
             <span class="tabular-nums">${ratingText}</span>
           </div>
           <div class="shrink-0">${priceLabel}</div>
@@ -855,3 +865,55 @@ export function resolveVideoEmbed(raw) {
     videoId: null,
   };
 }
+
+export function updatePageSeo({
+  title,
+  description,
+  canonicalPath = '/',
+  robots = 'index, follow',
+  imageUrl = '',
+} = {}) {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return;
+  const fullTitle = title || 'ScholarPress — Educational Notes, PDFs & Knowledge Platform';
+  const fullDesc =
+    description ||
+    'Discover and publish educational notes, PDFs, e-books, articles, and video lectures. Learn, share knowledge, and earn transparently on ScholarPress.';
+  const cleanPath = canonicalPath.startsWith('/') ? canonicalPath : `/${canonicalPath}`;
+  const canonicalUrl = `${window.location.origin}${cleanPath}`;
+  const resolvedImage = imageUrl
+    ? imageUrl.startsWith('http')
+      ? imageUrl
+      : `${window.location.origin}${imageUrl.startsWith('/') ? '' : '/'}${imageUrl}`
+    : `${window.location.origin}/scholarpress-app-icon.png`;
+
+  document.title = fullTitle;
+
+  const setMeta = (attrName, attrVal, content) => {
+    let el = document.querySelector(`meta[${attrName}="${attrVal}"]`);
+    if (!el) {
+      el = document.createElement('meta');
+      el.setAttribute(attrName, attrVal);
+      document.head.appendChild(el);
+    }
+    el.setAttribute('content', content);
+  };
+
+  setMeta('name', 'description', fullDesc);
+  setMeta('name', 'robots', robots);
+  setMeta('property', 'og:title', fullTitle);
+  setMeta('property', 'og:description', fullDesc);
+  setMeta('property', 'og:url', canonicalUrl);
+  setMeta('property', 'og:image', resolvedImage);
+  setMeta('name', 'twitter:title', fullTitle);
+  setMeta('name', 'twitter:description', fullDesc);
+  setMeta('name', 'twitter:image', resolvedImage);
+
+  let canonicalEl = document.querySelector('link[rel="canonical"]');
+  if (!canonicalEl) {
+    canonicalEl = document.createElement('link');
+    canonicalEl.setAttribute('rel', 'canonical');
+    document.head.appendChild(canonicalEl);
+  }
+  canonicalEl.setAttribute('href', canonicalUrl);
+}
+

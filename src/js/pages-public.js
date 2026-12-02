@@ -1,6 +1,7 @@
 import {
   apiFetch,
   CONTENT_TYPES,
+  ensureCatalogCategories,
   esc,
   formatDate,
   formatInr,
@@ -121,9 +122,9 @@ function renderHomeTrendingCard(item) {
           ${esc(item.title)}
         </a>
         <div class="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-1.5 text-[11px] sm:text-xs">
-          <div class="flex items-center gap-2 text-slate-500 dark:text-slate-400 tabular-nums min-w-0">
+          <div class="flex items-center gap-2 text-slate-600 dark:text-slate-400 tabular-nums min-w-0">
             <span class="inline-flex items-center gap-1" title="Views">
-              <svg class="w-3.5 h-3.5 text-indigo-400 shrink-0" fill="currentColor" viewBox="0 0 20 20"><path d="M10 12a2 2 0 100-4 2 2 0 000 4z"></path><path fill-rule="evenodd" d="M.458 10C1.732 5.943 5.522 3 10 3s8.268 2.943 9.542 7c-1.274 4.057-5.064 7-9.542 7S1.732 14.057.458 10zM14 10a4 4 0 11-8 0 4 4 0 018 0z" clip-rule="evenodd"></path></svg>
+              <svg class="w-3.5 h-3.5 text-indigo-500 dark:text-indigo-400 shrink-0" fill="currentColor" viewBox="0 0 20 20"><path d="M10 12a2 2 0 100-4 2 2 0 000 4z"></path><path fill-rule="evenodd" d="M.458 10C1.732 5.943 5.522 3 10 3s8.268 2.943 9.542 7c-1.274 4.057-5.064 7-9.542 7S1.732 14.057.458 10zM14 10a4 4 0 11-8 0 4 4 0 018 0z" clip-rule="evenodd"></path></svg>
               ${esc(viewsLabel)}
             </span>
             <span class="inline-flex items-center gap-1" title="Rating">
@@ -259,11 +260,11 @@ function renderHomeMarkup(container, data) {
           type="search"
           id="home-sticky-search-input"
           placeholder="Search notes, lectures, articles..."
-          class="flex-1 min-w-0 bg-transparent border-0 outline-none focus:outline-none px-2.5 py-1 text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400"
+          class="flex-1 min-w-0 bg-transparent border-0 outline-none focus:outline-none px-2.5 py-1 text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400"
         />
         <button
           type="submit"
-          class="min-h-[32px] px-4 py-1 text-xs font-bold rounded-full bg-gradient-to-r from-[#5a1fd8] to-[#7429e8] hover:from-[#4a14c4] hover:to-[#6320d4] text-white shadow-xs transition-colors whitespace-nowrap shrink-0"
+          class="min-h-[38px] px-4 py-1 text-xs font-bold rounded-full bg-gradient-to-r from-[#5a1fd8] to-[#7429e8] hover:from-[#4a14c4] hover:to-[#6320d4] text-white shadow-xs transition-colors whitespace-nowrap shrink-0"
         >
           Search
         </button>
@@ -278,7 +279,7 @@ function renderHomeMarkup(container, data) {
         <section class="relative rounded-2xl lg:rounded-3xl overflow-hidden border border-indigo-200/75 dark:border-slate-800 shadow-[0_12px_34px_rgba(65,70,165,0.10)] dark:shadow-none bg-gradient-to-br from-[#e2eeff] via-[#d7e8ff] to-[#c7e0ff] dark:from-[#0e1933] dark:via-[#111e3d] dark:to-[#0b152b]">
           <!-- Hero Desk Artwork (Responsive AVIF/WebP 768w & 1280w — 98%+ smaller than PNG) -->
           ${(() => {
-            const heroSrc = getResponsiveImageSources(HOME_HERO_BANNER, 1280);
+            const heroSrc = getResponsiveImageSources(HOME_HERO_BANNER, 768);
             return `
               <picture class="contents">
                 ${heroSrc?.avifSrcSet ? `<source type="image/avif" srcset="${esc(heroSrc.avifSrcSet)}" sizes="(max-width: 768px) 75vw, 100vw" />` : ''}
@@ -286,8 +287,11 @@ function renderHomeMarkup(container, data) {
                 <img
                   src="${esc(heroSrc?.fallbackSrc || HOME_HERO_BANNER)}"
                   alt="ScholarPress study desk with books, glowing lightbulb, laptop, graduation cap, and globe"
+                  width="1280"
+                  height="720"
+                  loading="eager"
                   fetchpriority="high"
-                  decoding="async"
+                  decoding="sync"
                   class="absolute right-0 top-0 h-[230px] sm:h-[285px] lg:h-full w-[72%] sm:w-[68%] lg:w-full object-cover object-[84%_center] sm:object-[80%_center] lg:object-right select-none pointer-events-none"
                 />
               </picture>
@@ -302,7 +306,7 @@ function renderHomeMarkup(container, data) {
           <div class="relative z-10 px-3.5 sm:px-7 lg:px-12 pt-4 pb-5 sm:py-8 lg:py-11">
             <!-- Top Badge -->
             <div class="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-bold text-[#14143c] dark:text-slate-100 bg-white/95 dark:bg-slate-900/85 border border-indigo-100 dark:border-slate-700/80 rounded-full px-3 py-1 shadow-sm mb-2.5 sm:mb-4">
-              <svg class="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400 shrink-0" fill="currentColor" viewBox="0 0 20 20"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"></path></svg>
+              <svg class="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-600 dark:text-amber-400 shrink-0" fill="currentColor" viewBox="0 0 20 20"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"></path></svg>
               <span>India's Largest Education Platform</span>
             </div>
 
@@ -321,16 +325,16 @@ function renderHomeMarkup(container, data) {
 
             <!-- Search Bar (Full width on Mobile like Image 1, max-w-xl on Desktop like Image 2) -->
             <form id="hero-search-form" class="mt-4 sm:mt-6 flex items-center bg-white dark:bg-[#0B1120] border border-indigo-200/80 dark:border-slate-700 rounded-full p-1 shadow-[0_6px_18px_rgba(80,80,160,0.13)] dark:shadow-none w-full lg:max-w-[540px]">
-              <svg class="w-4 h-4 sm:w-5 sm:h-5 text-slate-500 ml-3 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
+              <svg class="w-4 h-4 sm:w-5 sm:h-5 text-slate-600 dark:text-slate-400 ml-3 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
               <input
                 type="search"
                 id="hero-search-input"
                 placeholder="Search for notes, lectures, articles..."
-                class="flex-1 min-w-0 bg-transparent border-0 outline-none focus:outline-none px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400"
+                class="flex-1 min-w-0 bg-transparent border-0 outline-none focus:outline-none px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400"
               />
               <button
                 type="submit"
-                class="min-h-[34px] sm:min-h-[38px] px-4 sm:px-7 py-1.5 sm:py-2 text-xs sm:text-sm font-bold rounded-full bg-gradient-to-r from-[#5a1fd8] to-[#7429e8] hover:from-[#4a14c4] hover:to-[#6320d4] text-white shadow-sm transition-colors whitespace-nowrap shrink-0"
+                class="min-h-[40px] sm:min-h-[44px] px-4 sm:px-7 py-1.5 sm:py-2 text-xs sm:text-sm font-bold rounded-full bg-gradient-to-r from-[#5a1fd8] to-[#7429e8] hover:from-[#4a14c4] hover:to-[#6320d4] text-white shadow-sm transition-colors whitespace-nowrap shrink-0"
               >
                 Search
               </button>
@@ -412,7 +416,7 @@ function renderHomeMarkup(container, data) {
             </div>
             <!-- 4th Stat visible on Desktop matching Image 2 -->
             <div class="hidden lg:flex px-4 py-4 items-center gap-3">
-              <div class="w-9 h-9 rounded-lg bg-amber-50 dark:bg-amber-950/50 text-amber-400 flex items-center justify-center shrink-0">
+              <div class="w-9 h-9 rounded-lg bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
                 <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 20 20"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"></path></svg>
               </div>
               <div class="min-w-0">
@@ -435,7 +439,7 @@ function renderHomeMarkup(container, data) {
             </div>
             <a
               href="${creatorCtaHref}"
-              class="min-h-[38px] inline-flex items-center justify-center px-5 py-2 rounded-full bg-[#ffc422] hover:bg-[#f2b312] text-[#14143c] font-extrabold text-xs shadow-md transition-colors whitespace-nowrap shrink-0"
+              class="min-h-[42px] inline-flex items-center justify-center px-5 py-2 rounded-full bg-[#ffc422] hover:bg-[#f2b312] text-[#14143c] font-extrabold text-xs shadow-md transition-colors whitespace-nowrap shrink-0"
             >
               ${creatorCtaLabel} →
             </a>
@@ -453,7 +457,7 @@ function renderHomeMarkup(container, data) {
                 </span>
                 <h2 class="font-display text-lg sm:text-xl font-extrabold text-[#0f0f4d] dark:text-white">Trending Content</h2>
               </div>
-              <a href="#/explore?sort=popular" class="text-xs sm:text-sm font-bold text-[#2563eb] dark:text-violet-400 hover:underline whitespace-nowrap shrink-0">
+              <a href="#/explore?sort=popular" class="inline-flex items-center min-h-[40px] px-1 text-xs sm:text-sm font-bold text-[#2563eb] dark:text-violet-400 hover:underline whitespace-nowrap shrink-0">
                 View All →
               </a>
             </div>
@@ -462,16 +466,22 @@ function renderHomeMarkup(container, data) {
               ${
                 trendingItems.length
                   ? trendingItems.map(renderHomeTrendingCard).join('')
-                  : `<p class="col-span-full w-full text-sm text-slate-500 dark:text-slate-400 py-8 text-center bg-white dark:bg-[#111A2E] rounded-2xl">No published resources yet. Be the first to share your notes or video lecture.</p>`
+                  : data._booting
+                  ? Array.from({ length: 4 })
+                      .map(
+                        () => `<div class="shrink-0 w-[195px] sm:w-[225px] lg:w-auto h-[230px] rounded-2xl bg-white/80 dark:bg-[#0D1629] border border-indigo-100/90 dark:border-slate-800 animate-pulse"></div>`
+                      )
+                      .join('')
+                  : `<p class="col-span-full w-full text-sm text-slate-600 dark:text-slate-400 py-8 text-center bg-white dark:bg-[#111A2E] rounded-2xl">No published resources yet. Be the first to share your notes or video lecture.</p>`
               }
             </div>
           </div>
 
           <!-- Popular Categories Card -->
           <aside class="lg:col-span-4 xl:col-span-3 bg-white dark:bg-[#111A2E] rounded-2xl border border-indigo-100/90 dark:border-slate-800 shadow-[0_8px_24px_rgba(70,80,160,0.07)] dark:shadow-none p-4 sm:p-5 flex flex-col">
-            <div class="flex items-center justify-between gap-3 mb-2.5 sm:mb-3">
+            <div class="flex items-center justify-between gap-3 mb-2 sm:mb-2.5">
               <h2 class="font-display text-lg sm:text-xl font-extrabold text-[#0f0f4d] dark:text-white">Popular Categories</h2>
-              <a href="#/categories" class="text-xs font-bold text-[#2563eb] dark:text-violet-400 hover:underline whitespace-nowrap shrink-0">View All →</a>
+              <a href="#/categories" class="inline-flex items-center min-h-[40px] px-1 text-xs font-bold text-[#2563eb] dark:text-violet-400 hover:underline whitespace-nowrap shrink-0">View All →</a>
             </div>
             <ul class="divide-y divide-slate-100 dark:divide-slate-800 flex-1">
               ${
@@ -480,7 +490,7 @@ function renderHomeMarkup(container, data) {
                       .map(
                         (cat, idx) => `
                     <li>
-                      <a href="#/explore?category=${esc(cat.slug)}" class="group flex items-center justify-between gap-3 py-2.5 hover:text-[#5a1fd8] dark:hover:text-violet-300 transition-colors">
+                      <a href="#/explore?category=${esc(cat.slug)}" class="group flex items-center justify-between gap-3 py-3 min-h-[44px] hover:text-[#5a1fd8] dark:hover:text-violet-300 transition-colors">
                         <div class="flex items-center gap-3 min-w-0">
                           <span class="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${categoryIconColors[idx % categoryIconColors.length]}">
                             <svg class="w-4 h-4 sm:w-[18px] sm:h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">${getCategoryIconSvg(idx)}</svg>
@@ -495,7 +505,7 @@ function renderHomeMarkup(container, data) {
                   `
                       )
                       .join('')
-                  : `<li class="py-4 text-xs text-slate-500">Categories coming soon.</li>`
+                  : `<li class="py-4 text-xs text-slate-600 dark:text-slate-400">${data._booting ? 'Loading categories...' : 'Categories coming soon.'}</li>`
               }
             </ul>
           </aside>
@@ -560,6 +570,25 @@ function renderHomeMarkup(container, data) {
     </section>
 
     <div id="home-personalized-slot"></div>
+
+    <!-- CURSOR-PAGINATED LATEST PUBLICATIONS FEED (Loads incrementally near viewport / bottom) -->
+    <section id="home-latest-feed-slot" class="bg-[#f4f7ff] dark:bg-[#0B1120] py-7 sm:py-9 border-t border-indigo-100/80 dark:border-slate-800/80">
+      <div class="max-w-[1440px] mx-auto px-3.5 sm:px-6 lg:px-8">
+        <div class="flex items-center justify-between gap-4 mb-4">
+          <div>
+            <h2 class="font-display text-lg sm:text-xl font-extrabold text-[#0f0f4d] dark:text-white">Latest Publications</h2>
+            <p class="text-xs text-slate-600 dark:text-slate-400 mt-0.5">Fresh study notes, PDFs, lectures, and articles from our community.</p>
+          </div>
+          <a href="#/explore" class="inline-flex items-center min-h-[40px] px-1 text-xs sm:text-sm font-bold text-[#2563eb] dark:text-violet-400 hover:underline whitespace-nowrap shrink-0">Explore Catalog →</a>
+        </div>
+        <div id="home-feed-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5"></div>
+        <div id="home-feed-skeleton" class="hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5 mt-5">
+          ${renderCardSkeletons(4)}
+        </div>
+        <div id="home-feed-sentinel" class="h-2 w-full" aria-hidden="true"></div>
+        <div id="home-feed-footer" class="mt-6 text-center"></div>
+      </div>
+    </section>
   `;
 
   if (typeof activeHomeSearchCleanup === 'function') {
@@ -600,8 +629,8 @@ function renderHomeMarkup(container, data) {
   if (typeof cleanupStickySearch === 'function') cleanupFns.push(cleanupStickySearch);
 
   if (heroForm && stickyBar) {
+    const topOffset = window.matchMedia?.('(min-width: 640px)').matches ? 68 : 56;
     if (typeof IntersectionObserver === 'function') {
-      const topOffset = window.innerWidth >= 640 ? 68 : 56;
       const io = new IntersectionObserver(
         (entries) => {
           if (!heroForm.isConnected || !stickyBar.isConnected) {
@@ -623,11 +652,114 @@ function renderHomeMarkup(container, data) {
           return;
         }
         const rect = heroForm.getBoundingClientRect();
-        const topOffset = window.innerWidth >= 640 ? 68 : 56;
         stickyBar.classList.toggle('hidden', rect.bottom > topOffset);
       };
       window.addEventListener('scroll', onScroll, { passive: true });
       cleanupFns.push(() => window.removeEventListener('scroll', onScroll));
+    }
+  }
+
+  // Mount cursor-paginated homepage infinite scroll once live catalog data is hydrated
+  if (!data._booting) {
+    const feedGrid = document.getElementById('home-feed-grid');
+    const feedSkel = document.getElementById('home-feed-skeleton');
+    const feedSentinel = document.getElementById('home-feed-sentinel');
+    const feedFooter = document.getElementById('home-feed-footer');
+    if (feedGrid && feedSentinel) {
+      const HOME_BATCH_SIZE = 8;
+      let homeFeedItems = [];
+      const homeSeenIds = new Set();
+      let homeCursor = null;
+      let homeHasMore = true;
+      let homeFetching = false;
+      let homeAbort = null;
+
+      const renderHomeFeedFooter = (errMsg = '') => {
+        if (!feedFooter) return;
+        if (errMsg) {
+          feedFooter.innerHTML = `
+            <div class="inline-flex flex-col sm:flex-row items-center gap-3 px-5 py-3.5 rounded-xl border border-red-200 dark:border-red-900/70 bg-red-50/70 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+              <span>${esc(errMsg)}</span>
+              <button type="button" id="home-feed-retry" class="min-h-[38px] px-4 py-1.5 rounded-lg bg-[#0F2547] dark:bg-sky-500 text-white dark:text-slate-950 font-semibold">Retry</button>
+            </div>
+          `;
+          document.getElementById('home-feed-retry')?.addEventListener('click', () => loadHomeBatch());
+          return;
+        }
+        if (!homeHasMore && homeFeedItems.length > 0) {
+          feedFooter.innerHTML = `
+            <div class="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">
+              <span>All ${homeFeedItems.length} latest publications loaded · <a href="#/explore" class="font-semibold text-[#5a1fd8] dark:text-violet-400 hover:underline">Explore full library</a></span>
+            </div>
+          `;
+          return;
+        }
+        feedFooter.innerHTML = '';
+      };
+
+      const loadHomeBatch = async () => {
+        if (homeFetching || !homeHasMore || !feedGrid.isConnected) return;
+        homeFetching = true;
+        feedSkel?.classList.remove('hidden');
+        renderHomeFeedFooter('');
+        if (homeAbort) {
+          try {
+            homeAbort.abort();
+          } catch {}
+        }
+        homeAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        try {
+          const qs = new URLSearchParams({ sort: 'latest', limit: String(HOME_BATCH_SIZE) });
+          if (homeCursor) qs.set('cursor', homeCursor);
+          const res = await apiFetch(`/api/catalog/contents?${qs.toString()}`, {
+            signal: homeAbort?.signal,
+          });
+          if (!feedGrid.isConnected) return;
+          homeHasMore = Boolean(res.hasMore && res.nextCursor);
+          homeCursor = res.nextCursor || null;
+
+          const fresh = [];
+          for (const item of res.items || []) {
+            if (!homeSeenIds.has(item.id)) {
+              homeSeenIds.add(item.id);
+              homeFeedItems.push(item);
+              fresh.push(item);
+            }
+          }
+          if (fresh.length > 0) {
+            feedGrid.insertAdjacentHTML('beforeend', fresh.map(renderContentCard).join(''));
+          } else if (homeFeedItems.length === 0 && !homeHasMore) {
+            feedFooter.innerHTML = `<p class="text-xs text-slate-600 dark:text-slate-400">No publications yet.</p>`;
+          }
+          renderHomeFeedFooter('');
+        } catch (err) {
+          if (err?.name === 'AbortError' || !feedGrid.isConnected) return;
+          renderHomeFeedFooter(err?.message || 'Unable to load latest publications.');
+        } finally {
+          homeFetching = false;
+          feedSkel?.classList.add('hidden');
+        }
+      };
+
+      if (typeof IntersectionObserver === 'function') {
+        const feedIo = new IntersectionObserver(
+          (entries) => {
+            if (entries.some((e) => e.isIntersecting) && homeHasMore && !homeFetching) {
+              loadHomeBatch();
+            }
+          },
+          { root: null, rootMargin: '0px 0px 350px 0px', threshold: 0 }
+        );
+        feedIo.observe(feedSentinel);
+        cleanupFns.push(() => feedIo.disconnect());
+      }
+      cleanupFns.push(() => {
+        if (homeAbort) {
+          try {
+            homeAbort.abort();
+          } catch {}
+        }
+      });
     }
   }
 
@@ -639,6 +771,14 @@ function renderHomeMarkup(container, data) {
     }
   };
 }
+
+const HOME_BOOT_PLACEHOLDER = {
+  _booting: true,
+  stats: { registeredMembers: 0, publishedWorks: 0, activeCreators: 0, defaultCommissionRate: 10 },
+  categories: [],
+  trending: [],
+  settings: {},
+};
 
 async function loadHomePersonalizedSections(isStale = () => false) {
   const slot = document.getElementById('home-personalized-slot');
@@ -658,7 +798,7 @@ async function loadHomePersonalizedSections(isStale = () => false) {
               ? `<div>
                   <div class="flex items-center justify-between gap-4 mb-4">
                     <h2 class="font-display text-lg sm:text-xl font-extrabold text-[#0f0f4d] dark:text-white">Continue Watching</h2>
-                    <a href="#/explore" class="text-xs sm:text-sm font-bold text-[#2563eb] dark:text-violet-400 hover:underline">Browse More →</a>
+                    <a href="#/explore" class="inline-flex items-center min-h-[40px] px-1 text-xs sm:text-sm font-bold text-[#2563eb] dark:text-violet-400 hover:underline">Browse More →</a>
                   </div>
                   <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
                     ${cw.map(renderContentCard).join('')}
@@ -671,7 +811,7 @@ async function loadHomePersonalizedSections(isStale = () => false) {
               ? `<div>
                   <div class="flex items-center justify-between gap-4 mb-4">
                     <h2 class="font-display text-lg sm:text-xl font-extrabold text-[#0f0f4d] dark:text-white">Recommended for You</h2>
-                    <a href="#/explore?sort=relevant" class="text-xs sm:text-sm font-bold text-[#2563eb] dark:text-violet-400 hover:underline">Explore All →</a>
+                    <a href="#/explore?sort=relevant" class="inline-flex items-center min-h-[40px] px-1 text-xs sm:text-sm font-bold text-[#2563eb] dark:text-violet-400 hover:underline">Explore All →</a>
                   </div>
                   <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
                     ${items.map(renderContentCard).join('')}
@@ -688,36 +828,25 @@ async function loadHomePersonalizedSections(isStale = () => false) {
 export async function renderHomePage(container, { isStale = () => false } = {}) {
   const cached = getCachedHomeSnapshot();
   if (cached) {
+    if (!store.categories?.length && Array.isArray(cached.categories)) {
+      store.categories = cached.categories;
+    }
     renderHomeMarkup(container, cached);
     loadHomePersonalizedSections(isStale);
   } else {
-    container.innerHTML = `
-      <div class="bg-gradient-to-b from-[#dceaff] via-[#eef4ff] to-[#f4f7ff] dark:from-[#0b152b] dark:via-[#0e182e] dark:to-[#0B1120] py-5">
-        <div class="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 animate-pulse space-y-4">
-          <div class="h-64 sm:h-80 bg-white/70 dark:bg-slate-800/80 rounded-2xl"></div>
-          <div class="grid grid-cols-2 lg:grid-cols-6 gap-2.5">
-            <div class="h-16 bg-white/70 dark:bg-slate-800/80 rounded-2xl"></div>
-            <div class="h-16 bg-white/70 dark:bg-slate-800/80 rounded-2xl"></div>
-            <div class="h-16 bg-white/70 dark:bg-slate-800/80 rounded-2xl"></div>
-            <div class="h-16 bg-white/70 dark:bg-slate-800/80 rounded-2xl"></div>
-            <div class="h-16 bg-white/70 dark:bg-slate-800/80 rounded-2xl"></div>
-            <div class="h-16 bg-white/70 dark:bg-slate-800/80 rounded-2xl"></div>
-          </div>
-          <div class="grid grid-cols-1 lg:grid-cols-4 gap-4">
-            <div class="h-56 bg-white/70 dark:bg-slate-800/80 rounded-2xl"></div>
-            <div class="h-56 bg-white/70 dark:bg-slate-800/80 rounded-2xl"></div>
-            <div class="h-56 bg-white/70 dark:bg-slate-800/80 rounded-2xl"></div>
-            <div class="h-56 bg-white/70 dark:bg-slate-800/80 rounded-2xl"></div>
-          </div>
-        </div>
-      </div>
-    `;
+    renderHomeMarkup(container, HOME_BOOT_PLACEHOLDER);
   }
 
   try {
     const data = await apiFetch('/api/catalog/home');
     saveHomeSnapshot(data);
     if (isStale() || !container.isConnected) return;
+    if (!store.categories?.length && Array.isArray(data.categories)) {
+      store.categories = data.categories;
+    }
+    if (cached && JSON.stringify(cached) === JSON.stringify(data)) {
+      return;
+    }
     renderHomeMarkup(container, data);
     loadHomePersonalizedSections(isStale);
   } catch (err) {
@@ -727,7 +856,7 @@ export async function renderHomePage(container, { isStale = () => false } = {}) 
         <div class="max-w-3xl mx-auto px-4 py-16 text-center">
           <h2 class="font-display text-2xl font-semibold mb-2">Unable to load catalog</h2>
           <p class="text-sm text-slate-600 dark:text-slate-400 mb-6">${esc(err.message)}</p>
-          <button onclick="location.reload()" class="px-4 py-2 text-sm font-semibold rounded-lg bg-[#5a1fd8] text-white">Retry</button>
+          <button onclick="location.reload()" class="min-h-[44px] px-5 py-2.5 text-sm font-semibold rounded-lg bg-[#5a1fd8] text-white">Retry</button>
         </div>
       `;
     }
@@ -772,27 +901,27 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
             id="ex-back-btn"
             aria-label="Go back"
             title="Back"
-            class="w-10 h-10 rounded-full flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors shrink-0"
+            class="w-11 h-11 rounded-full flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors shrink-0"
           >
             <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true">
               <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" />
             </svg>
           </button>
 
-          <div class="flex-1 min-w-0 flex items-center gap-1 h-10 sm:h-11 pl-3.5 sm:pl-4 pr-1.5 rounded-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#111A2E] shadow-xs focus-within:border-[#0F2547] dark:focus-within:border-sky-400 transition-colors">
+          <div class="flex-1 min-w-0 flex items-center gap-1 h-11 pl-3.5 sm:pl-4 pr-1.5 rounded-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#111A2E] shadow-xs focus-within:border-[#0F2547] dark:focus-within:border-sky-400 transition-colors">
             <input
               id="ex-q"
               type="search"
               value="${esc(state.q)}"
               placeholder="Search notes, lectures, chapters, topics..."
               aria-label="Search ScholarPress"
-              class="flex-1 min-w-0 bg-transparent border-0 outline-none text-sm text-slate-900 dark:text-white placeholder:text-slate-400 py-1"
+              class="flex-1 min-w-0 bg-transparent border-0 outline-none text-sm text-slate-900 dark:text-white placeholder:text-slate-500 dark:placeholder:text-slate-400 py-1"
             />
             <button
               type="submit"
               aria-label="Search"
               title="Search"
-              class="w-8 h-8 rounded-full flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+              class="w-9 h-9 rounded-full flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
             >
               <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z" />
@@ -808,7 +937,7 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
             aria-expanded="false"
             aria-controls="ex-filter-panel"
             title="Search filters"
-            class="relative w-10 h-10 rounded-full flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors shrink-0"
+            class="relative w-11 h-11 rounded-full flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors shrink-0"
           >
             <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <circle cx="12" cy="5.5" r="1.75" />
@@ -1155,12 +1284,15 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
       return;
     }
 
+    // Batch all layout reads before any DOM style writes to prevent forced reflow
     const cols = getGridCols();
-    const totalRows = Math.ceil(loadedItems.length / cols);
-    const gridTopDoc = (topSpacer ? topSpacer.getBoundingClientRect().top : grid.getBoundingClientRect().top) + window.scrollY;
-    const relScrollTop = Math.max(0, window.scrollY - gridTopDoc);
+    const scrollY = window.scrollY;
     const viewportH = window.innerHeight || 800;
+    const anchorRect = (topSpacer || grid).getBoundingClientRect();
+    const gridTopDoc = anchorRect.top + scrollY;
+    const relScrollTop = Math.max(0, scrollY - gridTopDoc);
 
+    const totalRows = Math.ceil(loadedItems.length / cols);
     const firstVisibleRow = Math.floor(relScrollTop / ESTIMATED_ROW_HEIGHT);
     const visibleRowCount = Math.ceil(viewportH / ESTIMATED_ROW_HEIGHT);
     const startRow = Math.max(0, firstVisibleRow - BUFFER_ROWS);
@@ -1177,6 +1309,7 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
     grid.innerHTML = loadedItems.slice(startIdx, endIdx).map(renderContentCard).join('');
   };
 
+  let persistTimer = null;
   const persistCurrentState = () => {
     saveExploreFeedState(getCacheKey(), {
       items: loadedItems,
@@ -1187,9 +1320,16 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
       scrollY: window.scrollY,
     });
   };
+  const schedulePersistState = () => {
+    if (persistTimer) return;
+    persistTimer = setTimeout(() => {
+      persistTimer = null;
+      persistCurrentState();
+    }, 250);
+  };
 
   const onWindowScrollOrResize = () => {
-    persistCurrentState();
+    schedulePersistState();
     if (loadedItems.length <= VIRTUALIZE_THRESHOLD) return;
     if (rafVirtPending) return;
     rafVirtPending = true;
@@ -1475,6 +1615,10 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
   window.addEventListener('resize', onWindowScrollOrResize, { passive: true });
 
   activeExploreCleanup = () => {
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
     persistCurrentState();
     observer.disconnect();
     window.removeEventListener('scroll', onWindowScrollOrResize);
@@ -1617,6 +1761,25 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
   });
 
   updateFilterActiveDot();
+
+  // Lazily populate Explore category/subject filter dropdowns without blocking cards
+  if (!store.categories?.length || !store.subjects?.length) {
+    ensureCatalogCategories().then(() => {
+      if (isStale() || !grid.isConnected) return;
+      const catSel = document.getElementById('ex-category');
+      if (catSel && Array.isArray(store.categories) && store.categories.length > 0) {
+        catSel.innerHTML = `<option value="">All Categories</option>${store.categories
+          .map((c) => `<option value="${esc(c.slug)}" ${state.category === c.slug ? 'selected' : ''}>${esc(c.name)}</option>`)
+          .join('')}`;
+      }
+      const subSel = document.getElementById('ex-subject');
+      if (subSel && Array.isArray(store.subjects) && store.subjects.length > 0) {
+        subSel.innerHTML = `<option value="">All Subjects</option>${store.subjects
+          .map((s) => `<option value="${esc(s.slug)}" ${state.subject === s.slug ? 'selected' : ''}>${esc(s.name)}</option>`)
+          .join('')}`;
+      }
+    });
+  }
 
   // Instant restore when navigating Back to Explore (preserves loaded batches + exact scroll position!)
   const cachedFeed = getExploreFeedState(getCacheKey());

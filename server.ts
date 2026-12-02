@@ -5,6 +5,9 @@ import compression from 'compression';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import dotenv from 'dotenv';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { db } from './src/db/index.ts';
+import { categories, contents, subjects, users } from './src/db/schema.ts';
 import authRoutes, { purgeExpiredPasswordResetTokens, purgeExpiredPendingSignups } from './src/routes/auth.ts';
 import catalogRoutes, { warmHomeCache } from './src/routes/catalog.ts';
 import communityRoutes from './src/routes/community.ts';
@@ -13,8 +16,10 @@ import paymentRoutes from './src/routes/payments.ts';
 import adminRoutes from './src/routes/admin.ts';
 import { discoveryRouter, searchRouter } from './src/routes/search.ts';
 import { ensureBaselineCatalog } from './src/db/bootstrap.ts';
+import { getOrCompute } from './src/lib/cache.ts';
 import { backfillMissingEmbeddings } from './src/lib/embeddings.ts';
 import { flushPendingViews } from './src/lib/jobs.ts';
+import { resolvePublicCoverUrl } from './src/lib/media.ts';
 import { getTrustedAppBaseUrl } from './src/lib/security.ts';
 
 dotenv.config();
@@ -297,8 +302,9 @@ async function startServer() {
     res.json({ ok: true, service: 'scholarpress-api' });
   });
 
-  app.get('/robots.txt', (_req, res) => {
-    const baseUrl = getTrustedAppBaseUrl();
+  app.get('/robots.txt', (req, res) => {
+    const originHint = `${req.protocol}://${req.get('host') || ''}`;
+    const baseUrl = getTrustedAppBaseUrl(originHint);
     res.type('text/plain');
     res.setHeader('Cache-Control', 'public, max-age=3600');
     res.send(
@@ -306,30 +312,289 @@ async function startServer() {
         'User-agent: *',
         'Allow: /',
         'Disallow: /api/',
+        'Disallow: /admin',
+        'Disallow: /dashboard',
+        'Disallow: /creator',
+        'Disallow: /reset-password',
+        'Disallow: /verify-otp',
+        'Disallow: /complete-profile',
         '',
         `Sitemap: ${baseUrl}/sitemap.xml`,
       ].join('\n')
     );
   });
 
-  app.get('/sitemap.xml', (_req, res) => {
-    const baseUrl = getTrustedAppBaseUrl();
+  app.get('/sitemap.xml', async (req, res) => {
+    const originHint = `${req.protocol}://${req.get('host') || ''}`;
+    const baseUrl = getTrustedAppBaseUrl(originHint);
     const today = new Date().toISOString().slice(0, 10);
+    const escapeXml = (s: string) =>
+      String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;');
+
+    const staticEntries: Array<{ loc: string; changefreq: string; priority: string; lastmod: string }> = [
+      { loc: `${baseUrl}/`, changefreq: 'daily', priority: '1.0', lastmod: today },
+      { loc: `${baseUrl}/explore`, changefreq: 'daily', priority: '0.9', lastmod: today },
+      { loc: `${baseUrl}/notes`, changefreq: 'daily', priority: '0.9', lastmod: today },
+      { loc: `${baseUrl}/study-materials`, changefreq: 'daily', priority: '0.9', lastmod: today },
+      { loc: `${baseUrl}/pdf-library`, changefreq: 'daily', priority: '0.9', lastmod: today },
+      { loc: `${baseUrl}/articles`, changefreq: 'daily', priority: '0.8', lastmod: today },
+      { loc: `${baseUrl}/videos`, changefreq: 'daily', priority: '0.8', lastmod: today },
+      { loc: `${baseUrl}/poems-stories`, changefreq: 'weekly', priority: '0.7', lastmod: today },
+      { loc: `${baseUrl}/categories`, changefreq: 'weekly', priority: '0.8', lastmod: today },
+      { loc: `${baseUrl}/creators`, changefreq: 'daily', priority: '0.8', lastmod: today },
+      { loc: `${baseUrl}/about`, changefreq: 'monthly', priority: '0.5', lastmod: today },
+      { loc: `${baseUrl}/contact`, changefreq: 'monthly', priority: '0.5', lastmod: today },
+      { loc: `${baseUrl}/privacy`, changefreq: 'monthly', priority: '0.4', lastmod: today },
+      { loc: `${baseUrl}/terms`, changefreq: 'monthly', priority: '0.4', lastmod: today },
+      { loc: `${baseUrl}/copyright`, changefreq: 'monthly', priority: '0.4', lastmod: today },
+    ];
+
+    try {
+      const [publishedRows, creatorRows] = await Promise.all([
+        db
+          .select({ slug: contents.slug, updatedAt: contents.updatedAt })
+          .from(contents)
+          .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt)))
+          .orderBy(desc(contents.updatedAt))
+          .limit(500),
+        db
+          .select({ id: users.id, updatedAt: users.updatedAt })
+          .from(users)
+          .where(and(eq(users.status, 'active'), inArray(users.role, ['creator', 'admin'])))
+          .orderBy(desc(users.updatedAt))
+          .limit(200),
+      ]);
+
+      for (const item of publishedRows) {
+        if (!item.slug) continue;
+        staticEntries.push({
+          loc: `${baseUrl}/content/${encodeURIComponent(item.slug)}`,
+          changefreq: 'weekly',
+          priority: '0.8',
+          lastmod: (item.updatedAt ? new Date(item.updatedAt) : new Date()).toISOString().slice(0, 10),
+        });
+      }
+      for (const cr of creatorRows) {
+        staticEntries.push({
+          loc: `${baseUrl}/creator-profile/${cr.id}`,
+          changefreq: 'weekly',
+          priority: '0.6',
+          lastmod: (cr.updatedAt ? new Date(cr.updatedAt) : new Date()).toISOString().slice(0, 10),
+        });
+      }
+    } catch (err) {
+      console.warn('Sitemap dynamic lookup fallback:', (err as Error).message);
+    }
+
     res.type('application/xml');
-    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('Cache-Control', 'public, max-age=900');
     res.send(
       [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
-        '  <url>',
-        `    <loc>${baseUrl}/</loc>`,
-        `    <lastmod>${today}</lastmod>`,
-        '    <changefreq>daily</changefreq>',
-        '    <priority>1.0</priority>',
-        '  </url>',
+        ...staticEntries.map(
+          (u) =>
+            `  <url>\n    <loc>${escapeXml(u.loc)}</loc>\n    <lastmod>${escapeXml(u.lastmod)}</lastmod>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`
+        ),
         '</urlset>',
       ].join('\n')
     );
+  });
+
+  // Agentic browsing manifest per llms.txt specification (cached under catalog: prefix for auto-invalidation)
+  app.get('/llms.txt', async (req, res) => {
+    try {
+      const originHint = `${req.protocol}://${req.get('host') || ''}`;
+      const baseUrl = getTrustedAppBaseUrl(originHint);
+      const body = await getOrCompute(`catalog:llms_txt:${baseUrl}`, 1_800_000, async () => {
+        const [catRows, topWorks] = await Promise.all([
+          db
+            .select({ name: categories.name, slug: categories.slug, description: categories.description })
+            .from(categories)
+            .orderBy(asc(categories.displayOrder), asc(categories.name))
+            .limit(30),
+          db
+            .select({
+              id: contents.id,
+              title: contents.title,
+              slug: contents.slug,
+              shortDescription: contents.shortDescription,
+              contentType: contents.contentType,
+              language: contents.language,
+              isFree: contents.isFree,
+              priceInr: contents.priceInr,
+              categoryName: categories.name,
+            })
+            .from(contents)
+            .leftJoin(categories, eq(contents.categoryId, categories.id))
+            .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt)))
+            .orderBy(desc(contents.isFeatured), desc(contents.viewsCount), desc(contents.id))
+            .limit(15),
+        ]);
+
+        const cleanLine = (v: string | null | undefined, max = 160) =>
+          String(v || '').replace(/\s+/g, ' ').trim().slice(0, max);
+
+        return [
+          '# ScholarPress',
+          '',
+          '> ScholarPress is an academic publishing and digital study marketplace for curated notes, PDF study guides, research papers, e-books, tutorials, and literature across school, university, and competitive exam tracks.',
+          '',
+          '## Discovery & Machine-Readable Feeds',
+          '',
+          `- [AI Catalog JSON](${baseUrl}/ai-catalog.json): Structured JSON directory of public ScholarPress publications and categories.`,
+          `- [XML Sitemap](${baseUrl}/sitemap.xml): Canonical index of public pages, publications, and creator profiles.`,
+          `- [Explore Catalog](${baseUrl}/explore): Searchable catalog of public academic publications.`,
+          `- [Academic Notes](${baseUrl}/notes): Curated classroom and exam study notes.`,
+          `- [PDF Study Library](${baseUrl}/pdf-library): Downloadable PDF textbooks and revision sheets.`,
+          `- [Creator Directory](${baseUrl}/creators): Public educator and author profiles.`,
+          '',
+          '## Subject Categories',
+          '',
+          ...catRows.map(
+            (c) =>
+              `- [${cleanLine(c.name, 80)}](${baseUrl}/explore?category=${encodeURIComponent(c.slug)})${c.description ? `: ${cleanLine(c.description, 140)}` : ''}`
+          ),
+          '',
+          '## Featured & Popular Publications',
+          '',
+          ...topWorks.map((w) => {
+            const pricingLabel = w.isFree ? 'Free' : `INR ${w.priceInr}`;
+            const meta = [w.contentType, w.language, w.categoryName, pricingLabel].filter(Boolean).join(', ');
+            const descText = cleanLine(w.shortDescription, 140);
+            return `- [${cleanLine(w.title, 120)}](${baseUrl}/content/${encodeURIComponent(w.slug)}): ${descText}${meta ? ` (${meta})` : ''}`;
+          }),
+          '',
+          '## Access & Policy Notes',
+          '',
+          '- Only approved public metadata, summaries, and open access previews are indexed here.',
+          '- Protected user accounts, private dashboards, and paid full-text manuscripts require authenticated access.',
+        ].join('\n');
+      });
+
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=1800, stale-while-revalidate=3600');
+      return res.status(200).send(body);
+    } catch (error) {
+      console.error('llms.txt generation error:', error);
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      return res.status(200).send('# ScholarPress\n\n> Independent Academic Publishing & Study Material Platform.\n');
+    }
+  });
+
+  // Machine-readable JSON catalog for agentic browsing (zero PII, zero base64, zero full paid bodies)
+  app.get('/ai-catalog.json', async (req, res) => {
+    try {
+      const originHint = `${req.protocol}://${req.get('host') || ''}`;
+      const baseUrl = getTrustedAppBaseUrl(originHint);
+      const payload = await getOrCompute(`catalog:ai_catalog_v1:${baseUrl}`, 300_000, async () => {
+        const [catRows, pubRows] = await Promise.all([
+          db
+            .select({
+              id: categories.id,
+              name: categories.name,
+              slug: categories.slug,
+              description: categories.description,
+            })
+            .from(categories)
+            .orderBy(asc(categories.displayOrder), asc(categories.name))
+            .limit(40),
+          db
+            .select({
+              id: contents.id,
+              title: contents.title,
+              slug: contents.slug,
+              authorName: contents.authorName,
+              publisherName: contents.publisherName,
+              shortDescription: contents.shortDescription,
+              coverImageUrl: contents.coverImageUrl,
+              contentType: contents.contentType,
+              language: contents.language,
+              classLevel: contents.classLevel,
+              isFree: contents.isFree,
+              priceInr: contents.priceInr,
+              avgRating: contents.avgRating,
+              reviewsCount: contents.reviewsCount,
+              viewsCount: contents.viewsCount,
+              publishedAt: contents.publishedAt,
+              categoryName: categories.name,
+              categorySlug: categories.slug,
+              subjectName: subjects.name,
+              creatorName: sql<string>`COALESCE(NULLIF(TRIM(${contents.authorName}), ''), ${users.name})`,
+            })
+            .from(contents)
+            .innerJoin(users, eq(contents.creatorId, users.id))
+            .leftJoin(categories, eq(contents.categoryId, categories.id))
+            .leftJoin(subjects, eq(contents.subjectId, subjects.id))
+            .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt)))
+            .orderBy(desc(contents.isFeatured), desc(contents.viewsCount), desc(contents.id))
+            .limit(50),
+        ]);
+
+        return {
+          schemaVersion: '1.0',
+          platform: 'ScholarPress',
+          description:
+            'Independent academic publishing and curated study material catalog for students, educators, and researchers.',
+          baseUrl,
+          generatedAt: new Date().toISOString(),
+          llmsTxt: `${baseUrl}/llms.txt`,
+          sitemapUrl: `${baseUrl}/sitemap.xml`,
+          categories: catRows.map((c) => ({
+            id: c.id,
+            name: c.name,
+            slug: c.slug,
+            description: c.description || null,
+            url: `${baseUrl}/explore?category=${encodeURIComponent(c.slug)}`,
+          })),
+          publications: pubRows.map((p) => {
+            const relCover = resolvePublicCoverUrl(p.id, p.coverImageUrl);
+            const fullCoverUrl = relCover
+              ? relCover.startsWith('/')
+                ? `${baseUrl}${relCover}`
+                : relCover
+              : null;
+            const descText = String(p.shortDescription || '').replace(/\s+/g, ' ').trim();
+            return {
+              id: p.id,
+              title: p.title,
+              slug: p.slug,
+              url: `${baseUrl}/content/${encodeURIComponent(p.slug)}`,
+              authorName: p.creatorName,
+              publisherName: p.publisherName || null,
+              contentType: p.contentType,
+              language: p.language,
+              classLevel: p.classLevel || null,
+              category: p.categoryName || null,
+              categorySlug: p.categorySlug || null,
+              subject: p.subjectName || null,
+              shortDescription: descText.length > 240 ? `${descText.slice(0, 237)}...` : descText,
+              coverImageUrl: fullCoverUrl,
+              isFree: p.isFree,
+              priceInr: Number(p.priceInr || 0),
+              avgRating: Number(p.avgRating || 0),
+              reviewsCount: Number(p.reviewsCount || 0),
+              viewsCount: Number(p.viewsCount || 0),
+              publishedAt: p.publishedAt ? new Date(p.publishedAt).toISOString() : null,
+            };
+          }),
+        };
+      });
+
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+      return res.status(200).json(payload);
+    } catch (error) {
+      console.error('ai-catalog.json generation error:', error);
+      return res.status(500).json({ error: 'Unable to generate AI catalog manifest.' });
+    }
   });
 
   // Return clean JSON errors for unknown API routes & multer/payload errors

@@ -13,6 +13,7 @@ import {
   resolveVideoEmbed,
   showToast,
   store,
+  updatePageSeo,
 } from './api.js';
 import { clearTrackedContent, setTrackedContent } from './tracker.js';
 
@@ -56,15 +57,29 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
     if (isStale() || !container.isConnected) return;
 
     setTrackedContent(c.id, c.title);
+    updatePageSeo({
+      title: `${c.title} | ScholarPress`,
+      description: (c.shortDescription || '').slice(0, 160),
+      canonicalPath: `/content/${encodeURIComponent(c.slug || slug)}`,
+      robots: 'index, follow',
+      imageUrl: c.coverImageUrl || '',
+    });
 
     // Reading progress bar
     const progressEl = document.createElement('div');
     progressEl.id = 'reading-progress-bar';
     document.body.appendChild(progressEl);
+    let progressRafPending = false;
     activeScrollHandler = () => {
-      const h = document.documentElement;
-      const denom = Math.max(1, h.scrollHeight - h.clientHeight);
-      progressEl.style.width = `${Math.min(100, (window.scrollY / denom) * 100)}%`;
+      if (progressRafPending) return;
+      progressRafPending = true;
+      requestAnimationFrame(() => {
+        progressRafPending = false;
+        const h = document.documentElement;
+        const denom = Math.max(1, h.scrollHeight - h.clientHeight);
+        const pct = Math.min(100, (window.scrollY / denom) * 100);
+        progressEl.style.width = `${pct}%`;
+      });
     };
     window.addEventListener('scroll', activeScrollHandler, { passive: true });
 

@@ -33,17 +33,15 @@ export function attachSmartSearch({
   if (inputEl.dataset.smartSearchBound === '1') return () => {};
   inputEl.dataset.smartSearchBound = '1';
 
-  // Ensure form parent can position dropdown cleanly
-  if (window.getComputedStyle(formEl).position === 'static') {
-    formEl.style.position = 'relative';
-  }
+  // Ensure form parent can position dropdown cleanly without forced style recalculation
+  formEl.classList.add('relative');
 
   // Inject clear button & tiny spinner right after inputEl (before submit button)
   const controlsWrap = document.createElement('span');
   controlsWrap.className = 'inline-flex items-center gap-1 shrink-0 mr-1';
   controlsWrap.innerHTML = `
     <span class="sp-ss-spinner hidden w-3.5 h-3.5 rounded-full border-2 border-indigo-200 border-t-[#5a1fd8] dark:border-slate-700 dark:border-t-sky-400 animate-spin" aria-hidden="true"></span>
-    <button type="button" class="sp-ss-clear hidden p-1 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors" aria-label="Clear search">
+    <button type="button" class="sp-ss-clear hidden min-w-[36px] min-h-[36px] flex items-center justify-center rounded-full text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors" aria-label="Clear search">
       <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
     </button>
   `;
@@ -104,7 +102,7 @@ export function attachSmartSearch({
     if (Array.isArray(data.recentSearches) && data.recentSearches.length > 0) {
       sections.push(`
         <div class="py-1.5">
-          <div class="px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">Recent Searches</div>
+          <div class="px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">Recent Searches</div>
           ${data.recentSearches
             .map((rq) => {
               const idx = itemIdx++;
@@ -124,7 +122,7 @@ export function attachSmartSearch({
     if (Array.isArray(data.suggestedSearches) && data.suggestedSearches.length > 0) {
       sections.push(`
         <div class="py-1.5">
-          <div class="px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">Suggested Searches</div>
+          <div class="px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">Suggested Searches</div>
           ${data.suggestedSearches
             .map((sq) => {
               const idx = itemIdx++;
@@ -144,7 +142,7 @@ export function attachSmartSearch({
     if (Array.isArray(data.matchingVideos) && data.matchingVideos.length > 0) {
       sections.push(`
         <div class="py-1.5">
-          <div class="px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">Matching Videos &amp; Resources</div>
+          <div class="px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">Matching Videos &amp; Resources</div>
           ${data.matchingVideos
             .map((mv) => {
               const idx = itemIdx++;
@@ -174,7 +172,7 @@ export function attachSmartSearch({
     if (Array.isArray(data.subjects) && data.subjects.length > 0) {
       sections.push(`
         <div class="py-1.5">
-          <div class="px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">Subjects &amp; Categories</div>
+          <div class="px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">Subjects &amp; Categories</div>
           ${data.subjects
             .map((sb) => {
               const idx = itemIdx++;
@@ -198,7 +196,7 @@ export function attachSmartSearch({
     if (Array.isArray(data.chaptersAndTopics) && data.chaptersAndTopics.length > 0) {
       sections.push(`
         <div class="py-1.5">
-          <div class="px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">Chapters &amp; Topics</div>
+          <div class="px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">Chapters &amp; Topics</div>
           ${data.chaptersAndTopics
             .map((ct) => {
               const idx = itemIdx++;
@@ -218,7 +216,7 @@ export function attachSmartSearch({
     if (Array.isArray(data.popularSearches) && data.popularSearches.length > 0) {
       sections.push(`
         <div class="py-1.5">
-          <div class="px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">Popular Searches</div>
+          <div class="px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">Popular Searches</div>
           ${data.popularSearches
             .map((pq) => {
               const idx = itemIdx++;

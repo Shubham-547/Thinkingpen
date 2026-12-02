@@ -37,7 +37,7 @@ import {
   verifyOtpHash,
   verifyPasswordAsync,
 } from '../lib/security.ts';
-import { isMailerConfigured, sendPasswordResetEmail, sendSignupOtpEmail } from '../lib/mailer.ts';
+import { getMailStatus, isMailerConfigured, sendPasswordResetEmail, sendSignupOtpEmail } from '../lib/mailer.ts';
 import {
   autoUnblockIfExpired,
   buildBlockedPayload,
@@ -106,6 +106,12 @@ async function buildUserEnvelope(userId: number) {
     canBootstrapAdmin: user.role !== 'admin' && isSuperAdminEmail(user.email),
   };
 }
+
+// GET /api/auth/mail-status (non-secret provider configuration & last failure category)
+router.get('/mail-status', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  return res.json(getMailStatus());
+});
 
 // GET /api/auth/check-username?username=...
 router.get('/check-username', optionalAuth, async (req: AuthRequest, res) => {

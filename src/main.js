@@ -11,6 +11,7 @@ import {
   showToast,
   store,
   subscribeStore,
+  updatePageSeo,
 } from './js/api.js';
 import {
   consumeFirebaseRedirectResult,
@@ -230,23 +231,23 @@ function renderHeaderHtml() {
     ? `
       <div class="relative flex items-center gap-1.5 sm:gap-2 shrink-0">
         <button type="button" id="mobile-search-trigger" aria-label="Search resources"
-          class="xl:hidden w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-white/90 dark:bg-slate-800 border border-indigo-100 dark:border-slate-700 text-[#0f0f4d] dark:text-slate-200 flex items-center justify-center shrink-0">
+          class="xl:hidden w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-white/90 dark:bg-slate-800 border border-indigo-100 dark:border-slate-700 text-[#0f0f4d] dark:text-slate-200 flex items-center justify-center shrink-0">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
         </button>
         <button type="button" id="theme-toggle-btn" aria-label="Toggle light and dark theme" title="${isDark ? 'Switch to light mode' : 'Switch to dark mode'}"
-          class="p-2 rounded-full text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors shrink-0">
+          class="hidden sm:flex min-w-[40px] min-h-[40px] items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors shrink-0">
           ${themeIcon}
         </button>
-        <button type="button" id="user-menu-btn" class="flex items-center gap-2 px-2.5 sm:px-3 py-1.5 min-h-[38px] rounded-full border border-indigo-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-indigo-50/70 dark:hover:bg-slate-800 text-xs font-semibold text-[#0f0f4d] dark:text-white transition-colors whitespace-nowrap shrink-0">
+        <button type="button" id="user-menu-btn" class="flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 py-1 sm:py-1.5 min-h-[34px] sm:min-h-[40px] rounded-full border border-indigo-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-indigo-50/70 dark:hover:bg-slate-800 text-xs font-semibold text-[#0f0f4d] dark:text-white transition-colors whitespace-nowrap shrink-0">
           <span class="w-6 h-6 rounded-full bg-[#5a1fd8] dark:bg-sky-500 text-white dark:text-slate-950 font-bold text-[11px] flex items-center justify-center shrink-0">${esc(user.name.slice(0, 1).toUpperCase())}</span>
           <span class="hidden sm:inline max-w-[110px] truncate">${esc(user.name)}</span>
-          ${user.unreadNotifications > 0 ? `<span class="font-mono text-[10px] text-amber-600 dark:text-amber-400">(${user.unreadNotifications})</span>` : ''}
+          ${user.unreadNotifications > 0 ? `<span class="font-mono text-[10px] text-amber-700 dark:text-amber-400">(${user.unreadNotifications})</span>` : ''}
         </button>
-        <div id="user-menu-dropdown" class="hidden absolute right-0 top-12 w-60 rounded-xl bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 shadow-xl py-2 z-50 text-sm">
+        <div id="user-menu-dropdown" class="hidden absolute right-0 top-11 sm:top-12 w-60 rounded-xl bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 shadow-xl py-2 z-50 text-sm">
           <div class="px-4 py-2 border-b border-slate-100 dark:border-slate-800">
             <div class="font-semibold text-xs text-slate-900 dark:text-white truncate">${esc(user.name)}</div>
-            <div class="text-[11px] text-slate-500 truncate">${user.username ? `@${esc(user.username)}` : esc(user.email)}</div>
-            ${user.publicUid ? `<div class="text-[10px] font-mono text-slate-400 mt-0.5">UID: ${esc(user.publicUid)}</div>` : ''}
+            <div class="text-[11px] text-slate-600 dark:text-slate-400 truncate">${user.username ? `@${esc(user.username)}` : esc(user.email)}</div>
+            ${user.publicUid ? `<div class="text-[10px] font-mono text-slate-600 dark:text-slate-400 mt-0.5">UID: ${esc(user.publicUid)}</div>` : ''}
           </div>
           <a href="#/dashboard" class="block px-4 py-2.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800">Reader Dashboard</a>
           <a href="#/dashboard/settings" class="block px-4 py-2.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800">My Profile &amp; UID</a>
@@ -265,40 +266,40 @@ function renderHeaderHtml() {
       </div>
     `
     : `
-      <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+      <div class="flex items-center gap-1 sm:gap-2 shrink-0">
         <button type="button" id="mobile-search-trigger" aria-label="Search resources"
-          class="xl:hidden w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-white/90 dark:bg-slate-800 border border-indigo-100 dark:border-slate-700 text-[#0f0f4d] dark:text-slate-200 flex items-center justify-center shrink-0">
+          class="xl:hidden w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-white/90 dark:bg-slate-800 border border-indigo-100 dark:border-slate-700 text-[#0f0f4d] dark:text-slate-200 flex items-center justify-center shrink-0">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
         </button>
         <button type="button" id="theme-toggle-btn" aria-label="Toggle light and dark theme" title="${isDark ? 'Switch to light mode' : 'Switch to dark mode'}"
-          class="hidden sm:flex p-2 rounded-full text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors shrink-0">
+          class="hidden sm:flex min-w-[40px] min-h-[40px] items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors shrink-0">
           ${themeIcon}
         </button>
         <!-- Mobile matches Image 1 (Login filled purple, Sign Up outlined); Desktop matches Image 2 (Login outlined, Sign Up filled purple) -->
-        <a href="#/login" class="px-3 sm:px-4 py-1.5 min-h-[34px] sm:min-h-[38px] inline-flex items-center justify-center text-xs font-semibold rounded-full bg-[#5a1fd8] text-white lg:bg-white lg:text-[#5a1fd8] lg:border lg:border-[#5a1fd8] dark:lg:bg-slate-900 dark:lg:text-violet-300 dark:lg:border-violet-400 hover:opacity-95 transition-all whitespace-nowrap shrink-0">
+        <a href="#/login" class="px-2.5 sm:px-4 py-1.5 min-h-[34px] sm:min-h-[40px] inline-flex items-center justify-center text-[11px] sm:text-xs font-semibold rounded-full bg-[#5a1fd8] text-white lg:bg-white lg:text-[#5a1fd8] lg:border lg:border-[#5a1fd8] dark:lg:bg-slate-900 dark:lg:text-violet-300 dark:lg:border-violet-400 hover:opacity-95 transition-all whitespace-nowrap shrink-0">
           Login
         </a>
-        <a href="#/signup" class="px-3 sm:px-5 py-1.5 min-h-[34px] sm:min-h-[38px] inline-flex items-center justify-center text-xs font-semibold rounded-full bg-white text-[#0f0f4d] border border-[#5a1fd8] lg:bg-[#5a1fd8] lg:text-white lg:border-transparent lg:shadow-[0_6px_14px_rgba(90,31,216,0.3)] dark:bg-slate-900 dark:text-white dark:lg:bg-violet-600 hover:opacity-95 transition-all whitespace-nowrap shrink-0">
+        <a href="#/signup" class="px-2.5 sm:px-5 py-1.5 min-h-[34px] sm:min-h-[40px] inline-flex items-center justify-center text-[11px] sm:text-xs font-semibold rounded-full bg-white text-[#0f0f4d] border border-[#5a1fd8] lg:bg-[#5a1fd8] lg:text-white lg:border-transparent lg:shadow-[0_6px_14px_rgba(90,31,216,0.3)] dark:bg-slate-900 dark:text-white dark:lg:bg-violet-600 hover:opacity-95 transition-all whitespace-nowrap shrink-0">
           Sign Up
         </a>
       </div>
     `;
 
   return `
-    <header class="fixed top-0 inset-x-0 z-40 bg-[#eaf1ff]/95 dark:bg-[#0B1120]/95 backdrop-blur-md border-b border-indigo-100/90 dark:border-slate-800 shadow-[0_2px_10px_rgba(15,23,42,0.04)]">
-      <div class="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-[68px] flex items-center justify-between gap-2 sm:gap-4">
+    <header class="fixed top-0 inset-x-0 z-40 max-w-full bg-[#eaf1ff]/95 dark:bg-[#0B1120]/95 backdrop-blur-md border-b border-indigo-100/90 dark:border-slate-800 shadow-[0_2px_10px_rgba(15,23,42,0.04)]">
+      <div class="max-w-[1440px] mx-auto px-2.5 sm:px-6 lg:px-8 h-14 sm:h-[68px] flex items-center justify-between gap-1.5 sm:gap-4">
         <!-- Left Zone: Mobile Hamburger + Brand Logo & Wordmark -->
-        <div class="flex items-center gap-1.5 sm:gap-2.5 min-w-0 shrink-0">
-          <button type="button" id="mobile-nav-btn" aria-label="Toggle navigation menu" aria-expanded="false" class="lg:hidden p-1.5 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#0f0f4d] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-slate-800 shrink-0">
+        <div class="flex items-center gap-1 sm:gap-2.5 min-w-0">
+          <button type="button" id="mobile-nav-btn" aria-label="Toggle navigation menu" aria-expanded="false" class="lg:hidden w-8 h-8 sm:w-10 sm:h-10 flex items-center justify-center rounded-lg text-[#0f0f4d] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-slate-800 shrink-0">
             <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
           </button>
-          <a href="#/" class="flex items-center gap-1.5 sm:gap-2.5 whitespace-nowrap shrink-0">
-            ${renderBrandSvg('w-8 h-7 sm:w-11 sm:h-9')}
-            <div class="leading-none">
-              <div class="text-[17px] sm:text-[24px] font-extrabold tracking-tight leading-none">
+          <a href="#/" class="flex items-center gap-1.5 sm:gap-2.5 whitespace-nowrap min-w-0">
+            ${renderBrandSvg('w-7 h-6 sm:w-11 sm:h-9')}
+            <div class="leading-none min-w-0">
+              <div class="text-[15px] sm:text-[24px] font-extrabold tracking-tight leading-none truncate">
                 <span class="text-[#0f0f4d] dark:text-white lg:bg-gradient-to-r lg:from-[#3a1fc7] lg:to-[#7a2be2] lg:bg-clip-text lg:text-transparent dark:lg:from-sky-300 dark:lg:to-violet-400">Scholar</span><span class="text-[#5a1fd8] dark:text-violet-400 lg:bg-gradient-to-r lg:from-[#5a1fd8] lg:to-[#8b35e8] lg:bg-clip-text lg:text-transparent dark:lg:from-violet-400 dark:lg:to-fuchsia-400">Press</span>
               </div>
-              <span class="block text-[9px] sm:text-[11px] font-semibold text-[#1b1b3a] dark:text-slate-300 mt-0.5 tracking-tight">Learn. Create. Share. Earn.</span>
+              <span class="block text-[8.5px] sm:text-[11px] font-semibold text-[#1b1b3a] dark:text-slate-300 mt-0.5 tracking-tight truncate">Learn. Create. Share. Earn.</span>
             </div>
           </a>
         </div>
@@ -308,7 +309,7 @@ function renderHeaderHtml() {
           ${navLinks
             .map(
               (l) => `
-            <a href="${l.href}" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full whitespace-nowrap shrink-0 transition-all ${
+            <a href="${l.href}" class="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-full whitespace-nowrap shrink-0 transition-all ${
               l.active
                 ? 'bg-[#5a1fd8] text-white font-semibold shadow-[0_6px_14px_rgba(90,31,216,0.3)]'
                 : 'text-[#1b1b3a] dark:text-slate-200 hover:bg-white/75 dark:hover:bg-slate-800/80'
@@ -323,9 +324,9 @@ function renderHeaderHtml() {
 
         <!-- Right Zone: Desktop Compact Search + Auth / User Controls -->
         <div class="flex items-center gap-2 xl:gap-3 shrink-0">
-          <form id="header-search-form" class="hidden xl:flex items-center bg-white dark:bg-[#111A2E] rounded-full h-9 w-56 2xl:w-64 pl-4 pr-3 border border-indigo-100 dark:border-slate-700 shadow-[0_3px_10px_rgba(80,80,160,0.08)] dark:shadow-none">
-            <input type="search" id="header-search-input" placeholder="Search notes, lectures..." class="flex-1 min-w-0 bg-transparent border-0 outline-none text-xs text-slate-700 dark:text-slate-200 placeholder:text-slate-400" />
-            <button type="submit" aria-label="Search" class="text-slate-700 dark:text-slate-300 hover:text-[#5a1fd8] pl-1">
+          <form id="header-search-form" class="hidden xl:flex items-center bg-white dark:bg-[#111A2E] rounded-full h-11 w-56 2xl:w-64 pl-4 pr-3 border border-indigo-100 dark:border-slate-700 shadow-[0_3px_10px_rgba(80,80,160,0.08)] dark:shadow-none">
+            <input type="search" id="header-search-input" placeholder="Search notes, lectures..." class="flex-1 min-w-0 bg-transparent border-0 outline-none text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-500 dark:placeholder:text-slate-400" />
+            <button type="submit" aria-label="Search" class="min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-700 dark:text-slate-300 hover:text-[#5a1fd8]">
               <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
             </button>
           </form>
@@ -409,21 +410,21 @@ function renderMobileBottomNavHtml() {
 
   return `
     <nav aria-label="Mobile Bottom Navigation" class="md:hidden fixed bottom-0 inset-x-0 z-40 h-14 bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur border-t border-indigo-100 dark:border-slate-800 shadow-[0_-4px_18px_rgba(30,30,90,0.08)] grid grid-cols-4">
-      ${items
-        .map(
-          (item) => `
+        ${items
+          .map(
+            (item) => `
         <a href="${item.href}" class="relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
           item.active
             ? 'text-[#5a1fd8] dark:text-violet-400'
-            : 'text-slate-500 dark:text-slate-400 hover:text-[#0f0f4d] dark:hover:text-white'
+            : 'text-slate-600 dark:text-slate-400 hover:text-[#0f0f4d] dark:hover:text-white'
         }">
           <svg class="w-5 h-5" fill="${item.active && item.label === 'Home' ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="${item.active ? '2.2' : '1.9'}" viewBox="0 0 24 24">${item.icon}</svg>
           <span class="leading-none">${item.label}</span>
           ${item.active ? `<span class="absolute bottom-0 left-1/2 -translate-x-1/2 w-12 h-[3px] rounded-t-full bg-[#5a1fd8] dark:bg-violet-400"></span>` : ''}
         </a>
       `
-        )
-        .join('')}
+          )
+          .join('')}
     </nav>
   `;
 }
@@ -435,41 +436,41 @@ function renderFooterHtml() {
         <div class="grid grid-cols-2 md:grid-cols-4 gap-6 sm:gap-8 text-sm">
           <div class="col-span-2 md:col-span-1">
             <a href="#/" class="font-display text-xl font-bold text-[#0f0f4d] dark:text-white">ScholarPress</a>
-            <p class="text-xs text-slate-500 dark:text-slate-400 mt-2.5 leading-relaxed">
+            <p class="text-xs text-slate-600 dark:text-slate-400 mt-2.5 leading-relaxed">
               An open-access and monetized educational publishing marketplace for study notes, PDFs, research papers, lectures, poems, and stories.
             </p>
           </div>
           <div>
             <div class="text-xs font-semibold text-slate-900 dark:text-white mb-2.5">Library</div>
-            <ul class="space-y-1.5 text-xs text-slate-600 dark:text-slate-400">
-              <li><a href="#/explore" class="hover:text-[#5a1fd8] dark:hover:text-white">Explore All Content</a></li>
-              <li><a href="#/notes" class="hover:text-[#5a1fd8] dark:hover:text-white">Educational Notes</a></li>
-              <li><a href="#/pdf-library" class="hover:text-[#5a1fd8] dark:hover:text-white">PDF Library</a></li>
-              <li><a href="#/articles" class="hover:text-[#5a1fd8] dark:hover:text-white">Articles &amp; Papers</a></li>
-              <li><a href="#/videos" class="hover:text-[#5a1fd8] dark:hover:text-white">Video Lectures</a></li>
-              <li><a href="#/poems-stories" class="hover:text-[#5a1fd8] dark:hover:text-white">Poems &amp; Stories</a></li>
+            <ul class="space-y-1 text-xs text-slate-600 dark:text-slate-400">
+              <li><a href="#/explore" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Explore All Content</a></li>
+              <li><a href="#/notes" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Educational Notes</a></li>
+              <li><a href="#/pdf-library" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">PDF Library</a></li>
+              <li><a href="#/articles" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Articles &amp; Papers</a></li>
+              <li><a href="#/videos" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Video Lectures</a></li>
+              <li><a href="#/poems-stories" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Poems &amp; Stories</a></li>
             </ul>
           </div>
           <div>
             <div class="text-xs font-semibold text-slate-900 dark:text-white mb-2.5">Publishing</div>
-            <ul class="space-y-1.5 text-xs text-slate-600 dark:text-slate-400">
-              <li><a href="#/become-creator" class="hover:text-[#5a1fd8] dark:hover:text-white">Become a Creator</a></li>
-              <li><a href="#/creators" class="hover:text-[#5a1fd8] dark:hover:text-white">Creator Directory</a></li>
-              <li><a href="#/categories" class="hover:text-[#5a1fd8] dark:hover:text-white">Categories &amp; Subjects</a></li>
-              <li><a href="#/about" class="hover:text-[#5a1fd8] dark:hover:text-white">About Us</a></li>
-              <li><a href="#/contact" class="hover:text-[#5a1fd8] dark:hover:text-white">Contact Editorial Desk</a></li>
+            <ul class="space-y-1 text-xs text-slate-600 dark:text-slate-400">
+              <li><a href="#/become-creator" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Become a Creator</a></li>
+              <li><a href="#/creators" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Creator Directory</a></li>
+              <li><a href="#/categories" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Categories &amp; Subjects</a></li>
+              <li><a href="#/about" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">About Us</a></li>
+              <li><a href="#/contact" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Contact Editorial Desk</a></li>
             </ul>
           </div>
           <div class="col-span-2 sm:col-span-1">
             <div class="text-xs font-semibold text-slate-900 dark:text-white mb-2.5">Policies &amp; Safeguards</div>
-            <ul class="space-y-1.5 text-xs text-slate-600 dark:text-slate-400">
-              <li><a href="#/terms" class="hover:text-[#5a1fd8] dark:hover:text-white">Terms &amp; Creator Agreement</a></li>
-              <li><a href="#/privacy" class="hover:text-[#5a1fd8] dark:hover:text-white">Privacy Policy</a></li>
-              <li><a href="#/copyright" class="hover:text-[#5a1fd8] dark:hover:text-white">Copyright &amp; Refund Policy</a></li>
+            <ul class="space-y-1 text-xs text-slate-600 dark:text-slate-400">
+              <li><a href="#/terms" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Terms &amp; Creator Agreement</a></li>
+              <li><a href="#/privacy" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Privacy Policy</a></li>
+              <li><a href="#/copyright" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Copyright &amp; Refund Policy</a></li>
             </ul>
           </div>
         </div>
-        <div class="mt-7 pt-5 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 text-center sm:text-left">
+        <div class="mt-7 pt-5 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400 text-center sm:text-left">
           <span>© ${new Date().getFullYear()} ScholarPress Publishing Platform. All rights reserved.</span>
           <span>INR Payments powered by modular Razorpay architecture</span>
         </div>
@@ -491,10 +492,11 @@ function computeHeaderSignature() {
 function renderShell() {
   const shell = document.getElementById('app-shell');
   if (!shell) return;
+  const ssrBootHtml = getRoutePath() === '/' ? document.getElementById('sp-ssr-boot')?.outerHTML || '' : '';
   lastHeaderSignature = computeHeaderSignature();
   shell.innerHTML = `
     <div id="site-header-slot">${renderHeaderHtml()}</div>
-    <main id="page-root" class="flex-1"></main>
+    <main id="page-root" class="flex-1">${ssrBootHtml}</main>
     <div id="site-footer-slot">${renderFooterHtml()}</div>
     <div id="mobile-bottom-nav-slot">${renderMobileBottomNavHtml()}</div>
   `;
@@ -632,6 +634,114 @@ function wireHeaderEvents() {
 
 let routeSeq = 0;
 
+function syncRouteSeoMeta(path) {
+  const routeSeoMap = {
+    '/': {
+      title: 'ScholarPress — Educational Notes, PDFs & Knowledge Platform',
+      description:
+        'Discover and publish educational notes, PDFs, e-books, articles, and video lectures. Learn, share knowledge, and earn transparently on ScholarPress.',
+    },
+    '/explore': {
+      title: 'Explore Study Library & Notes | ScholarPress',
+      description:
+        'Browse verified educational notes, PDFs, solved papers, e-books, articles, and recorded lectures across all subjects on ScholarPress.',
+    },
+    '/notes': {
+      title: 'Educational Notes & Chapter Summaries | ScholarPress',
+      description:
+        'Read and download annotated lecture notes, exam revision booklets, and chapter summaries curated by top educators on ScholarPress.',
+    },
+    '/study-materials': {
+      title: 'Study Materials, Exam Guides & Solved Papers | ScholarPress',
+      description:
+        'Access high-quality study materials, PDFs, tutorials, and exam preparation resources on ScholarPress.',
+    },
+    '/pdf-library': {
+      title: 'PDF Document Library & Handbooks | ScholarPress',
+      description:
+        'Download academic PDF documents, monographs, question banks, and study handbooks from ScholarPress.',
+    },
+    '/articles': {
+      title: 'Educational Articles & Research Essays | ScholarPress',
+      description:
+        'Explore deep-dive educational articles, concept explainers, and academic commentary on ScholarPress.',
+    },
+    '/videos': {
+      title: 'Video Lectures & Online Courses | ScholarPress',
+      description:
+        'Watch recorded video lectures, concept walkthroughs, and tutorial classes by educators on ScholarPress.',
+    },
+    '/poems-stories': {
+      title: 'Poems & Short Stories | ScholarPress',
+      description:
+        'Read original poems, short fiction, and literary anthologies published by creators on ScholarPress.',
+    },
+    '/categories': {
+      title: 'Browse Subjects & Academic Categories | ScholarPress',
+      description:
+        'Explore ScholarPress study resources organized by subject, exam board, class level, and academic discipline.',
+    },
+    '/creators': {
+      title: 'Verified Educators & Authors | ScholarPress',
+      description:
+        'Discover top educators, teachers, researchers, and study-note creators publishing on ScholarPress.',
+    },
+    '/about': {
+      title: 'About ScholarPress — Your Knowledge, Our Mission',
+      description:
+        'Learn how ScholarPress empowers students and creators to share verified study notes, PDFs, and educational media.',
+    },
+    '/contact': {
+      title: 'Contact ScholarPress Support',
+      description:
+        'Get help with your ScholarPress account, publications, purchases, or creator payouts.',
+    },
+    '/privacy': {
+      title: 'Privacy Policy | ScholarPress',
+      description:
+        'Read the ScholarPress Privacy Policy and user data protection & deletion guidelines.',
+    },
+    '/terms': {
+      title: 'Terms & Conditions | ScholarPress',
+      description:
+        'Review ScholarPress platform Terms of Service, reader rights, and creator publishing policies.',
+    },
+    '/copyright': {
+      title: 'Copyright & DMCA Policy | ScholarPress',
+      description:
+        'Learn about intellectual property protection and content ownership guidelines on ScholarPress.',
+    },
+  };
+
+  const privatePrefixes = [
+    '/dashboard',
+    '/creator',
+    '/admin',
+    '/login',
+    '/signup',
+    '/forgot-password',
+    '/reset-password',
+    '/verify-otp',
+    '/verify-email',
+    '/complete-profile',
+    '/become-creator',
+  ];
+
+  const isPrivate = privatePrefixes.some((p) => path === p || path.startsWith(`${p}/`));
+  const meta = routeSeoMap[path];
+  if (meta) {
+    updatePageSeo({ ...meta, canonicalPath: path, robots: 'index, follow' });
+  } else if (isPrivate) {
+    updatePageSeo({
+      title: 'ScholarPress Account',
+      canonicalPath: path,
+      robots: 'noindex, nofollow',
+    });
+  } else {
+    updatePageSeo({ canonicalPath: path, robots: 'index, follow' });
+  }
+}
+
 async function routeCurrentView() {
   const mySeq = ++routeSeq;
   const isStale = () => mySeq !== routeSeq;
@@ -642,6 +752,7 @@ async function routeCurrentView() {
     captureAndScrubPasswordResetToken();
     const path = getRoutePath();
     applyReferrerPolicyForRoute(path);
+    syncRouteSeoMeta(path);
     if (path !== '/reset-password') {
       activePasswordResetToken = '';
     }
@@ -914,7 +1025,6 @@ async function bootstrap() {
   initGlobalNavigation();
   renderShell();
   loadStoredSessionToken();
-  loadGlobalCatalogMeta();
   startActivityTracker();
 
   let lastMetaUserId = null;
@@ -922,7 +1032,7 @@ async function bootstrap() {
     renderHeaderAndFooter();
     if (store.user && store.user.id !== lastMetaUserId) {
       lastMetaUserId = store.user.id;
-      loadGlobalCatalogMeta();
+      loadGlobalCatalogMeta({ includePayments: true, force: false });
     }
   });
 
@@ -957,7 +1067,7 @@ async function bootstrap() {
     await refreshCurrentUser();
     if (store.user) {
       lastMetaUserId = store.user.id;
-      loadGlobalCatalogMeta();
+      loadGlobalCatalogMeta({ includePayments: true, force: false });
     }
     if (!initialRouted) {
       await finishAuthProtectedRoute();
@@ -1034,7 +1144,7 @@ async function bootstrap() {
       }
       if (store.user && store.user.id !== lastMetaUserId) {
         lastMetaUserId = store.user.id;
-        loadGlobalCatalogMeta();
+        loadGlobalCatalogMeta({ includePayments: true, force: false });
       }
       if (!initialRouted) {
         await finishAuthProtectedRoute();

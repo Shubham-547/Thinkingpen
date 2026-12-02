@@ -19,44 +19,32 @@ import {
   store,
   uploadFileResilient,
 } from './api.js';
-import {
-  buildPublishedListUrl,
-  cleanupPublishedFloatingMenu,
-  renderPublishedAnalyticsHtml,
-  renderPublishedContentSectionHtml,
-  renderPublishedDetailViewHtml,
-  renderPublishedPreviewHtml,
-  wirePublishedListEvents,
-  wirePublishedSubViewEvents,
-} from './pages-creator-published.js';
-import {
-  buildDraftsListUrl,
-  cleanupDraftFloatingMenu,
-  renderDraftContentSectionHtml,
-  renderDraftPreviewHtml,
-  wireDraftPreviewEvents,
-  wireDraftsListEvents,
-} from './pages-creator-drafts.js';
-import {
-  buildPendingListUrl,
-  cleanupPendingFloatingMenu,
-  renderPendingSectionHtml,
-  renderSubmissionDetailsHtml,
-  wirePendingListEvents,
-  wireSubmissionDetailsEvents,
-} from './pages-creator-pending.js';
-import {
-  buildHistoryUrl,
-  renderCreatorHistoryHtml,
-  wireCreatorHistoryHandlers,
-} from './pages-creator-history.js';
-import {
-  analyticsUiState,
-  buildAnalyticsApiUrl,
-  renderAnalyticsSectionHtml,
-  resolveAnalyticsSubRoute,
-  wireAnalyticsEvents,
-} from './pages-creator-analytics.js';
+let loadedPublishedMod = null;
+let loadedDraftsMod = null;
+let loadedPendingMod = null;
+let loadedHistoryMod = null;
+let loadedAnalyticsMod = null;
+
+const loadCreatorPublishedMod = () =>
+  loadedPublishedMod
+    ? Promise.resolve(loadedPublishedMod)
+    : import('./pages-creator-published.js').then((m) => (loadedPublishedMod = m));
+const loadCreatorDraftsMod = () =>
+  loadedDraftsMod
+    ? Promise.resolve(loadedDraftsMod)
+    : import('./pages-creator-drafts.js').then((m) => (loadedDraftsMod = m));
+const loadCreatorPendingMod = () =>
+  loadedPendingMod
+    ? Promise.resolve(loadedPendingMod)
+    : import('./pages-creator-pending.js').then((m) => (loadedPendingMod = m));
+const loadCreatorHistoryMod = () =>
+  loadedHistoryMod
+    ? Promise.resolve(loadedHistoryMod)
+    : import('./pages-creator-history.js').then((m) => (loadedHistoryMod = m));
+const loadCreatorAnalyticsMod = () =>
+  loadedAnalyticsMod
+    ? Promise.resolve(loadedAnalyticsMod)
+    : import('./pages-creator-analytics.js').then((m) => (loadedAnalyticsMod = m));
 
 function renderOverviewSkeletonHtml() {
   return `
@@ -555,9 +543,9 @@ function renderCreatorOverviewSectionHtml(ov, state = {}) {
 }
 
 export async function renderCreatorDashboardPage(container, activeTab = 'overview', routeParam = null) {
-  cleanupPublishedFloatingMenu();
-  cleanupDraftFloatingMenu();
-  cleanupPendingFloatingMenu();
+  loadedPublishedMod?.cleanupPublishedFloatingMenu();
+  loadedDraftsMod?.cleanupDraftFloatingMenu();
+  loadedPendingMod?.cleanupPendingFloatingMenu();
   if (!store.user) {
     window.location.hash = '#/login';
     return;
@@ -606,9 +594,11 @@ export async function renderCreatorDashboardPage(container, activeTab = 'overvie
       ? routeParam.subView || null
       : null;
   const isAnalyticsOrEarnings = activeTab === 'analytics' || activeTab === 'earnings';
-  const analyticsRoute = isAnalyticsOrEarnings
-    ? resolveAnalyticsSubRoute(activeTab, analyticsSubId, analyticsSubView)
-    : null;
+  const analyticsMod = isAnalyticsOrEarnings ? await loadCreatorAnalyticsMod() : null;
+  const analyticsRoute =
+    isAnalyticsOrEarnings && analyticsMod
+      ? analyticsMod.resolveAnalyticsSubRoute(activeTab, analyticsSubId, analyticsSubView)
+      : null;
 
   container.innerHTML =
     activeTab === 'overview' || isAnalyticsOrEarnings
@@ -656,6 +646,10 @@ export async function renderCreatorDashboardPage(container, activeTab = 'overvie
       const needMeta =
         (activeTab === 'upload' || activeTab === 'published' || activeTab === 'drafts' || activeTab === 'pending') &&
         (!store.categories?.length || !store.subjects?.length);
+      const publishedMod = activeTab === 'published' ? await loadCreatorPublishedMod() : null;
+      const draftsMod = activeTab === 'drafts' ? await loadCreatorDraftsMod() : null;
+      const pendingMod = activeTab === 'pending' ? await loadCreatorPendingMod() : null;
+      const historyMod = activeTab === 'history' ? await loadCreatorHistoryMod() : null;
       [
         data,
         analyticsPayload,
@@ -669,35 +663,35 @@ export async function renderCreatorDashboardPage(container, activeTab = 'overvie
         pendingDetailPayload,
       ] = await Promise.all([
         apiFetch('/api/creator/dashboard'),
-        isAnalyticsOrEarnings && analyticsRoute
-          ? apiFetch(buildAnalyticsApiUrl(analyticsRoute.mode, analyticsRoute.subId), { noCache: true })
+        isAnalyticsOrEarnings && analyticsRoute && analyticsMod
+          ? apiFetch(analyticsMod.buildAnalyticsApiUrl(analyticsRoute.mode, analyticsRoute.subId), { noCache: true })
           : Promise.resolve(null),
         activeTab === 'upload' && editId ? apiFetch(`/api/creator/contents/${editId}`, { noCache: true }) : Promise.resolve(null),
-        activeTab === 'history' ? apiFetch(buildHistoryUrl(), { noCache: true }) : Promise.resolve(null),
-        activeTab === 'published' && !publishedSubId
-          ? apiFetch(buildPublishedListUrl(), { noCache: true })
+        activeTab === 'history' && historyMod ? apiFetch(historyMod.buildHistoryUrl(), { noCache: true }) : Promise.resolve(null),
+        activeTab === 'published' && !publishedSubId && publishedMod
+          ? apiFetch(publishedMod.buildPublishedListUrl(), { noCache: true })
           : Promise.resolve(null),
         activeTab === 'published' && publishedSubId
           ? apiFetch(`/api/creator/contents/${encodeURIComponent(publishedSubId)}/details`, { noCache: true })
           : Promise.resolve(null),
-        activeTab === 'drafts' && !draftSubId
-          ? apiFetch(buildDraftsListUrl(), { noCache: true })
+        activeTab === 'drafts' && !draftSubId && draftsMod
+          ? apiFetch(draftsMod.buildDraftsListUrl(), { noCache: true })
           : Promise.resolve(null),
         activeTab === 'drafts' && draftSubId
           ? apiFetch(`/api/creator/contents/${encodeURIComponent(draftSubId)}/details`, { noCache: true })
           : Promise.resolve(null),
-        activeTab === 'pending' && !pendingSubId
-          ? apiFetch(buildPendingListUrl(), { noCache: true })
+        activeTab === 'pending' && !pendingSubId && pendingMod
+          ? apiFetch(pendingMod.buildPendingListUrl(), { noCache: true })
           : Promise.resolve(null),
         activeTab === 'pending' && pendingSubId
           ? apiFetch(`/api/creator/pending/${encodeURIComponent(pendingSubId)}`, { noCache: true })
           : Promise.resolve(null),
         needMeta ? loadGlobalCatalogMeta() : Promise.resolve(null),
       ]);
-      if (analyticsPayload?.filter) {
-        analyticsUiState.range = analyticsPayload.filter.range || analyticsUiState.range;
-        analyticsUiState.startDate = analyticsPayload.filter.startDate || analyticsUiState.startDate;
-        analyticsUiState.endDate = analyticsPayload.filter.endDate || analyticsUiState.endDate;
+      if (analyticsPayload?.filter && analyticsMod) {
+        analyticsMod.analyticsUiState.range = analyticsPayload.filter.range || analyticsMod.analyticsUiState.range;
+        analyticsMod.analyticsUiState.startDate = analyticsPayload.filter.startDate || analyticsMod.analyticsUiState.startDate;
+        analyticsMod.analyticsUiState.endDate = analyticsPayload.filter.endDate || analyticsMod.analyticsUiState.endDate;
       }
     }
 
@@ -752,33 +746,37 @@ export async function renderCreatorDashboardPage(container, activeTab = 'overvie
     } else if (activeTab === 'upload') {
       bodyHtml = renderContentEditorHtml(editPayload, commRate);
     } else if (activeTab === 'published') {
+      const publishedMod = await loadCreatorPublishedMod();
       if (publishedSubId) {
         if (publishedSubView === 'preview') {
-          bodyHtml = await renderPublishedPreviewHtml(publishedDetailPayload);
+          bodyHtml = await publishedMod.renderPublishedPreviewHtml(publishedDetailPayload);
         } else if (publishedSubView === 'analytics') {
-          bodyHtml = renderPublishedAnalyticsHtml(publishedDetailPayload);
+          bodyHtml = publishedMod.renderPublishedAnalyticsHtml(publishedDetailPayload);
         } else {
-          bodyHtml = renderPublishedDetailViewHtml(publishedDetailPayload);
+          bodyHtml = publishedMod.renderPublishedDetailViewHtml(publishedDetailPayload);
         }
       } else {
-        bodyHtml = renderPublishedContentSectionHtml(publishedPayload);
+        bodyHtml = publishedMod.renderPublishedContentSectionHtml(publishedPayload);
       }
     } else if (activeTab === 'drafts') {
+      const draftsMod = await loadCreatorDraftsMod();
       if (draftSubId && draftSubView === 'preview') {
-        bodyHtml = await renderDraftPreviewHtml(draftDetailPayload);
+        bodyHtml = await draftsMod.renderDraftPreviewHtml(draftDetailPayload);
       } else {
-        bodyHtml = renderDraftContentSectionHtml(draftsPayload);
+        bodyHtml = draftsMod.renderDraftContentSectionHtml(draftsPayload);
       }
     } else if (activeTab === 'pending') {
+      const pendingMod = await loadCreatorPendingMod();
       if (pendingSubId) {
-        bodyHtml = await renderSubmissionDetailsHtml(pendingDetailPayload);
+        bodyHtml = await pendingMod.renderSubmissionDetailsHtml(pendingDetailPayload);
       } else {
-        bodyHtml = renderPendingSectionHtml(pendingPayload);
+        bodyHtml = pendingMod.renderPendingSectionHtml(pendingPayload);
       }
     } else if (activeTab === 'history') {
-      bodyHtml = renderCreatorHistoryHtml(historyPayload || { deletedContents: [], history: [], retentionDays: 15 });
+      const historyMod = await loadCreatorHistoryMod();
+      bodyHtml = historyMod.renderCreatorHistoryHtml(historyPayload || { deletedContents: [], history: [], retentionDays: 15 });
     } else if (activeTab === 'analytics' || activeTab === 'earnings') {
-      bodyHtml = renderAnalyticsSectionHtml(activeTab, analyticsSubId, analyticsSubView, analyticsPayload);
+      bodyHtml = analyticsMod.renderAnalyticsSectionHtml(activeTab, analyticsSubId, analyticsSubView, analyticsPayload);
     } else if (activeTab === 'wallet') {
       const pd = data.profile?.payoutDetails || {};
       const pm = data.profile?.payoutMethod || 'upi';
@@ -1100,7 +1098,8 @@ export async function renderCreatorDashboardPage(container, activeTab = 'overvie
 
     // Wire Creator History & 15-Day Recovery Bin actions
     if (activeTab === 'history') {
-      wireCreatorHistoryHandlers(
+      const historyMod = await loadCreatorHistoryMod();
+      historyMod.wireCreatorHistoryHandlers(
         container,
         historyPayload || { deletedContents: [], history: [] },
         () => renderCreatorDashboardPage(container, 'history')
@@ -1109,28 +1108,31 @@ export async function renderCreatorDashboardPage(container, activeTab = 'overvie
 
     // Wire Pending & Review section & Submission Details
     if (activeTab === 'pending') {
+      const pendingMod = await loadCreatorPendingMod();
       if (pendingSubId) {
-        wireSubmissionDetailsEvents(container, pendingSubView);
+        pendingMod.wireSubmissionDetailsEvents(container, pendingSubView);
       } else {
-        wirePendingListEvents(container, pendingPayload);
+        pendingMod.wirePendingListEvents(container, pendingPayload);
       }
     }
 
     // Wire Published Content section & subviews (Details, Preview, Analytics)
     if (activeTab === 'published') {
+      const publishedMod = await loadCreatorPublishedMod();
       if (publishedSubId) {
-        wirePublishedSubViewEvents(container, publishedSubView, publishedDetailPayload);
+        publishedMod.wirePublishedSubViewEvents(container, publishedSubView, publishedDetailPayload);
       } else {
-        wirePublishedListEvents(container, publishedPayload);
+        publishedMod.wirePublishedListEvents(container, publishedPayload);
       }
     }
 
     // Wire Draft Content section & Draft Preview
     if (activeTab === 'drafts') {
+      const draftsMod = await loadCreatorDraftsMod();
       if (draftSubId && draftSubView === 'preview') {
-        wireDraftPreviewEvents(container, draftDetailPayload);
+        draftsMod.wireDraftPreviewEvents(container, draftDetailPayload);
       } else {
-        wireDraftsListEvents(container, draftsPayload);
+        draftsMod.wireDraftsListEvents(container, draftsPayload);
       }
     }
 
@@ -1140,9 +1142,9 @@ export async function renderCreatorDashboardPage(container, activeTab = 'overvie
     }
 
     // Wire Creator Analytics & Earnings System
-    if (isAnalyticsOrEarnings) {
+    if (isAnalyticsOrEarnings && analyticsMod) {
       const tabBody = document.getElementById('creator-tab-body') || container;
-      wireAnalyticsEvents(tabBody, {
+      analyticsMod.wireAnalyticsEvents(tabBody, {
         activeTab,
         subId: analyticsSubId,
         subView: analyticsSubView,
@@ -1463,7 +1465,7 @@ function renderContentEditorHtml(editPayload, commRate) {
           <div class="flex flex-wrap items-center justify-between gap-2">
             <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300">Cover Image / Thumbnail</label>
             <span id="ed-cover-status" class="text-[11px] text-slate-500 dark:text-slate-400">
-              ${item?.coverImageUrl?.startsWith('data:image/') ? 'Custom uploaded cover' : 'Choose a preset, upload a photo, or paste a URL'}
+              ${item?.coverImageUrl?.startsWith('data:image/') || item?.coverImageUrl?.startsWith('/api/catalog/covers/') ? 'Custom uploaded cover' : 'Choose a preset, upload a photo, or paste a URL'}
             </span>
           </div>
 
@@ -1479,7 +1481,7 @@ function renderContentEditorHtml(editPayload, commRate) {
             </div>
             <div class="flex-1 w-full min-w-0">
               <input type="hidden" id="ed-cover-value" value="${esc(item?.coverImageUrl || PRESET_COVERS[0].url)}" />
-              <input name="coverImageUrl" id="ed-cover-url" value="${item?.coverImageUrl?.startsWith('data:image/') ? '' : esc(item?.coverImageUrl || PRESET_COVERS[0].url)}" placeholder="${item?.coverImageUrl?.startsWith('data:image/') ? 'Custom cover photo uploaded (or paste external image URL to replace)' : 'Or paste an external image URL (https://...)'}" class="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#111A2E]" />
+              <input name="coverImageUrl" id="ed-cover-url" value="${item?.coverImageUrl?.startsWith('data:image/') || item?.coverImageUrl?.startsWith('/api/catalog/covers/') ? '' : esc(item?.coverImageUrl || PRESET_COVERS[0].url)}" placeholder="${item?.coverImageUrl?.startsWith('data:image/') || item?.coverImageUrl?.startsWith('/api/catalog/covers/') ? 'Custom cover photo uploaded (or paste external image URL to replace)' : 'Or paste an external image URL (https://...)'}" class="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#111A2E]" />
             </div>
           </div>
 

@@ -398,6 +398,21 @@ export async function ensureBaselineCatalog(): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_likes_content_created
         ON likes(content_id, created_at)
       `);
+      await db.execute(sql`
+        CREATE INDEX IF NOT EXISTS idx_contents_approved_trending
+        ON contents(is_featured DESC, views_count DESC, likes_count DESC, id DESC)
+        WHERE status = 'approved' AND deleted_at IS NULL
+      `);
+      await db.execute(sql`
+        CREATE INDEX IF NOT EXISTS idx_contents_approved_category
+        ON contents(category_id)
+        WHERE status = 'approved' AND deleted_at IS NULL
+      `);
+      await db.execute(sql`
+        CREATE INDEX IF NOT EXISTS idx_contents_approved_latest
+        ON contents(published_at DESC NULLS LAST, created_at DESC, id DESC)
+        WHERE status = 'approved' AND deleted_at IS NULL
+      `);
     } catch {
       // Managed Cloud SQL environments apply schema changes via Drizzle UpdateSchema (admin role)
     }

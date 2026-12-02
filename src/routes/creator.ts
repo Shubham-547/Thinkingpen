@@ -42,6 +42,9 @@ import {
   enqueueThumbnailGeneration,
   getChunksRoot,
   isObjectStorageConfigured,
+  optimizeEditorImageBuffer,
+  resolvePublicAvatarUrl,
+  resolvePublicCoverUrl,
   validateUploadedFileMagicBytes,
 } from '../lib/media.ts';
 import {
@@ -392,7 +395,10 @@ router.get('/dashboard', requireAuth, requireCreator, async (req: AuthRequest, r
         rejectedCount: myContents.filter((c) => c.status === 'rejected').length,
         deletedCount: Number(deletedCountRows[0]?.value || 0),
       },
-      contents: myContents,
+      contents: myContents.map((c) => ({
+        ...c,
+        coverImageUrl: resolvePublicCoverUrl(c.id, c.coverImageUrl),
+      })),
       commissions: myCommissions,
       withdrawals: myWithdrawals,
       transactions: myTransactions,
@@ -790,7 +796,7 @@ router.get('/overview', requireAuth, requireCreator, async (req: AuthRequest, re
       id: Number(r.id),
       title: String(r.title || ''),
       slug: String(r.slug || ''),
-      coverImageUrl: (r.cover_image_url as string | null) || null,
+      coverImageUrl: resolvePublicCoverUrl(Number(r.id), (r.cover_image_url as string | null) || null),
       contentType: String(r.content_type || 'Notes'),
       categoryName: (r.category_name as string | null) || null,
       status: String(r.status || 'draft'),
@@ -916,7 +922,7 @@ router.get('/overview', requireAuth, requireCreator, async (req: AuthRequest, re
         displayName: profile?.displayName || userRow.name,
         tagline: profile?.tagline || null,
         expertise: profile?.expertise || null,
-        avatarUrl: userRow.avatarUrl || null,
+        avatarUrl: resolvePublicAvatarUrl(userRow.id, userRow.avatarUrl),
         verified: Boolean(profile?.verified),
         accountStatus: userRow.status,
         role: userRow.role,
@@ -1335,7 +1341,7 @@ router.get('/history', requireAuth, requireCreator, async (req: AuthRequest, res
           id: c.id,
           title: c.title,
           slug: c.slug,
-          coverImageUrl: c.coverImageUrl,
+          coverImageUrl: resolvePublicCoverUrl(c.id, c.coverImageUrl),
           contentType: c.contentType,
           categoryName: c.categoryName,
           subjectName: c.subjectName,
@@ -1437,12 +1443,17 @@ router.get('/history', requireAuth, requireCreator, async (req: AuthRequest, res
       clampedActPage * limit
     );
 
+    const safeTrash = filteredTrash.map((r) => ({
+      ...r,
+      coverImageUrl: resolvePublicCoverUrl(r.id, r.coverImageUrl),
+    }));
+
     return res.json({
       retentionDays: RETENTION_DAYS,
       summary,
-      deletedContents: filteredTrash,
+      deletedContents: safeTrash,
       history: filteredActivities.slice(0, 150),
-      recoverableItems: filteredTrash,
+      recoverableItems: safeTrash,
       historyLogs: filteredActivities.slice(0, 150),
       submissionHistory: {
         items: pagedSubmissions,
@@ -1652,6 +1663,7 @@ router.get('/published', requireAuth, requireCreator, async (req: AuthRequest, r
     return res.json({
       items: itemsRows.map((row) => ({
         ...row,
+        coverImageUrl: resolvePublicCoverUrl(row.id, row.coverImageUrl),
         priceInr: Number(row.priceInr || 0),
         viewsCount: Number(row.viewsCount || 0),
         downloadsCount: Number(row.downloadsCount || 0),
@@ -2062,7 +2074,7 @@ router.get('/pending/:id', requireAuth, requireCreator, async (req: AuthRequest,
         shortDescription: item.shortDescription,
         bodyHtml: item.bodyHtml,
         previewHtml: item.previewHtml,
-        coverImageUrl: item.coverImageUrl,
+        coverImageUrl: resolvePublicCoverUrl(item.id, item.coverImageUrl),
         categoryId: item.categoryId,
         categoryName: row.categoryName,
         subjectId: item.subjectId,
@@ -2216,7 +2228,7 @@ router.get('/contents/:id/details', requireAuth, requireCreator, async (req: Aut
         publisherName: item.publisherName,
         shortDescription: item.shortDescription,
         bodyHtml: item.bodyHtml,
-        coverImageUrl: item.coverImageUrl,
+        coverImageUrl: resolvePublicCoverUrl(item.id, item.coverImageUrl),
         categoryId: item.categoryId,
         categoryName: row.categoryName,
         subjectId: item.subjectId,
@@ -2668,7 +2680,11 @@ router.get('/contents/:id', requireAuth, requireCreator, async (req: AuthRequest
     const tags = await db.select().from(contentTags).where(eq(contentTags.contentId, id));
     const comm = await resolveCommissionRate(id, item.creatorId);
     return res.json({
-      content: { ...item, tags: tags.map((t) => t.tag) },
+      content: {
+        ...item,
+        coverImageUrl: resolvePublicCoverUrl(item.id, item.coverImageUrl),
+        tags: tags.map((t) => t.tag),
+      },
       files,
       commission: comm,
     });
@@ -2904,10 +2920,17 @@ router.put('/contents/:id', requireAuth, requireCreator, async (req: AuthRequest
       req.body?.previewHtml !== undefined
         ? sanitizeHtml(req.body.previewHtml) || createAutoPreview(bodyHtml || shortDescription)
         : existing.previewHtml;
-    const coverImageUrl =
-      req.body?.coverImageUrl !== undefined
-        ? sanitizeSafeUrl(req.body.coverImageUrl, true, true)
-        : existing.coverImageUrl;
+    const coverImageUrl = (() => {
+      if (req.body?.coverImageUrl === undefined) return existing.coverImageUrl;
+      const raw = String(req.body.coverImageUrl || '').trim();
+      if (raw.startsWith(`/api/catalog/covers/${existing.id}`)) {
+        return existing.coverImageUrl;
+      }
+      if (!raw && existing.coverImageUrl?.startsWith('data:image/')) {
+        return existing.coverImageUrl;
+      }
+      return sanitizeSafeUrl(raw, true, true);
+    })();
     const categoryId =
       req.body?.categoryId !== undefined
         ? req.body.categoryId
@@ -3996,13 +4019,14 @@ router.post(
       if (!req.file) {
         return res.status(400).json({ error: 'Please select an image file to upload.' });
       }
-      const { mimetype, buffer, originalname, size } = req.file;
+      const { mimetype, buffer, originalname } = req.file;
       if (!INLINE_IMAGE_MIMES.has(mimetype) || !hasValidImageSignature(buffer, mimetype)) {
         return res.status(400).json({
           error: 'Invalid image file. Please upload a valid JPG, PNG, WebP, or GIF photo.',
         });
       }
-      const base64 = buffer.toString('base64');
+      const optimized = await optimizeEditorImageBuffer(buffer, mimetype);
+      const base64 = optimized.buffer.toString('base64');
       const alt = path
         .basename(originalname, path.extname(originalname))
         .replace(/[^a-zA-Z0-9 _-]/g, ' ')
@@ -4010,9 +4034,9 @@ router.post(
         .slice(0, 80) || 'Illustration';
 
       return res.status(201).json({
-        url: `data:${mimetype};base64,${base64}`,
+        url: `data:${optimized.mimeType};base64,${base64}`,
         alt,
-        sizeBytes: size,
+        sizeBytes: optimized.buffer.length,
       });
     } catch (error) {
       console.error('Editor inline image upload error:', error);

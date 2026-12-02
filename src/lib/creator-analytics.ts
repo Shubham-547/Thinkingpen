@@ -16,6 +16,7 @@ import {
 } from '../db/schema.ts';
 import { getCachedAdminSettingsMap } from '../db/bootstrap.ts';
 import { normalizeEduQuery, tokenizeEdu } from './embeddings.ts';
+import { resolvePublicCoverUrl } from './media.ts';
 
 const IST_OFFSET_MS = 330 * 60 * 1000;
 
@@ -420,6 +421,7 @@ async function fetchCreatorActiveContents(creatorId: number): Promise<CreatorPub
 
   return rows.map((r) => ({
     ...r,
+    coverImageUrl: resolvePublicCoverUrl(r.id, r.coverImageUrl),
     priceInr: Number(r.priceInr || 0),
     avgRating: Number(r.avgRating || 0),
   }));
@@ -1635,7 +1637,7 @@ export async function getPublicationAnalyticsDetail(
       title: contentRow.title,
       shortDescription: contentRow.shortDescription || '',
       slug: contentRow.slug,
-      coverImageUrl: contentRow.coverImageUrl,
+      coverImageUrl: resolvePublicCoverUrl(contentRow.id, contentRow.coverImageUrl),
       contentType: contentRow.contentType,
       language: contentRow.language,
       classLevel: contentRow.classLevel,

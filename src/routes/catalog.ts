@@ -21,13 +21,18 @@ import {
   users,
   videoWatchProgress,
 } from '../db/schema.ts';
-import { getOrCompute, setCache } from '../lib/cache.ts';
+import { getCache, getOrCompute, setCache } from '../lib/cache.ts';
 import { queueContentView } from '../lib/jobs.ts';
 import {
   createPresignedObjectUrl,
+  findCachedDataUriVariant,
+  getDataUriSourceExt,
+  getOrCreateDataUriVariant,
   getOrCreateOptimizedImageVariant,
   negotiateImageFormat,
   normalizeRequestedWidth,
+  resolvePublicAvatarUrl,
+  resolvePublicCoverUrl,
 } from '../lib/media.ts';
 import { logSearchHistoryEntry, runSmartSearch } from '../lib/search-engine.ts';
 import {
@@ -133,12 +138,22 @@ async function buildHomeCatalogPayload() {
     contentCount: countByCat.get(c.id) || 0,
   }));
 
+  const lightTrending = trending.map((item) => ({
+    ...item,
+    shortDescription:
+      item.shortDescription && item.shortDescription.length > 260
+        ? `${item.shortDescription.slice(0, 257)}...`
+        : item.shortDescription,
+    coverImageUrl: resolvePublicCoverUrl(item.id, item.coverImageUrl),
+    creatorAvatar: resolvePublicAvatarUrl(item.creatorId, item.creatorAvatar),
+  }));
+
   const statsRaw = (countsRow.rows?.[0] || {}) as Record<string, unknown>;
 
   return {
     settings,
     categories: featuredCategories,
-    trending,
+    trending: lightTrending,
     stats: {
       publishedWorks: Number(statsRaw.published_works || 0),
       activeCreators: Number(statsRaw.active_creators || 0),
@@ -517,9 +532,17 @@ router.get('/contents', optionalAuth, async (req: AuthRequest, res) => {
       }
 
       const total = totalRows ? Number(totalRows[0]?.value || 0) : null;
+      const sanitizedItems = items.map((item) => ({
+        ...item,
+        shortDescription:
+          item.shortDescription && item.shortDescription.length > 280
+            ? `${item.shortDescription.slice(0, 277)}...`
+            : item.shortDescription,
+        coverImageUrl: resolvePublicCoverUrl(item.id, item.coverImageUrl),
+      }));
 
       return {
-        items,
+        items: sanitizedItems,
         total,
         limit,
         nextCursor,
@@ -531,7 +554,10 @@ router.get('/contents', optionalAuth, async (req: AuthRequest, res) => {
       ? await getOrCompute(cacheKey, 20_000, computeFeed)
       : await computeFeed();
 
-    res.setHeader('Cache-Control', 'private, max-age=15');
+    res.setHeader(
+      'Cache-Control',
+      req.user ? 'private, max-age=15' : 'public, max-age=20, stale-while-revalidate=60'
+    );
     return res.json(result);
   } catch (error) {
     console.error('Search contents error:', error);
@@ -858,7 +884,7 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
         shortDescription: item.shortDescription,
         bodyHtml: hasAccess ? item.bodyHtml : null,
         previewHtml: null,
-        coverImageUrl: item.coverImageUrl,
+        coverImageUrl: resolvePublicCoverUrl(item.id, item.coverImageUrl),
         categoryId: item.categoryId,
         categoryName: row.categoryName,
         categorySlug: row.categorySlug,
@@ -893,7 +919,7 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
         name: effectiveAuthorName,
         profileName: creatorProfile?.displayName || row.creatorName,
         bio: isAuthenticated ? row.creatorBio : null,
-        avatarUrl: row.creatorAvatar,
+        avatarUrl: resolvePublicAvatarUrl(item.creatorId, row.creatorAvatar),
         tagline: creatorProfile?.tagline || null,
         expertise: creatorProfile?.expertise || null,
         verified: creatorProfile?.verified || false,
@@ -903,7 +929,9 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
       files: safeFiles,
       comments: isAuthenticated ? commentRows : [],
       reviews: isAuthenticated ? reviewRows : [],
-      related: isAuthenticated ? related : [],
+      related: isAuthenticated
+        ? related.map((r) => ({ ...r, coverImageUrl: resolvePublicCoverUrl(r.id, r.coverImageUrl) }))
+        : [],
       userState: {
         isBookmarked,
         isLiked,
@@ -1098,8 +1126,260 @@ router.get('/files/:fileId', optionalAuth, async (req: AuthRequest, res) => {
   }
 });
 
+interface CoverMetaCacheEntry {
+  creatorId: number;
+  isPublicApproved: boolean;
+  isDataUri: boolean;
+  hash8?: string;
+  sourceExt?: string;
+  redirectUrl?: string;
+}
+
+interface AvatarMetaCacheEntry {
+  isDataUri: boolean;
+  hash8?: string;
+  sourceExt?: string;
+  redirectUrl?: string;
+}
+
+// GET /api/catalog/covers/:id (Optimized WebP/AVIF cover delivery for data:image covers + safe URL redirect)
+router.get('/covers/:id', optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    const contentId = Number(req.params.id);
+    if (!Number.isInteger(contentId) || contentId <= 0) {
+      return res.status(400).json({ error: 'Invalid content ID.' });
+    }
+
+    const reqWidth = normalizeRequestedWidth(req.query.w);
+    const reqFmt = negotiateImageFormat(req.headers.accept, req.query.fmt as string | undefined);
+
+    const metaKey = `catalog:cover_meta:${contentId}`;
+    const cachedMeta = getCache<CoverMetaCacheEntry>(metaKey);
+
+    let variant: { filePath: string; contentType: string } | null = null;
+    let isPublicApproved = false;
+
+    if (cachedMeta) {
+      const isOwner = req.user?.id === cachedMeta.creatorId;
+      const isAdmin = req.user?.role === 'admin';
+      isPublicApproved = cachedMeta.isPublicApproved;
+
+      if (!isPublicApproved && !isOwner && !isAdmin) {
+        return res.status(404).json({ error: 'Cover image not found.' });
+      }
+
+      if (!cachedMeta.isDataUri && cachedMeta.redirectUrl) {
+        res.setHeader(
+          'Cache-Control',
+          isPublicApproved ? 'public, max-age=3600, stale-while-revalidate=86400' : 'private, max-age=300'
+        );
+        return res.redirect(302, cachedMeta.redirectUrl);
+      }
+
+      if (cachedMeta.isDataUri && cachedMeta.hash8 && cachedMeta.sourceExt) {
+        variant = findCachedDataUriVariant({
+          cacheStem: `cover-${contentId}-${cachedMeta.hash8}`,
+          width: reqWidth,
+          format: reqFmt,
+          sourceExt: cachedMeta.sourceExt,
+        });
+      }
+    }
+
+    if (!variant) {
+      const [row] = await db
+        .select({
+          id: contents.id,
+          creatorId: contents.creatorId,
+          status: contents.status,
+          deletedAt: contents.deletedAt,
+          coverImageUrl: contents.coverImageUrl,
+        })
+        .from(contents)
+        .where(eq(contents.id, contentId))
+        .limit(1);
+
+      if (!row || !row.coverImageUrl) {
+        return res.status(404).json({ error: 'Cover image not found.' });
+      }
+
+      const isOwner = req.user?.id === row.creatorId;
+      const isAdmin = req.user?.role === 'admin';
+      isPublicApproved = row.status === 'approved' && !row.deletedAt;
+
+      if (!isPublicApproved && !isOwner && !isAdmin) {
+        return res.status(404).json({ error: 'Cover image not found.' });
+      }
+
+      const rawCover = row.coverImageUrl.trim();
+      if (!rawCover.startsWith('data:image/')) {
+        if (rawCover.startsWith(`/api/catalog/covers/${row.id}`)) {
+          return res.status(404).json({ error: 'Cover image not found.' });
+        }
+        setCache<CoverMetaCacheEntry>(
+          metaKey,
+          { creatorId: row.creatorId, isPublicApproved, isDataUri: false, redirectUrl: rawCover },
+          120_000
+        );
+        res.setHeader(
+          'Cache-Control',
+          isPublicApproved ? 'public, max-age=3600, stale-while-revalidate=86400' : 'private, max-age=300'
+        );
+        return res.redirect(302, rawCover);
+      }
+
+      const hash8 = crypto.createHash('sha1').update(rawCover).digest('hex').slice(0, 8);
+      const sourceInfo = getDataUriSourceExt(rawCover);
+      variant = await getOrCreateDataUriVariant({
+        dataUri: rawCover,
+        cacheStem: `cover-${row.id}-${hash8}`,
+        width: reqWidth,
+        format: reqFmt,
+      });
+
+      if (sourceInfo) {
+        setCache<CoverMetaCacheEntry>(
+          metaKey,
+          {
+            creatorId: row.creatorId,
+            isPublicApproved,
+            isDataUri: true,
+            hash8,
+            sourceExt: sourceInfo.ext,
+          },
+          120_000
+        );
+      }
+    }
+
+    const stat = await fs.promises.stat(variant.filePath);
+    const etag = `"${crypto
+      .createHash('md5')
+      .update(`cover:${contentId}:${path.basename(variant.filePath)}:${stat.size}:${stat.mtimeMs}`)
+      .digest('hex')}"`;
+
+    res.setHeader('ETag', etag);
+    res.setHeader('Vary', 'Accept');
+    if (req.headers['if-none-match'] === etag) {
+      return res.status(304).end();
+    }
+
+    res.setHeader('Content-Type', variant.contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader(
+      'Cache-Control',
+      isPublicApproved ? 'public, max-age=604800, stale-while-revalidate=86400' : 'private, max-age=300'
+    );
+    return res.sendFile(variant.filePath);
+  } catch (error) {
+    console.error('Cover image delivery error:', error);
+    return res.status(404).json({ error: 'Cover image unavailable.' });
+  }
+});
+
+// GET /api/catalog/avatars/:id (Optimized WebP/AVIF avatar delivery)
+router.get('/avatars/:id', async (req, res) => {
+  try {
+    const userId = Number(req.params.id);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      return res.status(400).json({ error: 'Invalid user ID.' });
+    }
+
+    const reqWidth = normalizeRequestedWidth(req.query.w || 320);
+    const reqFmt = negotiateImageFormat(req.headers.accept, req.query.fmt as string | undefined);
+
+    const metaKey = `catalog:avatar_meta:${userId}`;
+    const cachedMeta = getCache<AvatarMetaCacheEntry>(metaKey);
+    let variant: { filePath: string; contentType: string } | null = null;
+
+    if (cachedMeta) {
+      if (!cachedMeta.isDataUri && cachedMeta.redirectUrl) {
+        res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+        return res.redirect(302, cachedMeta.redirectUrl);
+      }
+      if (cachedMeta.isDataUri && cachedMeta.hash8 && cachedMeta.sourceExt) {
+        variant = findCachedDataUriVariant({
+          cacheStem: `avatar-${userId}-${cachedMeta.hash8}`,
+          width: reqWidth,
+          format: reqFmt,
+          sourceExt: cachedMeta.sourceExt,
+        });
+      }
+    }
+
+    if (!variant) {
+      const [userRow] = await db
+        .select({
+          id: users.id,
+          status: users.status,
+          avatarUrl: users.avatarUrl,
+        })
+        .from(users)
+        .where(eq(users.id, userId))
+        .limit(1);
+
+      if (!userRow || userRow.status !== 'active' || !userRow.avatarUrl) {
+        return res.status(404).json({ error: 'Avatar not found.' });
+      }
+
+      const rawAvatar = userRow.avatarUrl.trim();
+      if (!rawAvatar.startsWith('data:image/')) {
+        if (rawAvatar.startsWith(`/api/catalog/avatars/${userRow.id}`)) {
+          return res.status(404).json({ error: 'Avatar not found.' });
+        }
+        setCache<AvatarMetaCacheEntry>(
+          metaKey,
+          { isDataUri: false, redirectUrl: rawAvatar },
+          120_000
+        );
+        res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+        return res.redirect(302, rawAvatar);
+      }
+
+      const hash8 = crypto.createHash('sha1').update(rawAvatar).digest('hex').slice(0, 8);
+      const sourceInfo = getDataUriSourceExt(rawAvatar);
+      variant = await getOrCreateDataUriVariant({
+        dataUri: rawAvatar,
+        cacheStem: `avatar-${userRow.id}-${hash8}`,
+        width: reqWidth,
+        format: reqFmt,
+      });
+
+      if (sourceInfo) {
+        setCache<AvatarMetaCacheEntry>(
+          metaKey,
+          { isDataUri: true, hash8, sourceExt: sourceInfo.ext },
+          120_000
+        );
+      }
+    }
+
+    const stat = await fs.promises.stat(variant.filePath);
+    const etag = `"${crypto
+      .createHash('md5')
+      .update(`avatar:${userId}:${path.basename(variant.filePath)}:${stat.size}:${stat.mtimeMs}`)
+      .digest('hex')}"`;
+
+    res.setHeader('ETag', etag);
+    res.setHeader('Vary', 'Accept');
+    if (req.headers['if-none-match'] === etag) {
+      return res.status(304).end();
+    }
+
+    res.setHeader('Content-Type', variant.contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=86400');
+    return res.sendFile(variant.filePath);
+  } catch (error) {
+    console.error('Avatar delivery error:', error);
+    return res.status(404).json({ error: 'Avatar unavailable.' });
+  }
+});
+
 // GET /api/catalog/creators (Public directory — cached 45s)
-router.get('/creators', optionalAuth, async (_req, res) => {
+router.get('/creators', optionalAuth, async (req: AuthRequest, res) => {
   try {
     const payload = await getOrCompute('catalog:creators', 45_000, async () => {
       const [rows, counts] = await Promise.all([
@@ -1129,11 +1409,18 @@ router.get('/creators', optionalAuth, async (_req, res) => {
       ]);
       const countMap = new Map(counts.map((c) => [c.creatorId, Number(c.total)]));
       return {
-        creators: rows.map((r) => ({ ...r, publishedCount: countMap.get(r.id) || 0 })),
+        creators: rows.map((r) => ({
+          ...r,
+          avatarUrl: resolvePublicAvatarUrl(r.id, r.avatarUrl),
+          publishedCount: countMap.get(r.id) || 0,
+        })),
       };
     });
 
-    res.setHeader('Cache-Control', 'private, max-age=30');
+    res.setHeader(
+      'Cache-Control',
+      req.user ? 'private, max-age=30' : 'public, max-age=30, stale-while-revalidate=120'
+    );
     return res.json(payload);
   } catch (error) {
     console.error('Creators directory error:', error);
@@ -1217,10 +1504,22 @@ router.get('/creators/:id', optionalAuth, async (req: AuthRequest, res) => {
     const fallbackName = creator.displayName || creator.name;
     const enrichedWorks = works.map((w) => ({
       ...w,
+      shortDescription:
+        w.shortDescription && w.shortDescription.length > 280
+          ? `${w.shortDescription.slice(0, 277)}...`
+          : w.shortDescription,
+      coverImageUrl: resolvePublicCoverUrl(w.id, w.coverImageUrl),
       creatorName: (w.authorName || '').trim() || fallbackName,
     }));
 
-    return res.json({ creator, contents: enrichedWorks, isFollowing: followRows.length > 0 });
+    return res.json({
+      creator: {
+        ...creator,
+        avatarUrl: resolvePublicAvatarUrl(creator.id, creator.avatarUrl),
+      },
+      contents: enrichedWorks,
+      isFollowing: followRows.length > 0,
+    });
   } catch (error) {
     console.error('Creator profile error:', error);
     return res.status(500).json({ error: 'Unable to load creator profile.' });

@@ -16,6 +16,8 @@ import {
   reviews,
   users,
 } from '../db/schema.ts';
+import { invalidateCatalogCache } from '../lib/cache.ts';
+import { resolvePublicCoverUrl } from '../lib/media.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
 
 const router = Router();
@@ -70,6 +72,7 @@ router.post('/likes/:contentId', requireAuth, async (req: AuthRequest, res) => {
         .update(contents)
         .set({ likesCount: sql`GREATEST(0, ${contents.likesCount} - 1)` })
         .where(eq(contents.id, contentId));
+      invalidateCatalogCache();
       return res.json({ liked: false });
     }
 
@@ -78,6 +81,7 @@ router.post('/likes/:contentId', requireAuth, async (req: AuthRequest, res) => {
       .update(contents)
       .set({ likesCount: sql`${contents.likesCount} + 1` })
       .where(eq(contents.id, contentId));
+    invalidateCatalogCache();
     return res.json({ liked: true });
   } catch (error) {
     console.error('Like toggle error:', error);
@@ -282,6 +286,8 @@ router.post('/reviews/:contentId', requireAuth, async (req: AuthRequest, res) =>
       })
       .where(eq(contents.id, contentId));
 
+    invalidateCatalogCache();
+
     return res.status(201).json({
       review: { ...saved, userName: req.user!.name },
       avgRating: avg.toFixed(2),
@@ -463,8 +469,14 @@ router.get('/user-dashboard', requireAuth, async (req: AuthRequest, res) => {
       ]);
 
     return res.json({
-      purchases: purchasedItems,
-      bookmarks: bookmarkedItems,
+      purchases: purchasedItems.map((p) => ({
+        ...p,
+        coverImageUrl: resolvePublicCoverUrl(p.contentId, p.coverImageUrl),
+      })),
+      bookmarks: bookmarkedItems.map((b) => ({
+        ...b,
+        coverImageUrl: resolvePublicCoverUrl(b.contentId, b.coverImageUrl),
+      })),
       following: followingCreators,
       notifications: userNotifications,
       paymentHistory,

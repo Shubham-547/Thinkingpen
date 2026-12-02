@@ -22,6 +22,7 @@ import {
   stemEduToken,
   tokenizeEdu,
 } from './embeddings.ts';
+import { resolvePublicAvatarUrl, resolvePublicCoverUrl } from './media.ts';
 
 export interface IndexedCatalogItem {
   id: number;
@@ -202,6 +203,8 @@ function buildIndexedCatalogItem(
 
   return {
     ...row,
+    coverImageUrl: resolvePublicCoverUrl(row.id, row.coverImageUrl),
+    creatorAvatar: resolvePublicAvatarUrl(row.creatorId, row.creatorAvatar),
     tags,
     effectiveClassLevel: row.classLevel || extracted.classLevel,
     effectiveChapter: row.chapter || (extracted.chapterOrder ? `Chapter ${extracted.chapterOrder}` : null),
@@ -1277,7 +1280,7 @@ export async function getContinueWatching(userId: number, limit = 6, excludeCont
     slug: r.content.slug,
     authorName: r.content.authorName,
     shortDescription: r.content.shortDescription,
-    coverImageUrl: r.content.coverImageUrl,
+    coverImageUrl: resolvePublicCoverUrl(r.content.id, r.content.coverImageUrl),
     contentType: r.content.contentType,
     language: r.content.language,
     priceInr: r.content.priceInr,

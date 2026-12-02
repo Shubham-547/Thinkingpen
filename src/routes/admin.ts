@@ -33,6 +33,7 @@ import {
   sendAccountDeletedEmail,
 } from '../lib/mailer.ts';
 import { clampCommission, refundCapturedPayment } from '../lib/payments.ts';
+import { resolvePublicAvatarUrl } from '../lib/media.ts';
 import { slugify } from '../lib/security.ts';
 import {
   invalidateUserAuthCache,
@@ -725,7 +726,7 @@ router.get('/users/:identifier/dossier', async (req: AuthRequest, res) => {
         blockedUntil: targetUser.blockedUntil,
         blockedAt: targetUser.blockedAt,
         emailVerified: targetUser.emailVerified,
-        avatarUrl: targetUser.avatarUrl,
+        avatarUrl: resolvePublicAvatarUrl(targetUser.id, targetUser.avatarUrl),
         bio: targetUser.bio,
         createdAt: targetUser.createdAt,
       },

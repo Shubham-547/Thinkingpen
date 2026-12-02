@@ -204,6 +204,186 @@ export async function getOrCreateOptimizedImageVariant(params: {
   return { filePath: outPath, contentType };
 }
 
+const DATA_IMAGE_URI_RE = /^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i;
+
+export function getDataUriSourceExt(dataUri: string): { ext: string; mime: string } | null {
+  const head = dataUri.slice(0, 64);
+  const match = /^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,/i.exec(head);
+  if (!match) return null;
+  const mime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+  const ext =
+    mime === 'image/jpeg'
+      ? 'jpg'
+      : mime === 'image/png'
+      ? 'png'
+      : mime === 'image/webp'
+      ? 'webp'
+      : 'gif';
+  return { ext, mime };
+}
+
+export function findCachedDataUriVariant(params: {
+  cacheStem: string;
+  width: number | null;
+  format: 'avif' | 'webp' | null;
+  sourceExt: string;
+}): { filePath: string; contentType: string } | null {
+  const thumbsDir = getThumbsRoot();
+  const safeStem = path.basename(params.cacheStem).replace(/[^a-zA-Z0-9._-]/g, '_');
+  const isGif = params.sourceExt === 'gif';
+  const targetFmt = isGif ? null : params.format;
+  const targetWidth = isGif ? null : params.width;
+  const outExt = targetFmt === 'avif' ? 'avif' : targetFmt === 'webp' ? 'webp' : params.sourceExt;
+  const contentType =
+    outExt === 'avif'
+      ? 'image/avif'
+      : outExt === 'webp'
+      ? 'image/webp'
+      : outExt === 'png'
+      ? 'image/png'
+      : outExt === 'gif'
+      ? 'image/gif'
+      : 'image/jpeg';
+  const suffix = targetWidth ? `${targetWidth}w` : 'orig';
+  const outPath = path.join(thumbsDir, `${safeStem}.${suffix}.${outExt}`);
+  if (fs.existsSync(outPath)) {
+    return { filePath: outPath, contentType };
+  }
+  return null;
+}
+
+function digestShort(raw: string): string {
+  return crypto.createHash('sha1').update(raw).digest('hex').slice(0, 8);
+}
+
+/**
+ * Replaces oversized DB-stored data:image/* cover strings with cacheable URL endpoints
+ * without mutating original database rows.
+ */
+export function resolvePublicCoverUrl(contentId: number, rawUrl: string | null | undefined): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('data:image/')) {
+    return `/api/catalog/covers/${contentId}?v=${digestShort(trimmed)}`;
+  }
+  return trimmed;
+}
+
+/**
+ * Replaces oversized DB-stored data:image/* user avatars with cacheable URL endpoints.
+ */
+export function resolvePublicAvatarUrl(userId: number, rawUrl: string | null | undefined): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('data:image/')) {
+    return `/api/catalog/avatars/${userId}?v=${digestShort(trimmed)}`;
+  }
+  return trimmed;
+}
+
+/**
+ * Decodes a data:image/* base64 URI once, transforms to WebP/AVIF via Sharp off-thread,
+ * and caches the resulting binary on disk inside .thumbs/.
+ */
+export async function getOrCreateDataUriVariant(params: {
+  dataUri: string;
+  cacheStem: string;
+  width: number | null;
+  format: 'avif' | 'webp' | null;
+}): Promise<{ filePath: string; contentType: string }> {
+  const match = DATA_IMAGE_URI_RE.exec(params.dataUri.trim());
+  if (!match) {
+    throw new Error('Invalid or unsupported image data URI.');
+  }
+  const sourceMime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+  const base64Body = match[2].replace(/\s+/g, '');
+
+  const thumbsDir = getThumbsRoot();
+  const safeStem = path.basename(params.cacheStem).replace(/[^a-zA-Z0-9._-]/g, '_');
+
+  const isGif = sourceMime === 'image/gif';
+  const targetFmt = isGif ? null : params.format;
+  const targetWidth = isGif ? null : params.width;
+
+  let outExt = 'bin';
+  let outMime = sourceMime;
+  if (targetFmt === 'avif') {
+    outExt = 'avif';
+    outMime = 'image/avif';
+  } else if (targetFmt === 'webp') {
+    outExt = 'webp';
+    outMime = 'image/webp';
+  } else if (sourceMime === 'image/jpeg') {
+    outExt = 'jpg';
+  } else if (sourceMime === 'image/png') {
+    outExt = 'png';
+  } else if (sourceMime === 'image/webp') {
+    outExt = 'webp';
+  } else if (sourceMime === 'image/gif') {
+    outExt = 'gif';
+  }
+
+  const suffix = targetWidth ? `${targetWidth}w` : 'orig';
+  const outPath = path.join(thumbsDir, `${safeStem}.${suffix}.${outExt}`);
+
+  if (fs.existsSync(outPath)) {
+    return { filePath: outPath, contentType: outMime };
+  }
+
+  let task = inflightTransforms.get(outPath);
+  if (!task) {
+    task = (async () => {
+      const buf = Buffer.from(base64Body, 'base64');
+      if (!buf.length) {
+        throw new Error('Empty image data URI.');
+      }
+      const tmpPath = `${outPath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+      if (!targetFmt && !targetWidth) {
+        await fs.promises.writeFile(tmpPath, buf);
+      } else {
+        let pipeline = sharp(buf, { failOn: 'none' }).rotate();
+        if (targetWidth) {
+          pipeline = pipeline.resize({ width: targetWidth, withoutEnlargement: true });
+        }
+        if (targetFmt === 'avif') {
+          pipeline = pipeline.avif({ quality: 52, effort: 3 });
+        } else if (targetFmt === 'webp') {
+          pipeline = pipeline.webp({ quality: 78, effort: 4 });
+        }
+        await pipeline.toFile(tmpPath);
+      }
+      fs.renameSync(tmpPath, outPath);
+      return outPath;
+    })().finally(() => {
+      inflightTransforms.delete(outPath);
+    });
+    inflightTransforms.set(outPath, task);
+  }
+
+  await task;
+  return { filePath: outPath, contentType: outMime };
+}
+
+/**
+ * Compresses inline manuscript editor images to bounded WebP (max 1200px) so HTML bodies remain compact.
+ */
+export async function optimizeEditorImageBuffer(
+  input: Buffer,
+  mimeType: string
+): Promise<{ buffer: Buffer; mimeType: string; ext: string }> {
+  if (mimeType === 'image/gif') {
+    return { buffer: input, mimeType: 'image/gif', ext: '.gif' };
+  }
+  const optimized = await sharp(input, { failOn: 'none' })
+    .rotate()
+    .resize({ width: 1200, withoutEnlargement: true })
+    .webp({ quality: 80, effort: 4 })
+    .toBuffer();
+  return { buffer: optimized, mimeType: 'image/webp', ext: '.webp' };
+}
+
 /**
  * Enqueues non-blocking background thumbnail generation (480w WebP + AVIF) right after upload
  * so feed thumbnails are ready immediately without delaying the upload HTTP response.
