@@ -28,7 +28,7 @@ export const PRESET_COVERS = [
 ];
 
 export const HERO_LIBRARY_IMAGE = '/src/assets/images/hero_scholar_library_1794993004508.jpg';
-export const HOME_HERO_BANNER = '/assets/aistudio/file_00000000e70c82119d34732233aebda4_28236e72.png';
+export const HOME_HERO_BANNER = '/assets/aistudio/file_00000000716082118351cc1c36261b31_9e247c2e.png';
 
 // In-memory state (Firebase ID tokens are NEVER stored in localStorage)
 export const store = {
