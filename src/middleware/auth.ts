@@ -97,28 +97,33 @@ export async function autoUnblockIfExpired(user: DbUser): Promise<DbUser> {
     user.blockedUntil &&
     new Date(user.blockedUntil).getTime() <= Date.now()
   ) {
-    const [restored] = await db
-      .update(users)
-      .set({
+    try {
+      const [restored] = await db
+        .update(users)
+        .set({
+          status: 'active',
+          blockedReason: null,
+          blockedUntil: null,
+          blockedAt: null,
+          blockedBy: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, user.id))
+        .returning();
+      const finalUser = restored || {
+        ...user,
         status: 'active',
         blockedReason: null,
         blockedUntil: null,
         blockedAt: null,
         blockedBy: null,
-        updatedAt: new Date(),
-      })
-      .where(eq(users.id, user.id))
-      .returning();
-    const finalUser = restored || {
-      ...user,
-      status: 'active',
-      blockedReason: null,
-      blockedUntil: null,
-      blockedAt: null,
-      blockedBy: null,
-    };
-    cacheUser(finalUser);
-    return finalUser;
+      };
+      cacheUser(finalUser);
+      return finalUser;
+    } catch (err) {
+      console.warn('autoUnblockIfExpired skipped due to DB error:', err instanceof Error ? err.message : err);
+      return user;
+    }
   }
   return user;
 }
@@ -363,29 +368,41 @@ function extractBearer(req: Request): { token: string | null; fileId?: number } 
 }
 
 export const optionalAuth = async (req: AuthRequest, _res: Response, next: NextFunction) => {
-  const { token, fileId } = extractBearer(req);
-  if (!token) return next();
-  const user = await resolveUserFromToken(token, fileId);
-  if (user && user.status === 'active') {
-    req.user = user;
+  try {
+    const { token, fileId } = extractBearer(req);
+    if (!token) return next();
+    const user = await resolveUserFromToken(token, fileId);
+    if (user && user.status === 'active') {
+      req.user = user;
+    }
+  } catch (err) {
+    console.warn('optionalAuth warning:', err instanceof Error ? err.message : err);
   }
   return next();
 };
 
 export const requireAuth = async (req: AuthRequest, res: Response, next: NextFunction) => {
-  const { token, fileId } = extractBearer(req);
-  if (!token) {
-    return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+  try {
+    const { token, fileId } = extractBearer(req);
+    if (!token) {
+      return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+    }
+    const user = await resolveUserFromToken(token, fileId);
+    if (!user) {
+      return res.status(401).json({ error: 'Session invalid or expired. Please sign in again.' });
+    }
+    if (user.status === 'blocked' || user.status === 'suspended') {
+      return res.status(403).json(buildBlockedPayload(user));
+    }
+    req.user = user;
+    return next();
+  } catch (err) {
+    console.error('requireAuth error:', err);
+    if (!res.headersSent) {
+      return res.status(503).json({ error: 'Authentication service temporarily unavailable. Please try again.' });
+    }
+    return undefined;
   }
-  const user = await resolveUserFromToken(token, fileId);
-  if (!user) {
-    return res.status(401).json({ error: 'Session invalid or expired. Please sign in again.' });
-  }
-  if (user.status === 'blocked' || user.status === 'suspended') {
-    return res.status(403).json(buildBlockedPayload(user));
-  }
-  req.user = user;
-  return next();
 };
 
 export const requireCreator = (req: AuthRequest, res: Response, next: NextFunction) => {

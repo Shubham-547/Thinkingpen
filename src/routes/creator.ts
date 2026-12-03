@@ -3724,7 +3724,20 @@ router.post('/uploads/chunk/complete', requireAuth, requireCreator, async (req: 
         if (totalSize > rule.maxBytes) {
           throw new Error('File exceeds maximum allowed size.');
         }
-        ws.write(chunkBuf);
+        if (!ws.write(chunkBuf)) {
+          await new Promise<void>((resolve, reject) => {
+            const onDrain = () => {
+              ws.off('error', onError);
+              resolve();
+            };
+            const onError = (err: Error) => {
+              ws.off('drain', onDrain);
+              reject(err);
+            };
+            ws.once('drain', onDrain);
+            ws.once('error', onError);
+          });
+        }
       }
       await new Promise<void>((resolve, reject) => {
         ws.on('finish', resolve);

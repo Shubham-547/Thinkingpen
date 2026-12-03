@@ -54,35 +54,41 @@ function createImageNegotiationMiddleware(baseDir: string) {
   }
 
   return async (req: express.Request, res: express.Response, next: express.NextFunction) => {
-    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
-    const ext = path.extname(req.path).toLowerCase();
-    if (!['.png', '.jpg', '.jpeg'].includes(ext)) return next();
+    try {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+      const ext = path.extname(req.path).toLowerCase();
+      if (!['.png', '.jpg', '.jpeg'].includes(ext)) return next();
 
-    const accept = String(req.headers.accept || '').toLowerCase();
-    const cleanRel = req.path.replace(/^\/+/, '');
-    const origPath = path.resolve(baseDir, cleanRel);
-    if (!origPath.startsWith(resolvedBase)) return next();
+      const accept = String(req.headers.accept || '').toLowerCase();
+      const cleanRel = req.path.replace(/^\/+/, '');
+      const origPath = path.resolve(baseDir, cleanRel);
+      if (!origPath.startsWith(resolvedBase + path.sep)) return next();
 
-    const stem = origPath.slice(0, -ext.length);
-    const candidates: Array<{ file: string; mime: string }> = [];
-    if (accept.includes('image/avif')) {
-      candidates.push({ file: `${stem}.avif`, mime: 'image/avif' });
-    }
-    if (accept.includes('image/webp')) {
-      candidates.push({ file: `${stem}.webp`, mime: 'image/webp' });
-    }
-
-    for (const c of candidates) {
-      if (await checkFileExists(c.file)) {
-        res.setHeader('Content-Type', c.mime);
-        res.setHeader('Vary', 'Accept');
-        res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
-        return res.sendFile(c.file);
+      const stem = origPath.slice(0, -ext.length);
+      const candidates: Array<{ file: string; mime: string }> = [];
+      if (accept.includes('image/avif')) {
+        candidates.push({ file: `${stem}.avif`, mime: 'image/avif' });
       }
-    }
+      if (accept.includes('image/webp')) {
+        candidates.push({ file: `${stem}.webp`, mime: 'image/webp' });
+      }
 
-    res.setHeader('Vary', 'Accept');
-    return next();
+      for (const c of candidates) {
+        if (await checkFileExists(c.file)) {
+          res.setHeader('Content-Type', c.mime);
+          res.setHeader('Vary', 'Accept');
+          res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
+          return res.sendFile(c.file, (err) => {
+            if (err && !res.headersSent) next();
+          });
+        }
+      }
+
+      res.setHeader('Vary', 'Accept');
+      return next();
+    } catch {
+      return next();
+    }
   };
 }
 
@@ -335,77 +341,87 @@ async function startServer() {
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&apos;');
 
-    const xmlPayload = await getOrCompute(`catalog:sitemap_xml_v1:${baseUrl}`, 900_000, async () => {
+    try {
+      const xmlPayload = await getOrCompute(`catalog:sitemap_xml_v1:${baseUrl}`, 900_000, async () => {
+        const today = new Date().toISOString().slice(0, 10);
+        const staticEntries: Array<{ loc: string; changefreq: string; priority: string; lastmod: string }> = [
+          { loc: `${baseUrl}/`, changefreq: 'daily', priority: '1.0', lastmod: today },
+          { loc: `${baseUrl}/explore`, changefreq: 'daily', priority: '0.9', lastmod: today },
+          { loc: `${baseUrl}/notes`, changefreq: 'daily', priority: '0.9', lastmod: today },
+          { loc: `${baseUrl}/study-materials`, changefreq: 'daily', priority: '0.9', lastmod: today },
+          { loc: `${baseUrl}/pdf-library`, changefreq: 'daily', priority: '0.9', lastmod: today },
+          { loc: `${baseUrl}/articles`, changefreq: 'daily', priority: '0.8', lastmod: today },
+          { loc: `${baseUrl}/videos`, changefreq: 'daily', priority: '0.8', lastmod: today },
+          { loc: `${baseUrl}/poems-stories`, changefreq: 'weekly', priority: '0.7', lastmod: today },
+          { loc: `${baseUrl}/categories`, changefreq: 'weekly', priority: '0.8', lastmod: today },
+          { loc: `${baseUrl}/creators`, changefreq: 'daily', priority: '0.8', lastmod: today },
+          { loc: `${baseUrl}/about`, changefreq: 'monthly', priority: '0.5', lastmod: today },
+          { loc: `${baseUrl}/contact`, changefreq: 'monthly', priority: '0.5', lastmod: today },
+          { loc: `${baseUrl}/privacy`, changefreq: 'monthly', priority: '0.4', lastmod: today },
+          { loc: `${baseUrl}/terms`, changefreq: 'monthly', priority: '0.4', lastmod: today },
+          { loc: `${baseUrl}/copyright`, changefreq: 'monthly', priority: '0.4', lastmod: today },
+        ];
+
+        try {
+          const [publishedRows, creatorRows] = await Promise.all([
+            db
+              .select({ slug: contents.slug, updatedAt: contents.updatedAt })
+              .from(contents)
+              .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt)))
+              .orderBy(desc(contents.updatedAt))
+              .limit(500),
+            db
+              .select({ id: users.id, updatedAt: users.updatedAt })
+              .from(users)
+              .where(and(eq(users.status, 'active'), inArray(users.role, ['creator', 'admin'])))
+              .orderBy(desc(users.updatedAt))
+              .limit(200),
+          ]);
+
+          for (const item of publishedRows) {
+            if (!item.slug) continue;
+            staticEntries.push({
+              loc: `${baseUrl}/content/${encodeURIComponent(item.slug)}`,
+              changefreq: 'weekly',
+              priority: '0.8',
+              lastmod: (item.updatedAt ? new Date(item.updatedAt) : new Date()).toISOString().slice(0, 10),
+            });
+          }
+          for (const cr of creatorRows) {
+            staticEntries.push({
+              loc: `${baseUrl}/creator-profile/${cr.id}`,
+              changefreq: 'weekly',
+              priority: '0.6',
+              lastmod: (cr.updatedAt ? new Date(cr.updatedAt) : new Date()).toISOString().slice(0, 10),
+            });
+          }
+        } catch (err) {
+          console.warn('Sitemap dynamic lookup fallback:', (err as Error).message);
+        }
+
+        return [
+          '<?xml version="1.0" encoding="UTF-8"?>',
+          '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+          ...staticEntries.map(
+            (u) =>
+              `  <url>\n    <loc>${escapeXml(u.loc)}</loc>\n    <lastmod>${escapeXml(u.lastmod)}</lastmod>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`
+          ),
+          '</urlset>',
+        ].join('\n');
+      });
+
+      res.type('application/xml');
+      res.setHeader('Cache-Control', 'public, max-age=900');
+      return res.send(xmlPayload);
+    } catch (error) {
+      console.error('Sitemap generation fallback error:', error);
       const today = new Date().toISOString().slice(0, 10);
-      const staticEntries: Array<{ loc: string; changefreq: string; priority: string; lastmod: string }> = [
-        { loc: `${baseUrl}/`, changefreq: 'daily', priority: '1.0', lastmod: today },
-        { loc: `${baseUrl}/explore`, changefreq: 'daily', priority: '0.9', lastmod: today },
-        { loc: `${baseUrl}/notes`, changefreq: 'daily', priority: '0.9', lastmod: today },
-        { loc: `${baseUrl}/study-materials`, changefreq: 'daily', priority: '0.9', lastmod: today },
-        { loc: `${baseUrl}/pdf-library`, changefreq: 'daily', priority: '0.9', lastmod: today },
-        { loc: `${baseUrl}/articles`, changefreq: 'daily', priority: '0.8', lastmod: today },
-        { loc: `${baseUrl}/videos`, changefreq: 'daily', priority: '0.8', lastmod: today },
-        { loc: `${baseUrl}/poems-stories`, changefreq: 'weekly', priority: '0.7', lastmod: today },
-        { loc: `${baseUrl}/categories`, changefreq: 'weekly', priority: '0.8', lastmod: today },
-        { loc: `${baseUrl}/creators`, changefreq: 'daily', priority: '0.8', lastmod: today },
-        { loc: `${baseUrl}/about`, changefreq: 'monthly', priority: '0.5', lastmod: today },
-        { loc: `${baseUrl}/contact`, changefreq: 'monthly', priority: '0.5', lastmod: today },
-        { loc: `${baseUrl}/privacy`, changefreq: 'monthly', priority: '0.4', lastmod: today },
-        { loc: `${baseUrl}/terms`, changefreq: 'monthly', priority: '0.4', lastmod: today },
-        { loc: `${baseUrl}/copyright`, changefreq: 'monthly', priority: '0.4', lastmod: today },
-      ];
-
-      try {
-        const [publishedRows, creatorRows] = await Promise.all([
-          db
-            .select({ slug: contents.slug, updatedAt: contents.updatedAt })
-            .from(contents)
-            .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt)))
-            .orderBy(desc(contents.updatedAt))
-            .limit(500),
-          db
-            .select({ id: users.id, updatedAt: users.updatedAt })
-            .from(users)
-            .where(and(eq(users.status, 'active'), inArray(users.role, ['creator', 'admin'])))
-            .orderBy(desc(users.updatedAt))
-            .limit(200),
-        ]);
-
-        for (const item of publishedRows) {
-          if (!item.slug) continue;
-          staticEntries.push({
-            loc: `${baseUrl}/content/${encodeURIComponent(item.slug)}`,
-            changefreq: 'weekly',
-            priority: '0.8',
-            lastmod: (item.updatedAt ? new Date(item.updatedAt) : new Date()).toISOString().slice(0, 10),
-          });
-        }
-        for (const cr of creatorRows) {
-          staticEntries.push({
-            loc: `${baseUrl}/creator-profile/${cr.id}`,
-            changefreq: 'weekly',
-            priority: '0.6',
-            lastmod: (cr.updatedAt ? new Date(cr.updatedAt) : new Date()).toISOString().slice(0, 10),
-          });
-        }
-      } catch (err) {
-        console.warn('Sitemap dynamic lookup fallback:', (err as Error).message);
-      }
-
-      return [
-        '<?xml version="1.0" encoding="UTF-8"?>',
-        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
-        ...staticEntries.map(
-          (u) =>
-            `  <url>\n    <loc>${escapeXml(u.loc)}</loc>\n    <lastmod>${escapeXml(u.lastmod)}</lastmod>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`
-        ),
-        '</urlset>',
-      ].join('\n');
-    });
-
-    res.type('application/xml');
-    res.setHeader('Cache-Control', 'public, max-age=900');
-    res.send(xmlPayload);
+      res.type('application/xml');
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      return res.status(200).send(
+        `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url>\n    <loc>${escapeXml(baseUrl)}/</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>daily</changefreq>\n    <priority>1.0</priority>\n  </url>\n</urlset>`
+      );
+    }
   });
 
   // Agentic browsing manifest per llms.txt specification (cached under catalog: prefix for auto-invalidation)
@@ -714,24 +730,55 @@ async function startServer() {
         return res.status(404).end();
       }
       res.setHeader('Cache-Control', 'no-cache');
-      return res.sendFile(path.join(distDir, 'index.html'));
+      return res.sendFile(path.join(distDir, 'index.html'), (err) => {
+        if (err && !res.headersSent) res.status(404).end();
+      });
     });
   }
 
-  await ensureBaselineCatalog();
-  warmHomeCache().catch(() => {});
-  backfillMissingEmbeddings().catch((err) => {
-    console.warn('Initial embedding backfill warning:', err);
+  // Open the HTTP port immediately so Render health checks and cold-start traffic never time out with 502
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`ScholarPress server listening on http://0.0.0.0:${PORT}`);
   });
-  purgeExpiredDeletedContents().catch((err) => {
-    console.warn('Initial 15-day soft-delete purge warning:', err);
+
+  // Match/exceed Render & Cloudflare reverse proxy idle keep-alive (typically 60-90s)
+  // to prevent intermittent ECONNRESET / 502 Bad Gateway socket race conditions
+  server.keepAliveTimeout = 120_000;
+  server.headersTimeout = 125_000;
+  server.requestTimeout = 60_000;
+  server.on('clientError', (err, socket) => {
+    if ((err as NodeJS.ErrnoException).code === 'ECONNRESET' || !socket.writable) {
+      return;
+    }
+    socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
   });
-  purgeExpiredPendingSignups().catch((err) => {
-    console.warn('Initial pending signup purge warning:', err);
+  server.on('error', (err) => {
+    console.error('HTTP server socket error:', err);
   });
-  purgeExpiredPasswordResetTokens().catch((err) => {
-    console.warn('Initial password reset token purge warning:', err);
-  });
+
+  // Run idempotent catalog bootstrap & cache warmup immediately in background, then stagger heavy maintenance
+  ensureBaselineCatalog()
+    .then(() => warmHomeCache().catch(() => {}))
+    .catch((err) => {
+      console.warn('Background catalog bootstrap warning:', err);
+    });
+
+  const startupMaintenanceTimer = setTimeout(() => {
+    backfillMissingEmbeddings().catch((err) => {
+      console.warn('Initial embedding backfill warning:', err);
+    });
+    purgeExpiredDeletedContents().catch((err) => {
+      console.warn('Initial 15-day soft-delete purge warning:', err);
+    });
+    purgeExpiredPendingSignups().catch((err) => {
+      console.warn('Initial pending signup purge warning:', err);
+    });
+    purgeExpiredPasswordResetTokens().catch((err) => {
+      console.warn('Initial password reset token purge warning:', err);
+    });
+  }, 3000);
+  startupMaintenanceTimer.unref?.();
+
   const purgeTimer = setInterval(() => {
     purgeExpiredDeletedContents().catch((err) => {
       console.warn('Scheduled 15-day soft-delete purge warning:', err);
@@ -745,10 +792,6 @@ async function startServer() {
   }, 60 * 60 * 1000);
   purgeTimer.unref?.();
 
-  const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`ScholarPress server listening on http://0.0.0.0:${PORT}`);
-  });
-
   // Graceful shutdown: flush buffered view increments before container terminates
   const shutdown = async (signal: string) => {
     console.log(`Received ${signal}, flushing batched views and shutting down...`);
@@ -759,6 +802,18 @@ async function startServer() {
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));
 }
+
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled Promise Rejection (prevented container crash):', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('Uncaught Exception:', err);
+  const code = (err as NodeJS.ErrnoException).code;
+  if (code === 'EADDRINUSE' || code === 'EACCES') {
+    process.exit(1);
+  }
+});
 
 startServer().catch((err) => {
   console.error('Fatal error starting server:', err);
