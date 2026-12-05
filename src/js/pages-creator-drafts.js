@@ -139,7 +139,7 @@ function renderDraftMediaHtml(c, isMobileCompact = false) {
         decoding="async"
         referrerpolicy="no-referrer"
         class="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-        onerror="this.style.display='none';this.nextElementSibling.style.display='flex';"
+        data-sp-img-fallback="sibling"
       />
       <div style="display:none" class="absolute inset-0 ${fallbackBg} flex-col justify-between p-3 text-white select-none">
         <div class="flex items-center justify-end">
@@ -408,6 +408,7 @@ function renderDraftsDynamicRegionHtml(payload) {
                             ? `<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 tabular-nums">${formatInr(c.priceInr)}</span>`
                             : ''
                         }
+                        <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-violet-50 text-[#6D28D9] dark:bg-violet-950/50 dark:text-violet-300 tabular-nums">Step ${Math.min(4, Math.max(1, Number(c.wizardStep || 1)))}/4</span>
                       </div>
 
                       <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 pt-1 mt-auto">
@@ -506,7 +507,7 @@ function renderDraftsDynamicRegionHtml(payload) {
             <h2 class="font-display text-lg font-semibold text-slate-900 dark:text-white">No Draft Content Yet</h2>
             <p class="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">Create your first content and save it as a draft to refine, preview, and publish anytime.</p>
             <div class="pt-1">
-              <a href="#/creator/upload" class="inline-flex items-center gap-1.5 min-h-[42px] px-5 py-2.5 text-xs sm:text-sm font-semibold rounded-xl bg-[#5a1fd8] hover:bg-[#4c1d95] text-white transition-colors">
+              <a href="#/creator/upload?new=1" class="inline-flex items-center gap-1.5 min-h-[42px] px-5 py-2.5 text-xs sm:text-sm font-semibold rounded-xl bg-[#5a1fd8] hover:bg-[#4c1d95] text-white transition-colors">
                 + Upload New Content
               </a>
             </div>
@@ -577,7 +578,7 @@ export function renderDraftContentSectionHtml(payload) {
           </div>
         </div>
         <a
-          href="#/creator/upload"
+          href="#/creator/upload?new=1"
           class="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 text-xs sm:text-sm font-semibold rounded-xl bg-[#5a1fd8] hover:bg-[#4c1d95] text-white transition-colors whitespace-nowrap shrink-0 shadow-xs"
         >
           <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
@@ -738,7 +739,7 @@ export async function renderDraftPreviewHtml(payload) {
                   src="${esc(getResponsiveImageSources(c.coverImageUrl, 960)?.fallbackSrc || c.coverImageUrl)}"
                   alt="${esc(c.title)}"
                   class="w-full h-full object-cover"
-                  onerror="this.style.display='none';this.nextElementSibling.style.display='flex';"
+                  data-sp-img-fallback="sibling"
                 />
                 <div style="display:none" class="absolute inset-0 bg-gradient-to-br from-[#23196e] via-[#4125b8] to-[#1e1b4b] p-6 flex-col justify-between text-white">
                   <span class="text-xs text-indigo-200">ScholarPress Draft Preview</span>

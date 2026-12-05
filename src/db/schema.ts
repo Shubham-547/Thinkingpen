@@ -135,13 +135,14 @@ export const contents = pgTable(
     authorName: text('author_name'),
     publisherName: text('publisher_name'),
     shortDescription: text('short_description').notNull(),
+    detailedDescriptionHtml: text('detailed_description_html'),
     bodyHtml: text('body_html'),
     previewHtml: text('preview_html'),
     coverImageUrl: text('cover_image_url'),
     categoryId: integer('category_id').references(() => categories.id, { onDelete: 'set null' }),
     subjectId: integer('subject_id').references(() => subjects.id, { onDelete: 'set null' }),
     language: text('language').notNull().default('English'),
-    contentType: text('content_type').notNull(), // 'Notes' | 'PDF / Documents' | 'Articles' | 'E-books' | 'Video Lectures' | 'Online Tutorials' | 'Poems' | 'Stories' | 'Research Papers' | 'Other Educational Content'
+    contentType: text('content_type').notNull(), // Canonical + legacy types supported
     classLevel: text('class_level'), // e.g. 'Class 7', 'Class 10', 'Class 12', 'BSc', 'JEE Main', 'GATE'
     chapter: text('chapter'),
     topic: text('topic'),
@@ -151,6 +152,18 @@ export const contents = pgTable(
     priceInr: numeric('price_inr', { precision: 10, scale: 2 }).notNull().default('0.00'),
     isFree: boolean('is_free').notNull().default(true),
     customCommissionRate: numeric('custom_commission_rate', { precision: 5, scale: 2 }),
+    visibility: text('visibility').notNull().default('public'), // 'public' | 'members' | 'private'
+    allowDownload: boolean('allow_download').notNull().default(true),
+    allowComments: boolean('allow_comments').notNull().default(true),
+    allowReviews: boolean('allow_reviews').notNull().default(true),
+    wizardStep: integer('wizard_step').notNull().default(1),
+    wizardMeta: jsonb('wizard_meta').$type<{
+      ytDescription?: string;
+      externalVideoTitle?: string;
+      step3OwnershipOriginal?: boolean;
+      step3OwnershipNoViolation?: boolean;
+    }>(),
+    clientPublishKey: text('client_publish_key'),
     status: text('status').notNull().default('draft'), // 'draft' | 'pending' | 'approved' | 'rejected' | 'removed' | 'deleted'
     previousStatus: text('previous_status'),
     deletedAt: timestamp('deleted_at'),
@@ -195,7 +208,7 @@ export const contentFiles = pgTable(
     contentId: integer('content_id')
       .references(() => contents.id, { onDelete: 'cascade' })
       .notNull(),
-    fileType: text('file_type').notNull(), // 'pdf' | 'video' | 'document' | 'cover' | 'image'
+    fileType: text('file_type').notNull(), // 'pdf' | 'video' | 'document' | 'cover' | 'image' | 'link'
     originalName: text('original_name').notNull(),
     storagePath: text('storage_path').notNull(),
     storageProvider: text('storage_provider').notNull().default('local'), // 'local' | 's3' | 'external'
@@ -206,6 +219,8 @@ export const contentFiles = pgTable(
     sizeBytes: integer('size_bytes').notNull().default(0),
     isPreview: boolean('is_preview').notNull().default(false),
     externalVideoUrl: text('external_video_url'),
+    scanStatus: text('scan_status').notNull().default('clean'), // 'pending' | 'clean' | 'quarantined' | 'rejected'
+    scanDetails: text('scan_details'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [
@@ -852,6 +867,30 @@ export const contentViewEvents = pgTable(
   ]
 );
 
+// 38. Copyright Declarations (Creator legal & copyright verification records)
+export const copyrightDeclarations = pgTable(
+  'copyright_declarations',
+  {
+    id: serial('id').primaryKey(),
+    contentId: integer('content_id')
+      .references(() => contents.id, { onDelete: 'cascade' })
+      .notNull(),
+    creatorId: integer('creator_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    declarationType: text('declaration_type').notNull(),
+    accepted: boolean('accepted').notNull().default(true),
+    acceptedAt: timestamp('accepted_at').defaultNow().notNull(),
+    policyVersion: text('policy_version').notNull().default('v1'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_copyright_decl_content_type').on(table.contentId, table.declarationType),
+    index('idx_copyright_decl_content').on(table.contentId),
+    index('idx_copyright_decl_creator').on(table.creatorId),
+  ]
+);
+
 // Relations
 export const usersRelations = relations(users, ({ one, many }) => ({
   profile: one(userProfiles, { fields: [users.id], references: [userProfiles.userId] }),
@@ -875,4 +914,5 @@ export const contentsRelations = relations(contents, ({ one, many }) => ({
   tags: many(contentTags),
   comments: many(comments),
   reviews: many(reviews),
+  copyrightDeclarations: many(copyrightDeclarations),
 }));

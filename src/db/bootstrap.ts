@@ -409,6 +409,46 @@ export async function ensureBaselineCatalog(): Promise<void> {
         WHERE status = 'approved' AND deleted_at IS NULL
       `);
       await db.execute(sql`
+        ALTER TABLE contents
+        ADD COLUMN IF NOT EXISTS detailed_description_html TEXT,
+        ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'public',
+        ADD COLUMN IF NOT EXISTS allow_download BOOLEAN NOT NULL DEFAULT true,
+        ADD COLUMN IF NOT EXISTS allow_comments BOOLEAN NOT NULL DEFAULT true,
+        ADD COLUMN IF NOT EXISTS allow_reviews BOOLEAN NOT NULL DEFAULT true,
+        ADD COLUMN IF NOT EXISTS wizard_step INTEGER NOT NULL DEFAULT 1,
+        ADD COLUMN IF NOT EXISTS wizard_meta JSONB,
+        ADD COLUMN IF NOT EXISTS client_publish_key TEXT
+      `);
+      await db.execute(sql`
+        ALTER TABLE content_files
+        ADD COLUMN IF NOT EXISTS scan_status TEXT NOT NULL DEFAULT 'clean',
+        ADD COLUMN IF NOT EXISTS scan_details TEXT
+      `);
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS copyright_declarations (
+          id SERIAL PRIMARY KEY,
+          content_id INTEGER NOT NULL REFERENCES contents(id) ON DELETE CASCADE,
+          creator_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          declaration_type TEXT NOT NULL,
+          accepted BOOLEAN NOT NULL DEFAULT true,
+          accepted_at TIMESTAMP NOT NULL DEFAULT NOW(),
+          policy_version TEXT NOT NULL DEFAULT 'v1',
+          created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        )
+      `);
+      await db.execute(sql`
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_copyright_decl_content_type
+        ON copyright_declarations(content_id, declaration_type)
+      `);
+      await db.execute(sql`
+        CREATE INDEX IF NOT EXISTS idx_copyright_decl_content
+        ON copyright_declarations(content_id)
+      `);
+      await db.execute(sql`
+        CREATE INDEX IF NOT EXISTS idx_copyright_decl_creator
+        ON copyright_declarations(creator_id)
+      `);
+      await db.execute(sql`
         CREATE INDEX IF NOT EXISTS idx_contents_approved_latest
         ON contents(published_at DESC NULLS LAST, created_at DESC, id DESC)
         WHERE status = 'approved' AND deleted_at IS NULL

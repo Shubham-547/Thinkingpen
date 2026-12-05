@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
@@ -23,6 +24,697 @@ import { resolvePublicCoverUrl } from './src/lib/media.ts';
 import { getTrustedAppBaseUrl } from './src/lib/security.ts';
 
 dotenv.config();
+
+interface RouteSeoMeta {
+  title: string;
+  description: string;
+  robots: string;
+  canonicalPath: string;
+  ogType: string;
+  ogImage?: string;
+}
+
+const DEFAULT_OG_IMAGE_PATH = '/scholarpress-app-icon.png';
+
+const PUBLIC_ROUTE_SEO_MAP: Record<string, { title: string; description: string }> = {
+  '/': {
+    title: 'ScholarPress — Educational Notes, PDFs & Knowledge Platform',
+    description:
+      'Discover and publish educational notes, PDFs, e-books, articles, and video lectures. Learn, share knowledge, and earn transparently on ScholarPress.',
+  },
+  '/explore': {
+    title: 'Explore Study Library & Notes | ScholarPress',
+    description:
+      'Browse verified educational notes, PDFs, solved papers, e-books, articles, and recorded lectures across all subjects on ScholarPress.',
+  },
+  '/notes': {
+    title: 'Educational Notes & Chapter Summaries | ScholarPress',
+    description:
+      'Read and download annotated lecture notes, exam revision booklets, and chapter summaries curated by top educators on ScholarPress.',
+  },
+  '/study-materials': {
+    title: 'Study Materials, Exam Guides & Solved Papers | ScholarPress',
+    description:
+      'Access high-quality study materials, PDFs, tutorials, and exam preparation resources on ScholarPress.',
+  },
+  '/pdf-library': {
+    title: 'PDF Document Library & Handbooks | ScholarPress',
+    description:
+      'Download academic PDF documents, monographs, question banks, and study handbooks from ScholarPress.',
+  },
+  '/articles': {
+    title: 'Educational Articles & Research Essays | ScholarPress',
+    description:
+      'Explore deep-dive educational articles, concept explainers, and academic commentary on ScholarPress.',
+  },
+  '/videos': {
+    title: 'Video Lectures & Online Courses | ScholarPress',
+    description:
+      'Watch recorded video lectures, concept walkthroughs, and tutorial classes by educators on ScholarPress.',
+  },
+  '/poems-stories': {
+    title: 'Poems & Short Stories | ScholarPress',
+    description:
+      'Read original poems, short fiction, and literary anthologies published by creators on ScholarPress.',
+  },
+  '/categories': {
+    title: 'Browse Subjects & Academic Categories | ScholarPress',
+    description:
+      'Explore ScholarPress study resources organized by subject, exam board, class level, and academic discipline.',
+  },
+  '/creators': {
+    title: 'Verified Educators & Authors | ScholarPress',
+    description:
+      'Discover top educators, teachers, researchers, and study-note creators publishing on ScholarPress.',
+  },
+  '/about': {
+    title: 'About ScholarPress — Your Knowledge, Our Mission',
+    description:
+      'Learn how ScholarPress empowers students and creators to share verified study notes, PDFs, and educational media.',
+  },
+  '/contact': {
+    title: 'Contact ScholarPress Support',
+    description:
+      'Get help with your ScholarPress account, publications, purchases, or creator payouts.',
+  },
+  '/privacy': {
+    title: 'Privacy Policy | ScholarPress',
+    description:
+      'Read the ScholarPress Privacy Policy and user data protection & deletion guidelines.',
+  },
+  '/terms': {
+    title: 'Terms & Conditions | ScholarPress',
+    description:
+      'Review ScholarPress platform Terms of Service, reader rights, and creator publishing policies.',
+  },
+  '/copyright': {
+    title: 'Copyright & DMCA Policy | ScholarPress',
+    description:
+      'Learn about intellectual property protection and content ownership guidelines on ScholarPress.',
+  },
+};
+
+const PRIVATE_ROUTE_SEO_MAP: Record<string, { title: string; description: string; robots: string }> = {
+  '/login': {
+    title: 'Sign In to ScholarPress | Study Notes, Library & Creator Studio',
+    description:
+      'Sign in securely to your ScholarPress account to access saved study notes, unlocked PDFs, creator analytics, and payouts.',
+    robots: 'noindex, follow',
+  },
+  '/signup': {
+    title: 'Create a ScholarPress Account | Learn, Create, Share & Earn',
+    description:
+      'Join ScholarPress to read verified study notes, publish educational PDFs and lectures, and earn transparently.',
+    robots: 'noindex, follow',
+  },
+  '/forgot-password': {
+    title: 'Forgot Password | ScholarPress Account Recovery',
+    description: 'Request a secure password reset link for your ScholarPress account.',
+    robots: 'noindex, nofollow',
+  },
+  '/reset-password': {
+    title: 'Reset Password | ScholarPress',
+    description: 'Set a new password securely for your ScholarPress account.',
+    robots: 'noindex, nofollow',
+  },
+  '/verify-otp': {
+    title: 'Verify Your Email Code | ScholarPress',
+    description: 'Enter your one-time verification code to activate your ScholarPress account.',
+    robots: 'noindex, nofollow',
+  },
+  '/verify-email': {
+    title: 'Verify Email Address | ScholarPress',
+    description: 'Confirm your email address on ScholarPress.',
+    robots: 'noindex, nofollow',
+  },
+  '/complete-profile': {
+    title: 'Complete Your Profile | ScholarPress',
+    description: 'Choose your ScholarPress Unique ID and complete your reader or creator profile.',
+    robots: 'noindex, nofollow',
+  },
+  '/become-creator': {
+    title: 'Become a Creator & Publisher | ScholarPress',
+    description: 'Activate your ScholarPress Creator Studio to publish notes, PDFs, lectures, and articles.',
+    robots: 'noindex, follow',
+  },
+};
+
+const PRIVATE_ROUTE_PREFIXES = ['/dashboard', '/creator', '/admin'];
+
+function escapeHtmlAttr(value: string): string {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function escapeHtmlText(value: string): string {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function stripBetweenMarkers(html: string, startMarker: string, endMarker: string): string {
+  const startIdx = html.indexOf(startMarker);
+  const endIdx = html.indexOf(endMarker);
+  if (startIdx === -1 || endIdx === -1 || endIdx < startIdx) return html;
+  return html.slice(0, startIdx) + html.slice(endIdx + endMarker.length);
+}
+
+const EXPLORE_SSR_ROUTES = new Set([
+  '/explore',
+  '/notes',
+  '/study-materials',
+  '/pdf-library',
+  '/articles',
+  '/videos',
+  '/poems-stories',
+]);
+
+const BASE_CRITICAL_CSS = `
+  html,body{margin:0;font-family:"Inter",system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;background:#F8FAFC;color:#0F172A;overflow-x:clip}
+  html.dark,html.dark body{background:#0B1120;color:#F1F5F9}
+  *,::before,::after{box-sizing:border-box}
+  #app-shell{min-height:100vh;display:flex;flex-direction:column}
+  #sp-ssr-header-spacer{height:56px;width:100%;flex-shrink:0;background:#eaf1ff;border-bottom:1px solid rgba(224,231,255,.9)}
+  @media(min-width:640px){#sp-ssr-header-spacer{height:68px}}
+  html.dark #sp-ssr-header-spacer{background:#0B1120;border-bottom-color:#1e293b}
+  #page-root{flex:1 1 0%;min-height:calc(100dvh - 3.5rem)}
+  @media(min-width:640px){#page-root{min-height:calc(100dvh - 68px)}}
+  .hidden{display:none}
+`;
+
+const HOME_CRITICAL_CSS = `
+  ${BASE_CRITICAL_CSS}
+  #sp-ssr-boot .bg-gradient-to-b{background:linear-gradient(to bottom,#dceaff,#eef4ff,#f4f7ff);padding:.5rem 0 1.75rem}
+  html.dark #sp-ssr-boot .bg-gradient-to-b{background:linear-gradient(to bottom,#0b152b,#0e182e,#0B1120)}
+  #sp-ssr-boot :where(.max-w-\\[1440px\\]){max-width:1440px;margin:0 auto;padding:0 .75rem}
+  @media(min-width:640px){#sp-ssr-boot .bg-gradient-to-b{padding:1rem 0 2.5rem}#sp-ssr-boot :where(.max-w-\\[1440px\\]){padding:0 1.25rem}}
+  @media(min-width:1024px){#sp-ssr-boot .bg-gradient-to-b{padding:1.25rem 0 2.5rem}#sp-ssr-boot :where(.max-w-\\[1440px\\]){padding:0 2rem}}
+  #sp-ssr-boot section.relative{position:relative;border-radius:1rem;overflow:hidden;border:1px solid rgba(199,210,254,.75);background:linear-gradient(to bottom right,#e2eeff,#d7e8ff,#c7e0ff);margin-bottom:1rem}
+  html.dark #sp-ssr-boot section.relative{border-color:#1e293b;background:linear-gradient(to bottom right,#0e1933,#111e3d,#0b152b)}
+  #sp-ssr-boot section.relative img{position:absolute;right:0;top:0;height:230px;width:72%;object-fit:cover}
+  @media(min-width:640px){#sp-ssr-boot section.relative img{height:285px;width:68%}}
+  @media(min-width:1024px){#sp-ssr-boot section.relative{border-radius:1.5rem}#sp-ssr-boot section.relative img{height:100%;width:100%}}
+  #sp-ssr-boot .relative.z-10{position:relative;z-index:10;padding:1rem .875rem 1.25rem}
+  @media(min-width:640px){#sp-ssr-boot .relative.z-10{padding:2rem 1.75rem}}
+  @media(min-width:1024px){#sp-ssr-boot .relative.z-10{padding:2.75rem 3rem}}
+  #sp-ssr-boot h1{margin:0;font-weight:800;letter-spacing:-.015em;color:#0f0f4d;font-size:1.75rem;line-height:1.06}
+  html.dark #sp-ssr-boot h1{color:#fff}
+  @media(min-width:640px){#sp-ssr-boot h1{font-size:2.25rem}}
+  @media(min-width:1024px){#sp-ssr-boot h1{font-size:3.4rem}}
+  #sp-ssr-boot #hero-search-form{display:flex;align-items:center;background:#fff;border:1px solid rgba(199,210,254,.8);border-radius:9999px;padding:.25rem;margin-top:1rem;max-width:540px}
+  html.dark #sp-ssr-boot #hero-search-form{background:#0B1120;border-color:#334155}
+  #sp-ssr-boot #hero-search-form input{flex:1;min-width:0;border:0;background:transparent;padding:.375rem .625rem;font-size:.875rem;color:#1e293b}
+  html.dark #sp-ssr-boot #hero-search-form input{color:#f1f5f9}
+  #sp-ssr-boot #hero-search-form button{min-height:40px;padding:.375rem 1.25rem;border:0;border-radius:9999px;background:linear-gradient(to right,#5a1fd8,#7429e8);color:#fff;font-weight:700;font-size:.75rem}
+  #sp-ssr-boot .grid.grid-cols-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.625rem}
+  @media(min-width:1024px){#sp-ssr-boot .grid.grid-cols-2{grid-template-columns:repeat(6,minmax(0,1fr));gap:.75rem}}
+  #sp-ssr-boot .grid.grid-cols-2 a{display:flex;align-items:center;gap:.625rem;padding:.625rem;border-radius:1rem;text-decoration:none;border:1px solid #dbeafe;background:#eef5ff;color:#14143c}
+  html.dark #sp-ssr-boot .grid.grid-cols-2 a{background:rgba(15,23,42,.6);border-color:#1e293b;color:#f1f5f9}
+  #home-trending-slot{display:flex;gap:.75rem;overflow-x:auto}
+  @media(min-width:1024px){#home-trending-slot{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.875rem}}
+  #home-trending-slot>div{flex-shrink:0;width:195px;border-radius:1rem;overflow:hidden;border:1px solid rgba(224,231,255,.9);background:#fff}
+  @media(min-width:640px){#home-trending-slot>div{width:225px}}
+  @media(min-width:1024px){#home-trending-slot>div{width:auto}}
+  html.dark #home-trending-slot>div{background:#0D1629;border-color:#1e293b}
+  #home-trending-slot .aspect-\\[16\\/10\\]{aspect-ratio:16/10;width:100%;background:rgba(226,232,240,.75)}
+  html.dark #home-trending-slot .aspect-\\[16\\/10\\]{background:#1e293b}
+`;
+
+const EXPLORE_CRITICAL_CSS = `
+  ${BASE_CRITICAL_CSS}
+  #sp-ssr-explore-boot{max-width:80rem;margin:0 auto;padding:.25rem .875rem 1.5rem}
+  @media(min-width:640px){#sp-ssr-explore-boot{padding:.5rem 1.5rem 2rem}}
+  @media(min-width:1024px){#sp-ssr-explore-boot{padding:.5rem 2rem 2rem}}
+  #sp-ssr-explore-boot .sp-ex-bar{display:flex;align-items:center;gap:.5rem;padding:.625rem 0;margin-bottom:1rem;border-bottom:1px solid rgba(226,232,240,.8)}
+  html.dark #sp-ssr-explore-boot .sp-ex-bar{border-bottom-color:rgba(30,41,59,.8)}
+  #sp-ssr-explore-boot .sp-ex-pill{flex:1;min-width:0;height:44px;display:flex;align-items:center;padding:0 1rem;border-radius:9999px;border:1px solid #cbd5e1;background:#fff}
+  html.dark #sp-ssr-explore-boot .sp-ex-pill{border-color:#334155;background:#111A2E}
+  #sp-ssr-explore-boot .sp-ex-btn{width:44px;height:44px;border-radius:9999px;display:flex;align-items:center;justify-content:center;color:#334155;flex-shrink:0}
+  html.dark #sp-ssr-explore-boot .sp-ex-btn{color:#e2e8f0}
+  #sp-ssr-explore-boot .sp-ex-head{margin-bottom:.75rem}
+  #sp-ssr-explore-boot .sp-ex-h1{margin:0;font-size:1.25rem;line-height:1.75rem;font-weight:600;color:#0f172a}
+  @media(min-width:640px){#sp-ssr-explore-boot .sp-ex-h1{font-size:1.5rem;line-height:2rem}}
+  html.dark #sp-ssr-explore-boot .sp-ex-h1{color:#fff}
+  #sp-ssr-explore-boot .sp-ex-sub{margin:.125rem 0 0;font-size:.75rem;line-height:1.15rem;color:#475569}
+  @media(min-width:640px){#sp-ssr-explore-boot .sp-ex-sub{font-size:.875rem;line-height:1.25rem}}
+  html.dark #sp-ssr-explore-boot .sp-ex-sub{color:#94a3b8}
+  #sp-ssr-explore-boot .sp-ex-meta{min-height:1.25rem;font-size:.75rem;line-height:1.25rem;color:#475569;margin-bottom:1rem}
+  html.dark #sp-ssr-explore-boot .sp-ex-meta{color:#94a3b8}
+  #sp-ssr-explore-boot .sp-ex-grid{display:grid;grid-template-columns:repeat(1,minmax(0,1fr));gap:1.5rem}
+  @media(min-width:640px){#sp-ssr-explore-boot .sp-ex-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  @media(min-width:1024px){#sp-ssr-explore-boot .sp-ex-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+  #sp-ssr-explore-boot .sp-ex-card{background:#fff;border:1px solid #e2e8f0;border-radius:.75rem;overflow:hidden;display:flex;flex-direction:column}
+  html.dark #sp-ssr-explore-boot .sp-ex-card{background:#111A2E;border-color:#1e293b}
+  #sp-ssr-explore-boot .sp-ex-media{width:100%;aspect-ratio:4/3;background:rgba(226,232,240,.8)}
+  #sp-ssr-explore-boot .sp-ex-media-video{aspect-ratio:16/9}
+  html.dark #sp-ssr-explore-boot .sp-ex-media{background:#1e293b}
+  #sp-ssr-explore-boot .sp-ex-body{padding:1.25rem;display:flex;flex-direction:column;gap:.75rem}
+  #sp-ssr-explore-boot .sp-ex-line{height:.75rem;border-radius:.25rem;background:#e2e8f0}
+  html.dark #sp-ssr-explore-boot .sp-ex-line{background:#1e293b}
+`;
+
+function renderExploreSsrBootHtml(normPath: string): string {
+  const headings: Record<string, { title: string; subtitle: string; isVideo?: boolean }> = {
+    '/explore': {
+      title: 'Explore Educational Catalog',
+      subtitle: 'Smart educational search across notes, PDFs, articles, e-books, research papers, video lectures, poems, and stories.',
+    },
+    '/notes': {
+      title: 'Notes',
+      subtitle: 'Structured study notes, class summaries, and exam revision guides curated by educators.',
+    },
+    '/study-materials': {
+      title: 'Study Material',
+      subtitle: 'Comprehensive notes, PDFs, study guides, research papers, and tutorials.',
+    },
+    '/pdf-library': {
+      title: 'PDF Library',
+      subtitle: 'Downloadable PDF notes, handbooks, research monographs, and exam booklets.',
+    },
+    '/articles': {
+      title: 'Articles & Research Essays',
+      subtitle: 'Long-form essays, deep-dive topic analysis, and educational explainers.',
+    },
+    '/videos': {
+      title: 'Video Lectures & Online Courses',
+      subtitle: 'Recorded lectures, problem-solving sessions, and structured video classes.',
+      isVideo: true,
+    },
+    '/poems-stories': {
+      title: 'Stories & Poetry',
+      subtitle: 'Original literary works, educational stories, and anthology verses.',
+    },
+  };
+  const h = headings[normPath] || headings['/explore'];
+  const mediaCls = h.isVideo
+    ? 'sp-ex-media sp-ex-media-video aspect-video w-full bg-slate-200/80 dark:bg-slate-800'
+    : 'sp-ex-media aspect-[4/3] w-full bg-slate-200/80 dark:bg-slate-800';
+  const cards = Array.from({ length: 6 })
+    .map(
+      () => `<div class="sp-ex-card bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col">
+        <div class="${mediaCls}"></div>
+        <div class="sp-ex-body p-5 space-y-3 flex-1">
+          <div class="sp-ex-line h-3 w-2/3 bg-slate-200 dark:bg-slate-800 rounded"></div>
+          <div class="sp-ex-line h-5 w-11/12 bg-slate-200 dark:bg-slate-800 rounded"></div>
+          <div class="sp-ex-line h-3 w-full bg-slate-100 dark:bg-slate-800/80 rounded"></div>
+          <div class="sp-ex-line h-3 w-4/5 bg-slate-100 dark:bg-slate-800/80 rounded"></div>
+        </div>
+      </div>`
+    )
+    .join('');
+
+  return `<div id="sp-ssr-explore-boot" class="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 pb-6 sm:pb-8 pt-1 sm:pt-2">
+    <div class="sp-ex-bar py-2.5 mb-4 sm:mb-5 border-b border-slate-200/80 dark:border-slate-800/80 flex items-center gap-2">
+      <div class="sp-ex-btn w-11 h-11 rounded-full shrink-0" aria-hidden="true"></div>
+      <div class="sp-ex-pill flex-1 h-11 rounded-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#111A2E] px-4 flex items-center text-sm text-slate-500 dark:text-slate-400">Search notes, lectures, chapters, topics...</div>
+      <div class="sp-ex-btn w-11 h-11 rounded-full shrink-0" aria-hidden="true"></div>
+    </div>
+    <div class="sp-ex-head mb-3">
+      <h1 class="sp-ex-h1 font-display text-xl sm:text-2xl font-semibold text-slate-900 dark:text-white">${escapeHtmlText(h.title)}</h1>
+      <p class="sp-ex-sub text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">${escapeHtmlText(h.subtitle)}</p>
+    </div>
+    <div class="sp-ex-meta min-h-[1.25rem] text-xs text-slate-600 dark:text-slate-400 mb-4">Loading publications...</div>
+    <div class="sp-ex-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">${cards}</div>
+  </div>`;
+}
+
+const LOGIN_CRITICAL_CSS = `
+  html,body{margin:0;font-family:"Inter",system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;background:#F8FAFC;color:#0F172A}
+  html.dark,html.dark body{background:#0B1120;color:#F1F5F9}
+  #sp-ssr-header-spacer{height:56px;width:100%;background:#eaf1ff;border-bottom:1px solid rgba(224,231,255,.9)}
+  @media(min-width:640px){#sp-ssr-header-spacer{height:68px}}
+  html.dark #sp-ssr-header-spacer{background:#0B1120;border-bottom-color:#1e293b}
+  #sp-ssr-login-boot :where(.sp-l-wrap){max-width:28rem;margin:0 auto;padding:2rem 1rem}
+  @media(min-width:640px){#sp-ssr-login-boot :where(.sp-l-wrap){padding:3rem 1rem}}
+  #sp-ssr-login-boot :where(.sp-l-card){background:#fff;border:1px solid #e2e8f0;border-radius:.75rem;padding:1.25rem;box-shadow:0 1px 2px rgba(15,23,42,.05)}
+  @media(min-width:640px){#sp-ssr-login-boot :where(.sp-l-card){padding:2rem}}
+  html.dark #sp-ssr-login-boot :where(.sp-l-card){background:#111A2E;border-color:#334155}
+  #sp-ssr-login-boot :where(.sp-l-h1){font-size:1.5rem;line-height:2rem;font-weight:600;color:#0f172a;margin:0 0 .375rem;letter-spacing:-.015em}
+  html.dark #sp-ssr-login-boot :where(.sp-l-h1){color:#fff}
+  #sp-ssr-login-boot :where(.sp-l-sub){font-size:.875rem;line-height:1.25rem;color:#334155;margin:0 0 1.5rem}
+  html.dark #sp-ssr-login-boot :where(.sp-l-sub){color:#cbd5e1}
+  #sp-ssr-login-boot :where(.sp-l-btns){display:flex;flex-direction:column;gap:.625rem;margin-bottom:1.25rem}
+  #sp-ssr-login-boot :where(.sp-l-sbtn){width:100%;min-height:44px;padding:.625rem 1rem;font-size:.875rem;font-weight:600;border-radius:.5rem;border:1px solid #cbd5e1;background:#fff;color:#0f172a;display:flex;align-items:center;justify-content:center;gap:.625rem;box-sizing:border-box}
+  html.dark #sp-ssr-login-boot :where(.sp-l-sbtn){background:#0B1120;border-color:#475569;color:#fff}
+  #sp-ssr-login-boot :where(.sp-l-div){display:flex;align-items:center;gap:.75rem;margin:1.25rem 0;font-size:.75rem;font-weight:500;color:#334155}
+  html.dark #sp-ssr-login-boot :where(.sp-l-div){color:#cbd5e1}
+  #sp-ssr-login-boot :where(.sp-l-div)::before,#sp-ssr-login-boot :where(.sp-l-div)::after{content:"";flex:1;height:1px;background:#e2e8f0}
+  html.dark #sp-ssr-login-boot :where(.sp-l-div)::before,html.dark #sp-ssr-login-boot :where(.sp-l-div)::after{background:#334155}
+  #sp-ssr-login-boot :where(.sp-l-field){margin-bottom:1rem}
+  #sp-ssr-login-boot :where(.sp-l-lbl){display:block;font-size:.75rem;font-weight:600;color:#1e293b;margin-bottom:.375rem}
+  html.dark #sp-ssr-login-boot :where(.sp-l-lbl){color:#e2e8f0}
+  #sp-ssr-login-boot :where(.sp-l-inp){width:100%;min-height:44px;padding:.625rem .875rem;font-size:.875rem;border-radius:.5rem;border:1px solid #cbd5e1;background:#f8fafc;color:#0f172a;box-sizing:border-box}
+  html.dark #sp-ssr-login-boot :where(.sp-l-inp){background:#0B1120;border-color:#475569;color:#f1f5f9}
+  #sp-ssr-login-boot :where(.sp-l-subbtn){width:100%;min-height:44px;padding:.625rem 1rem;font-size:.875rem;font-weight:600;border-radius:.5rem;border:0;background:#0F2547;color:#fff}
+  html.dark #sp-ssr-login-boot :where(.sp-l-subbtn){background:#38bdf8;color:#020617}
+  #sp-ssr-login-boot :where(.sp-l-foot){font-size:.75rem;color:#334155;margin-top:1.5rem;text-align:center}
+  html.dark #sp-ssr-login-boot :where(.sp-l-foot){color:#cbd5e1}
+`;
+
+const LOGIN_SSR_BOOT_HTML = `<div id="sp-ssr-login-boot">
+  <section aria-labelledby="login-page-heading" class="sp-l-wrap max-w-md mx-auto px-4 py-8 sm:py-12">
+    <div class="sp-l-card bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-700 rounded-xl p-5 sm:p-8 shadow-sm">
+      <h1 id="login-page-heading" class="sp-l-h1 font-display text-2xl font-semibold text-slate-900 dark:text-white mb-1.5">Sign in to ScholarPress</h1>
+      <p class="sp-l-sub text-sm text-slate-700 dark:text-slate-300 mb-6">Access your library, profile, creator studio, and payouts.</p>
+      <div class="sp-l-btns space-y-2.5 mb-5" role="group" aria-label="Quick sign-in options">
+        <button type="button" disabled class="sp-l-sbtn w-full min-h-[44px] py-2.5 px-4 text-sm font-semibold rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#0B1120] text-slate-900 dark:text-white flex items-center justify-center gap-2.5 whitespace-nowrap">Continue with Google</button>
+        <button type="button" disabled class="sp-l-sbtn w-full min-h-[44px] py-2.5 px-4 text-sm font-semibold rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#0B1120] text-slate-900 dark:text-white flex items-center justify-center gap-2.5 whitespace-nowrap">Continue with Facebook</button>
+        <button type="button" disabled class="sp-l-sbtn w-full min-h-[44px] py-2.5 px-4 text-sm font-semibold rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#0B1120] text-slate-900 dark:text-white flex items-center justify-center gap-2.5 whitespace-nowrap">Continue with Twitter</button>
+      </div>
+      <div class="sp-l-div relative my-5" aria-hidden="true"><span>or continue with email</span></div>
+      <form class="space-y-4" action="#/login">
+        <div class="sp-l-field">
+          <label for="ssr-login-identifier" class="sp-l-lbl block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">Email Address or Unique ID</label>
+          <input id="ssr-login-identifier" name="email" type="text" autocomplete="username" placeholder="you@university.edu" class="sp-l-inp w-full min-h-[44px] px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100" />
+        </div>
+        <div class="sp-l-field">
+          <div class="flex items-center justify-between gap-2 mb-1.5">
+            <label for="ssr-login-password" class="sp-l-lbl text-xs font-semibold text-slate-800 dark:text-slate-200">Password</label>
+            <a href="#/forgot-password" class="text-xs font-semibold text-[#1B3B6F] dark:text-sky-300">Forgot password?</a>
+          </div>
+          <input id="ssr-login-password" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" class="sp-l-inp w-full min-h-[44px] px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100" />
+        </div>
+        <button type="submit" class="sp-l-subbtn w-full min-h-[44px] py-2.5 px-4 text-sm font-semibold rounded-lg bg-[#0F2547] dark:bg-sky-400 text-white dark:text-slate-950">Sign In</button>
+      </form>
+      <p class="sp-l-foot text-xs text-slate-700 dark:text-slate-300 mt-6 text-center">New to ScholarPress? <a href="#/signup" class="font-semibold text-[#1B3B6F] dark:text-sky-300">Create an account</a></p>
+    </div>
+  </section>
+</div>`;
+
+async function resolveRouteSeoMeta(reqPath: string, baseUrl: string): Promise<RouteSeoMeta> {
+  const normPath = (reqPath || '/').replace(/\/+$/, '') || '/';
+  const pubMeta = PUBLIC_ROUTE_SEO_MAP[normPath];
+  if (pubMeta) {
+    return {
+      ...pubMeta,
+      robots: 'index, follow',
+      canonicalPath: normPath,
+      ogType: 'website',
+    };
+  }
+
+  const privMeta = PRIVATE_ROUTE_SEO_MAP[normPath];
+  if (privMeta) {
+    return {
+      ...privMeta,
+      canonicalPath: normPath,
+      ogType: 'website',
+    };
+  }
+
+  if (PRIVATE_ROUTE_PREFIXES.some((p) => normPath === p || normPath.startsWith(`${p}/`))) {
+    return {
+      title: 'ScholarPress Account',
+      description: 'Manage your ScholarPress library, creator studio, and account preferences.',
+      robots: 'noindex, nofollow',
+      canonicalPath: normPath,
+      ogType: 'website',
+    };
+  }
+
+  if (normPath.startsWith('/content/')) {
+    const slug = decodeURIComponent(normPath.slice('/content/'.length)).split('/')[0];
+    if (slug) {
+      const itemMeta = await getOrCompute<RouteSeoMeta | null>(`seo:content_meta_v1:${slug}`, 300_000, async () => {
+        try {
+          const [row] = await db
+            .select({
+              id: contents.id,
+              title: contents.title,
+              slug: contents.slug,
+              shortDescription: contents.shortDescription,
+              coverImageUrl: contents.coverImageUrl,
+              contentType: contents.contentType,
+            })
+            .from(contents)
+            .where(
+              and(
+                eq(contents.slug, slug),
+                eq(contents.status, 'approved'),
+                isNull(contents.deletedAt),
+                eq(contents.visibility, 'public')
+              )
+            )
+            .limit(1);
+          if (!row) return null;
+          const relCover = resolvePublicCoverUrl(row.id, row.coverImageUrl);
+          const cleanDesc =
+            String(row.shortDescription || '')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, 160) ||
+            `${row.title} (${row.contentType || 'Study Resource'}) on ScholarPress.`;
+          return {
+            title: `${row.title} | ScholarPress`,
+            description: cleanDesc,
+            robots: 'index, follow',
+            canonicalPath: `/content/${encodeURIComponent(row.slug)}`,
+            ogType: 'article',
+            ogImage: relCover || DEFAULT_OG_IMAGE_PATH,
+          };
+        } catch {
+          return null;
+        }
+      });
+      if (itemMeta) return itemMeta;
+    }
+    return {
+      title: 'Publication Not Found | ScholarPress',
+      description: 'Browse verified educational notes, PDFs, lectures, and articles on ScholarPress.',
+      robots: 'noindex, nofollow',
+      canonicalPath: normPath,
+      ogType: 'article',
+    };
+  }
+
+  if (normPath.startsWith('/creator-profile/')) {
+    const rawId = normPath.slice('/creator-profile/'.length).split('/')[0];
+    const idNum = Number.parseInt(rawId, 10);
+    if (Number.isFinite(idNum) && idNum > 0) {
+      const creatorMeta = await getOrCompute<RouteSeoMeta | null>(
+        `seo:creator_meta_v1:${idNum}`,
+        300_000,
+        async () => {
+          try {
+            const [row] = await db
+              .select({ id: users.id, name: users.name, bio: users.bio })
+              .from(users)
+              .where(and(eq(users.id, idNum), eq(users.status, 'active'), inArray(users.role, ['creator', 'admin'])))
+              .limit(1);
+            if (!row) return null;
+            const cleanBio =
+              String(row.bio || '')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 155) || `Explore educational publications and notes by ${row.name} on ScholarPress.`;
+            return {
+              title: `${row.name} — Educator Profile | ScholarPress`,
+              description: cleanBio,
+              robots: 'index, follow',
+              canonicalPath: `/creator-profile/${row.id}`,
+              ogType: 'profile',
+            };
+          } catch {
+            return null;
+          }
+        }
+      );
+      if (creatorMeta) return creatorMeta;
+    }
+    return {
+      title: 'Educator Profile | ScholarPress',
+      description: 'Discover verified educators and study resource creators on ScholarPress.',
+      robots: 'noindex, nofollow',
+      canonicalPath: normPath,
+      ogType: 'profile',
+    };
+  }
+
+  return {
+    title: 'ScholarPress — Educational Notes, PDFs & Knowledge Platform',
+    description:
+      'Discover and publish educational notes, PDFs, e-books, articles, and video lectures. Learn, share knowledge, and earn transparently on ScholarPress.',
+    robots: 'noindex, follow',
+    canonicalPath: normPath === '/' ? '/' : '/',
+    ogType: 'website',
+    ogImage: `${baseUrl}${DEFAULT_OG_IMAGE_PATH}`,
+  };
+}
+
+let cachedLoginPreloadFiles: string[] | null = null;
+function getLoginChunkPreloads(distAssetsDir: string): string[] {
+  if (cachedLoginPreloadFiles !== null) return cachedLoginPreloadFiles;
+  try {
+    const files = fs.readdirSync(distAssetsDir);
+    cachedLoginPreloadFiles = files.filter(
+      (f) => f.endsWith('.js') && (/^page-login-/.test(f) || /^auth-shared-/.test(f) || /^vendor-firebase-/.test(f))
+    );
+  } catch {
+    cachedLoginPreloadFiles = [];
+  }
+  return cachedLoginPreloadFiles;
+}
+
+let cachedPublicPreloadFiles: string[] | null = null;
+function getPublicChunkPreloads(distAssetsDir: string): string[] {
+  if (cachedPublicPreloadFiles !== null) return cachedPublicPreloadFiles;
+  try {
+    const files = fs.readdirSync(distAssetsDir);
+    cachedPublicPreloadFiles = files.filter(
+      (f) => f.endsWith('.js') && (/^index-/.test(f) || /^pages-public-/.test(f))
+    );
+  } catch {
+    cachedPublicPreloadFiles = [];
+  }
+  return cachedPublicPreloadFiles;
+}
+
+async function transformHtmlForRequest(
+  req: express.Request,
+  res: express.Response,
+  rawHtml: string,
+  opts: { isProd: boolean; distAssetsDir?: string }
+): Promise<string> {
+  const normPath = (req.path || '/').replace(/\/+$/, '') || '/';
+  const originHint = `${req.protocol}://${req.get('host') || ''}`;
+  const baseUrl = getTrustedAppBaseUrl(originHint);
+  const nonce = String(res.locals.cspNonce || '');
+  const meta = await resolveRouteSeoMeta(normPath, baseUrl);
+  const canonicalUrl = `${baseUrl}${meta.canonicalPath === '/' ? '/' : meta.canonicalPath}`;
+  const ogImg = meta.ogImage
+    ? meta.ogImage.startsWith('/')
+      ? `${baseUrl}${meta.ogImage}`
+      : meta.ogImage
+    : `${baseUrl}${DEFAULT_OG_IMAGE_PATH}`;
+
+  if (meta.robots.includes('noindex')) {
+    res.setHeader('X-Robots-Tag', meta.robots);
+  }
+
+  let html = rawHtml;
+
+  // Strip homepage-only hero image preload & SSR boot skeleton on non-home routes
+  if (normPath !== '/') {
+    html = stripBetweenMarkers(html, '<!-- sp-ssr-hero-preload-start -->', '<!-- sp-ssr-hero-preload-end -->');
+    html = stripBetweenMarkers(html, '<!-- sp-ssr-boot-start -->', '<!-- sp-ssr-boot-end -->');
+  }
+
+  // Update route-specific head metadata server-side
+  html = html
+    .replace(/<meta name="robots" content="[^"]*"\s*\/?>/i, `<meta name="robots" content="${escapeHtmlAttr(meta.robots)}" />`)
+    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtmlText(meta.title)}</title>`)
+    .replace(
+      /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="description" content="${escapeHtmlAttr(meta.description)}" />`
+    )
+    .replace(/<link rel="canonical" href="[^"]*"\s*\/?>/i, `<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" />`)
+    .replace(
+      /<meta property="og:url" content="[^"]*"\s*\/?>/i,
+      `<meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}" />`
+    )
+    .replace(
+      /<meta property="og:title" content="[^"]*"\s*\/?>/i,
+      `<meta property="og:title" content="${escapeHtmlAttr(meta.title)}" />`
+    )
+    .replace(
+      /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:description" content="${escapeHtmlAttr(meta.description)}" />`
+    )
+    .replace(
+      /<meta property="og:type" content="[^"]*"\s*\/?>/i,
+      `<meta property="og:type" content="${escapeHtmlAttr(meta.ogType)}" />`
+    )
+    .replace(
+      /<meta property="og:image" content="[^"]*"\s*\/?>/i,
+      `<meta property="og:image" content="${escapeHtmlAttr(ogImg)}" />`
+    )
+    .replace(
+      /<meta name="twitter:title" content="[^"]*"\s*\/?>/i,
+      `<meta name="twitter:title" content="${escapeHtmlAttr(meta.title)}" />`
+    )
+    .replace(
+      /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="twitter:description" content="${escapeHtmlAttr(meta.description)}" />`
+    )
+    .replace(
+      /<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="twitter:image" content="${escapeHtmlAttr(ogImg)}" />`
+    );
+
+  // Critical CSS, SSR boot shell, modulepreload & non-blocking main stylesheet across routes
+  const isLoginRoute = normPath === '/login';
+  const isExploreRoute = EXPLORE_SSR_ROUTES.has(normPath);
+  const headAdditions: string[] = [];
+
+  if (isLoginRoute) {
+    headAdditions.push(`<style id="sp-login-critical-css">${LOGIN_CRITICAL_CSS}</style>`);
+  } else if (normPath === '/') {
+    headAdditions.push(`<style id="sp-home-critical-css">${HOME_CRITICAL_CSS}</style>`);
+  } else if (isExploreRoute) {
+    headAdditions.push(`<style id="sp-explore-critical-css">${EXPLORE_CRITICAL_CSS}</style>`);
+  } else {
+    headAdditions.push(`<style id="sp-base-critical-css">${BASE_CRITICAL_CSS}</style>`);
+  }
+
+  if (opts.isProd && opts.distAssetsDir) {
+    const preloadFiles = isLoginRoute
+      ? getLoginChunkPreloads(opts.distAssetsDir)
+      : normPath === '/' || isExploreRoute
+      ? getPublicChunkPreloads(opts.distAssetsDir)
+      : [];
+    for (const file of preloadFiles) {
+      headAdditions.push(`<link rel="modulepreload" crossorigin href="/assets/${escapeHtmlAttr(file)}" />`);
+    }
+
+    // Load the 185 KB application stylesheet asynchronously so FCP & LCP never block on unused route styles
+    let foundMainCss = false;
+    html = html.replace(
+      /<link\s+rel="stylesheet"\s+crossorigin\s+href="(\/assets\/index-[^"]+\.css)"\s*\/?>/i,
+      (_m, cssHref) => {
+        foundMainCss = true;
+        return (
+          `<link rel="preload" as="style" crossorigin href="${cssHref}" />\n    ` +
+          `<link rel="stylesheet" crossorigin href="${cssHref}" media="print" data-sp-async-style="1" />\n    ` +
+          `<noscript><link rel="stylesheet" crossorigin href="${cssHref}" /></noscript>`
+        );
+      }
+    );
+    if (foundMainCss) {
+      headAdditions.push(
+        `<script>(function(){var ls=document.querySelectorAll('link[data-sp-async-style="1"]');for(var i=0;i<ls.length;i++){(function(l){if(l.sheet)l.media='all';else l.addEventListener('load',function(){l.media='all';},{once:true});})(ls[i]);}})();</script>`
+      );
+    }
+  }
+
+  if (headAdditions.length > 0) {
+    html = html.replace('</head>', `    ${headAdditions.join('\n    ')}\n  </head>`);
+  }
+
+  if (isLoginRoute) {
+    html = html.replace(
+      /(<main id="page-root"[^>]*>)/i,
+      `$1\n        ${LOGIN_SSR_BOOT_HTML}`
+    );
+  } else if (isExploreRoute) {
+    html = html.replace(
+      /(<main id="page-root"[^>]*>)/i,
+      `$1\n        ${renderExploreSsrBootHtml(normPath)}`
+    );
+  }
+
+  // Stamp per-request CSP nonce onto executable <script> and inline <style> tags
+  if (nonce) {
+    html = html.replace(/<script\b(?![^>]*application\/ld\+json)(?![^>]*\bnonce=)/gi, `<script nonce="${nonce}"`);
+    html = html.replace(/<style\b(?![^>]*\bnonce=)/gi, `<style nonce="${nonce}"`);
+  }
+
+  return html;
+}
 
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -134,25 +826,87 @@ function csrfOriginGuard(req: express.Request, res: express.Response, next: expr
 
 async function startServer() {
   const app = express();
+  const isProd = process.env.NODE_ENV === 'production';
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
+
+  // Per-request cryptographic CSP nonce for inline boot/hydration scripts and styles
+  app.use((_req, res, next) => {
+    res.locals.cspNonce = crypto.randomBytes(16).toString('base64');
+    next();
+  });
 
   // Fast Gzip/Deflate compression for JSON APIs, HTML, CSS, and JS bundles
   app.use(compression({ threshold: 512 }));
 
-  // Production HTTP security headers (iframe-safe & Google Sign-In popup compatible)
+  // Production HTTP security headers (per-request nonce CSP, HSTS 2y, COOP popup-safe, AI Studio iframe compatible)
   app.use(
     helmet({
       frameguard: false,
-      contentSecurityPolicy: false,
       crossOriginEmbedderPolicy: false,
       crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
       referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
       hsts: {
-        maxAge: 31536000,
+        maxAge: 63072000,
         includeSubDomains: true,
       },
       noSniff: true,
+      contentSecurityPolicy: {
+        useDefaults: false,
+        directives: {
+          defaultSrc: ["'self'"],
+          baseUri: ["'self'"],
+          objectSrc: ["'none'"],
+          formAction: ["'self'", 'https://api.razorpay.com', 'https://accounts.google.com'],
+          frameAncestors: ["'self'", 'https://aistudio.google.com', 'https://*.googleusercontent.com'],
+          scriptSrc: [
+            "'self'",
+            (_req, res) => `'nonce-${(res as express.Response).locals.cspNonce}'`,
+            'https://apis.google.com',
+            'https://accounts.google.com',
+            'https://checkout.razorpay.com',
+            'https://www.youtube.com',
+            'https://s.ytimg.com',
+          ],
+          scriptSrcAttr: ["'none'"],
+          styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+          fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+          imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
+          mediaSrc: ["'self'", 'blob:', 'https:'],
+          connectSrc: [
+            "'self'",
+            'https://identitytoolkit.googleapis.com',
+            'https://securetoken.googleapis.com',
+            'https://www.googleapis.com',
+            'https://apis.google.com',
+            'https://accounts.google.com',
+            'https://firebase.googleapis.com',
+            'https://firebaseinstallations.googleapis.com',
+            'https://lumberjack.razorpay.com',
+            'https://api.razorpay.com',
+            'https://*.r2.cloudflarestorage.com',
+            'https://*.amazonaws.com',
+            'https://storage.googleapis.com',
+            ...(isProd ? [] : ['ws:', 'wss:']),
+          ],
+          frameSrc: [
+            "'self'",
+            'https://accounts.google.com',
+            'https://scholar-press.firebaseapp.com',
+            'https://scholarpress-app.firebaseapp.com',
+            'https://*.firebaseapp.com',
+            'https://checkout.razorpay.com',
+            'https://api.razorpay.com',
+            'https://www.youtube.com',
+            'https://www.youtube-nocookie.com',
+            'https://player.vimeo.com',
+            'https://drive.google.com',
+          ],
+          workerSrc: ["'self'", 'blob:'],
+          manifestSrc: ["'self'"],
+        },
+      },
     })
   );
 
@@ -317,10 +1071,13 @@ async function startServer() {
       [
         'User-agent: *',
         'Allow: /',
+        'Allow: /creators',
+        'Allow: /creator-profile/',
         'Disallow: /api/',
         'Disallow: /admin',
         'Disallow: /dashboard',
-        'Disallow: /creator',
+        'Disallow: /creator$',
+        'Disallow: /creator/',
         'Disallow: /reset-password',
         'Disallow: /verify-otp',
         'Disallow: /complete-profile',
@@ -367,7 +1124,7 @@ async function startServer() {
             db
               .select({ slug: contents.slug, updatedAt: contents.updatedAt })
               .from(contents)
-              .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt)))
+              .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt), eq(contents.visibility, 'public')))
               .orderBy(desc(contents.updatedAt))
               .limit(500),
             db
@@ -450,7 +1207,7 @@ async function startServer() {
             })
             .from(contents)
             .leftJoin(categories, eq(contents.categoryId, categories.id))
-            .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt)))
+            .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt), eq(contents.visibility, 'public')))
             .orderBy(desc(contents.isFeatured), desc(contents.viewsCount), desc(contents.id))
             .limit(15),
         ]);
@@ -550,7 +1307,7 @@ async function startServer() {
             .innerJoin(users, eq(contents.creatorId, users.id))
             .leftJoin(categories, eq(contents.categoryId, categories.id))
             .leftJoin(subjects, eq(contents.subjectId, subjects.id))
-            .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt)))
+            .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt), eq(contents.visibility, 'public')))
             .orderBy(desc(contents.isFeatured), desc(contents.viewsCount), desc(contents.id))
             .limit(50),
         ]);
@@ -692,6 +1449,17 @@ async function startServer() {
     })
   );
 
+  // Serve valid W3C Web App Manifest with strict manifest+json content-type
+  const manifestFilePath = path.resolve(process.cwd(), 'public/manifest.webmanifest');
+  app.get(['/manifest.webmanifest', '/site.webmanifest', '/manifest.json'], (_req, res) => {
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+    return res.sendFile(manifestFilePath, (err) => {
+      if (err && !res.headersSent) res.status(404).end();
+    });
+  });
+
   // Serve public root icon assets with 30-day SWR cache lifetime in both dev and production
   app.get('/scholarpress-app-icon.png', (_req, res) => {
     res.setHeader('Content-Type', 'image/png');
@@ -699,18 +1467,59 @@ async function startServer() {
     return res.sendFile(path.resolve(process.cwd(), 'public/scholarpress-app-icon.png'));
   });
 
+  const isMissingMachineFileRequest = (reqPath: string): boolean => {
+    if (reqPath.startsWith('/assets/') || reqPath.startsWith('/src/assets/') || reqPath.startsWith('/.well-known/')) {
+      return true;
+    }
+    return /\.(?:json|webmanifest|xml)$/i.test(reqPath);
+  };
+
   // Frontend delivery: Vite dev middleware in development, static dist/ in production
-  if (process.env.NODE_ENV !== 'production') {
+  if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
+
+    app.use(async (req, res, next) => {
+      if (req.method !== 'GET' || req.path.startsWith('/api/')) return next();
+      if (isMissingMachineFileRequest(req.path)) return res.status(404).end();
+
+      const accept = String(req.headers.accept || '');
+      const looksLikeAssetOrInternal =
+        req.path.startsWith('/@') ||
+        req.path.startsWith('/src/') ||
+        req.path.startsWith('/node_modules/') ||
+        /\.[a-z0-9]{1,8}$/i.test(req.path);
+
+      if (looksLikeAssetOrInternal || !accept.includes('text/html')) {
+        return next();
+      }
+
+      try {
+        const rawTemplate = await fs.promises.readFile(path.resolve(process.cwd(), 'index.html'), 'utf8');
+        const viteHtml = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
+        const finalHtml = await transformHtmlForRequest(req, res, viteHtml, { isProd: false });
+        res.status(200);
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        return res.send(finalHtml);
+      } catch (err) {
+        vite.ssrFixStacktrace(err as Error);
+        return next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
+    const distAssetsDir = path.join(distDir, 'assets');
+    const prodTemplatePromise = fs.promises.readFile(path.join(distDir, 'index.html'), 'utf8');
+
     app.use(
       express.static(distDir, {
+        index: false,
         maxAge: '30d',
         etag: true,
         setHeaders: (res, filePath) => {
@@ -725,14 +1534,25 @@ async function startServer() {
         },
       })
     );
-    app.get('*', (req, res) => {
-      if (req.path.startsWith('/assets/') || req.path.startsWith('/src/assets/')) {
+
+    app.get('*', async (req, res) => {
+      if (isMissingMachineFileRequest(req.path)) {
         return res.status(404).end();
       }
-      res.setHeader('Cache-Control', 'no-cache');
-      return res.sendFile(path.join(distDir, 'index.html'), (err) => {
-        if (err && !res.headersSent) res.status(404).end();
-      });
+      try {
+        const rawHtml = await prodTemplatePromise;
+        const finalHtml = await transformHtmlForRequest(req, res, rawHtml, {
+          isProd: true,
+          distAssetsDir,
+        });
+        res.status(200);
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        return res.send(finalHtml);
+      } catch (err) {
+        console.error('SSR HTML transform error:', err);
+        if (!res.headersSent) return res.status(500).end();
+      }
     });
   }
 

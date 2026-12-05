@@ -65,7 +65,7 @@ function renderThumbHtml(url, title) {
   const src = sources?.fallbackSrc || url;
   return `
     <div class="w-16 h-14 sm:w-20 sm:h-16 rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/70 shrink-0 relative">
-      <img src="${esc(src)}" alt="${esc(title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" class="w-full h-full object-cover" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />
+      <img src="${esc(src)}" alt="${esc(title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" class="w-full h-full object-cover" data-sp-img-fallback="sibling" />
       <div style="display:none" class="absolute inset-0 bg-gradient-to-br from-[#0F2547] via-[#1B3B6F] to-[#3B267D] text-white items-center justify-center font-display text-xs font-semibold">${esc(initials)}</div>
     </div>
   `;

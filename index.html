@@ -27,6 +27,8 @@
       content="Discover and publish educational notes, PDFs, e-books, articles, and video lectures on ScholarPress."
     />
     <meta name="twitter:image" content="https://scholarpress.onrender.com/scholarpress-app-icon.png" />
+    <meta name="theme-color" content="#5a1fd8" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/png" sizes="96x96" href="/assets/aistudio/scholarpress-favicon-96x96.png" />
     <link rel="icon" type="image/png" sizes="48x48" href="/assets/aistudio/scholarpress-favicon-48x48.png" />
     <link rel="icon" type="image/png" sizes="120x120" href="/assets/aistudio/scholarpress_consent_logo_120x120_b400783a.png" />
@@ -68,6 +70,7 @@
         ]
       }
     </script>
+    <!-- sp-ssr-hero-preload-start -->
     <link
       rel="preload"
       as="image"
@@ -76,23 +79,31 @@
       imagesizes="(max-width: 768px) 75vw, 100vw"
       fetchpriority="high"
     />
+    <!-- sp-ssr-hero-preload-end -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700;800&display=optional"
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700;800&display=swap"
       media="print"
-      onload="this.media='all'"
+      data-sp-async-style="1"
     />
     <noscript>
       <link
         rel="stylesheet"
-        href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700;800&display=optional"
+        href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700;800&display=swap"
       />
     </noscript>
     <script>
       (function () {
         try {
+          var links = document.querySelectorAll('link[data-sp-async-style="1"]');
+          for (var i = 0; i < links.length; i++) {
+            (function (l) {
+              if (l.sheet) l.media = 'all';
+              else l.addEventListener('load', function () { l.media = 'all'; }, { once: true });
+            })(links[i]);
+          }
           var saved = localStorage.getItem('sp_theme');
           if (saved === 'dark' || (!saved && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
             document.documentElement.classList.add('dark');
@@ -115,6 +126,7 @@
         <div id="sp-ssr-header-spacer" class="h-14 sm:h-[68px] w-full shrink-0 bg-[#eaf1ff] dark:bg-[#0B1120] border-b border-indigo-100/90 dark:border-slate-800" aria-hidden="true"></div>
       </div>
       <main id="page-root" class="flex-1 min-h-[calc(100dvh-3.5rem)] sm:min-h-[calc(100dvh-68px)]">
+        <!-- sp-ssr-boot-start -->
         <div id="sp-ssr-boot">
           <div id="home-announcement-slot"></div>
           <div id="home-sticky-search-bar" class="hidden xl:hidden fixed top-14 sm:top-[68px] inset-x-0 z-30 bg-[#eaf1ff]/95 dark:bg-[#0B1120]/95 backdrop-blur-md border-b border-indigo-100/90 dark:border-slate-800 px-3.5 sm:px-6 py-2 shadow-sm">
@@ -344,6 +356,7 @@
           } catch (e) {}
         })();
       </script>
+      <!-- sp-ssr-boot-end -->
       <noscript>
         <main style="max-width:720px;margin:48px auto;padding:0 16px;font-family:sans-serif">
           <h1>ScholarPress — Learn. Create. Share. Earn.</h1>

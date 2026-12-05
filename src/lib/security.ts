@@ -343,6 +343,19 @@ export function sanitizeHtml(raw: string | null | undefined): string {
     ''
   );
 
+  // Sanitize style attributes: preserve only safe text-align while stripping CSS injection
+  clean = clean.replace(
+    /\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi,
+    (_m, dq?: string, sq?: string, uq?: string) => {
+      const rawStyle = String(dq ?? sq ?? uq ?? '');
+      const alignMatch = rawStyle.match(/(?:^|;)\s*text-align\s*:\s*(left|center|right|justify)\s*(?:;|$)/i);
+      if (alignMatch?.[1]) {
+        return ` style="text-align:${alignMatch[1].toLowerCase()}"`;
+      }
+      return '';
+    }
+  );
+
   // Neutralize dangerous URIs across quoted AND unquoted href, src, action, poster, xlink:href attributes
   clean = clean.replace(
     /(href|src|action|poster|xlink:href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi,
@@ -398,12 +411,16 @@ function parseVideoStartSeconds(raw: string | null): number {
   return Math.min(86400, h * 3600 + m * 60 + s);
 }
 
-/**
- * Converts pasted YouTube share links (youtu.be, watch?v=, shorts, live, mobile, embed,
- * or pasted <iframe> HTML), Vimeo links, and Google Drive video links into clean,
- * iframe-embeddable HTTPS URLs.
- */
-export function normalizeExternalVideoUrl(raw: string | null | undefined): string | null {
+export interface ParsedExternalVideoInfo {
+  provider: 'youtube' | 'vimeo' | 'drive' | 'external';
+  isPlaylist: boolean;
+  videoId: string | null;
+  playlistId: string | null;
+  embedUrl: string;
+  watchUrl: string;
+}
+
+export function parseExternalVideoInfo(raw: string | null | undefined): ParsedExternalVideoInfo | null {
   let text = String(raw || '').trim();
   if (!text) return null;
 
@@ -421,9 +438,7 @@ export function normalizeExternalVideoUrl(raw: string | null | undefined): strin
     }
   }
 
-  // Strip trailing punctuation sometimes copied from sentences
   text = text.replace(/[),.;]+$/, '');
-
   const safe = sanitizeSafeUrl(text, false, false);
   if (!safe) return null;
 
@@ -432,7 +447,7 @@ export function normalizeExternalVideoUrl(raw: string | null | undefined): strin
     const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
     const pathParts = parsed.pathname.split('/').filter(Boolean);
 
-    // YouTube formats
+    // YouTube single videos & playlists
     if (
       host === 'youtu.be' ||
       host === 'youtube.com' ||
@@ -440,6 +455,9 @@ export function normalizeExternalVideoUrl(raw: string | null | undefined): strin
       host === 'music.youtube.com' ||
       host === 'youtube-nocookie.com'
     ) {
+      const rawListId = parsed.searchParams.get('list');
+      const playlistId = rawListId && /^[a-zA-Z0-9_-]{8,80}$/.test(rawListId) ? rawListId : null;
+
       let videoId: string | null = null;
       if (host === 'youtu.be' && pathParts[0]) {
         videoId = pathParts[0];
@@ -447,19 +465,50 @@ export function normalizeExternalVideoUrl(raw: string | null | undefined): strin
         videoId = parsed.searchParams.get('v');
       } else if (
         pathParts.length >= 2 &&
-        ['embed', 'shorts', 'live', 'v'].includes(pathParts[0].toLowerCase())
+        ['embed', 'shorts', 'live', 'v'].includes(pathParts[0].toLowerCase()) &&
+        pathParts[1].toLowerCase() !== 'videoseries'
       ) {
         videoId = pathParts[1];
       }
 
-      if (videoId && /^[a-zA-Z0-9_-]{6,20}$/.test(videoId)) {
+      if (videoId && !/^[a-zA-Z0-9_-]{6,20}$/.test(videoId)) {
+        videoId = null;
+      }
+
+      // Dedicated playlist URL (/playlist?list=..., /embed/videoseries?list=...)
+      if (playlistId && (!videoId || parsed.pathname === '/playlist' || pathParts[1]?.toLowerCase() === 'videoseries')) {
+        const embedUrl = new URL('https://www.youtube.com/embed/videoseries');
+        embedUrl.searchParams.set('list', playlistId);
+        embedUrl.searchParams.set('rel', '0');
+        return {
+          provider: 'youtube',
+          isPlaylist: true,
+          videoId: null,
+          playlistId,
+          embedUrl: embedUrl.toString(),
+          watchUrl: `https://www.youtube.com/playlist?list=${encodeURIComponent(playlistId)}`,
+        };
+      }
+
+      if (videoId) {
         const startSec = parseVideoStartSeconds(
           parsed.searchParams.get('start') || parsed.searchParams.get('t')
         );
         const embedUrl = new URL(`https://www.youtube.com/embed/${videoId}`);
         embedUrl.searchParams.set('rel', '0');
+        if (playlistId) embedUrl.searchParams.set('list', playlistId);
         if (startSec > 0) embedUrl.searchParams.set('start', String(startSec));
-        return embedUrl.toString();
+        const watchUrl = playlistId
+          ? `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}&list=${encodeURIComponent(playlistId)}`
+          : `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
+        return {
+          provider: 'youtube',
+          isPlaylist: Boolean(playlistId),
+          videoId,
+          playlistId,
+          embedUrl: embedUrl.toString(),
+          watchUrl,
+        };
       }
     }
 
@@ -467,7 +516,14 @@ export function normalizeExternalVideoUrl(raw: string | null | undefined): strin
     if (host === 'vimeo.com' || host === 'player.vimeo.com') {
       const idMatch = parsed.pathname.match(/\/(?:video\/)?(\d{5,15})/);
       if (idMatch?.[1]) {
-        return `https://player.vimeo.com/video/${idMatch[1]}`;
+        return {
+          provider: 'vimeo',
+          isPlaylist: false,
+          videoId: idMatch[1],
+          playlistId: null,
+          embedUrl: `https://player.vimeo.com/video/${idMatch[1]}`,
+          watchUrl: safe,
+        };
       }
     }
 
@@ -476,14 +532,37 @@ export function normalizeExternalVideoUrl(raw: string | null | undefined): strin
       const fileMatch = parsed.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
       const driveId = fileMatch?.[1] || parsed.searchParams.get('id');
       if (driveId) {
-        return `https://drive.google.com/file/d/${driveId}/preview`;
+        return {
+          provider: 'drive',
+          isPlaylist: false,
+          videoId: driveId,
+          playlistId: null,
+          embedUrl: `https://drive.google.com/file/d/${driveId}/preview`,
+          watchUrl: safe,
+        };
       }
     }
 
-    return safe;
+    return {
+      provider: 'external',
+      isPlaylist: false,
+      videoId: null,
+      playlistId: null,
+      embedUrl: safe,
+      watchUrl: safe,
+    };
   } catch {
     return null;
   }
+}
+
+/**
+ * Converts pasted YouTube share links (youtu.be, watch?v=, playlist?list=, shorts, live, mobile, embed,
+ * or pasted <iframe> HTML), Vimeo links, and Google Drive video links into clean,
+ * iframe-embeddable HTTPS URLs.
+ */
+export function normalizeExternalVideoUrl(raw: string | null | undefined): string | null {
+  return parseExternalVideoInfo(raw)?.embedUrl || null;
 }
 
 export function estimateReadingTime(html: string): number {
@@ -504,20 +583,28 @@ export const ALLOWED_UPLOAD_MIMES: Record<
   string,
   { fileType: 'pdf' | 'video' | 'document' | 'cover' | 'image'; maxBytes: number }
 > = {
-  'application/pdf': { fileType: 'pdf', maxBytes: 25 * 1024 * 1024 },
-  'video/mp4': { fileType: 'video', maxBytes: 50 * 1024 * 1024 },
-  'video/webm': { fileType: 'video', maxBytes: 50 * 1024 * 1024 },
-  'video/quicktime': { fileType: 'video', maxBytes: 50 * 1024 * 1024 },
-  'image/jpeg': { fileType: 'image', maxBytes: 10 * 1024 * 1024 },
-  'image/png': { fileType: 'image', maxBytes: 10 * 1024 * 1024 },
-  'image/webp': { fileType: 'image', maxBytes: 10 * 1024 * 1024 },
-  'image/gif': { fileType: 'image', maxBytes: 10 * 1024 * 1024 },
-  'text/plain': { fileType: 'document', maxBytes: 5 * 1024 * 1024 },
-  'text/markdown': { fileType: 'document', maxBytes: 5 * 1024 * 1024 },
+  'application/pdf': { fileType: 'pdf', maxBytes: 100 * 1024 * 1024 },
+  'video/mp4': { fileType: 'video', maxBytes: 100 * 1024 * 1024 },
+  'video/webm': { fileType: 'video', maxBytes: 100 * 1024 * 1024 },
+  'video/quicktime': { fileType: 'video', maxBytes: 100 * 1024 * 1024 },
+  'image/jpeg': { fileType: 'image', maxBytes: 15 * 1024 * 1024 },
+  'image/png': { fileType: 'image', maxBytes: 15 * 1024 * 1024 },
+  'image/webp': { fileType: 'image', maxBytes: 15 * 1024 * 1024 },
+  'image/gif': { fileType: 'image', maxBytes: 15 * 1024 * 1024 },
+  'text/plain': { fileType: 'document', maxBytes: 10 * 1024 * 1024 },
+  'text/markdown': { fileType: 'document', maxBytes: 10 * 1024 * 1024 },
+  'application/msword': { fileType: 'document', maxBytes: 100 * 1024 * 1024 },
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': {
     fileType: 'document',
-    maxBytes: 15 * 1024 * 1024,
+    maxBytes: 100 * 1024 * 1024,
   },
+  'application/vnd.ms-powerpoint': { fileType: 'document', maxBytes: 100 * 1024 * 1024 },
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': {
+    fileType: 'document',
+    maxBytes: 100 * 1024 * 1024,
+  },
+  'application/zip': { fileType: 'document', maxBytes: 100 * 1024 * 1024 },
+  'application/x-zip-compressed': { fileType: 'document', maxBytes: 100 * 1024 * 1024 },
 };
 
 export function getStorageRoot(): string {

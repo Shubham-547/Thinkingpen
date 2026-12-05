@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   categories,
@@ -38,6 +38,7 @@ export interface IndexedCatalogItem {
   priceInr: string;
   isFree: boolean;
   isFeatured: boolean;
+  visibility: string;
   viewsCount: number;
   likesCount: number;
   purchasesCount: number;
@@ -145,6 +146,7 @@ function buildIndexedCatalogItem(
     priceInr: string;
     isFree: boolean;
     isFeatured: boolean;
+    visibility: string;
     viewsCount: number;
     likesCount: number;
     purchasesCount: number;
@@ -309,6 +311,7 @@ async function getIndexedCatalogBundle(): Promise<CatalogIndexBundle> {
         priceInr: contents.priceInr,
         isFree: contents.isFree,
         isFeatured: contents.isFeatured,
+        visibility: contents.visibility,
         viewsCount: contents.viewsCount,
         likesCount: contents.likesCount,
         purchasesCount: contents.purchasesCount,
@@ -337,7 +340,13 @@ async function getIndexedCatalogBundle(): Promise<CatalogIndexBundle> {
       .innerJoin(users, eq(contents.creatorId, users.id))
       .leftJoin(categories, eq(contents.categoryId, categories.id))
       .leftJoin(subjects, eq(contents.subjectId, subjects.id))
-      .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt)));
+      .where(
+        and(
+          eq(contents.status, 'approved'),
+          isNull(contents.deletedAt),
+          ne(contents.visibility, 'private')
+        )
+      );
 
     if (rows.length === 0) {
       return {
@@ -653,18 +662,57 @@ function passesStructuredFilters(
   if (filters.category && item.categorySlug !== filters.category) return false;
   if (filters.subject && item.subjectSlug !== filters.subject) return false;
   if (filters.contentType) {
+    const typeAliasMap: Record<string, string[]> = {
+      Notes: ['Notes', 'Educational Notes', 'Study Material'],
+      'Educational Notes': ['Educational Notes', 'Notes'],
+      'PDF / Documents': ['PDF / Documents', 'PDF Document'],
+      'PDF Document': ['PDF Document', 'PDF / Documents'],
+      Articles: ['Articles', 'Article'],
+      Article: ['Article', 'Articles'],
+      'E-books': ['E-books', 'E-book'],
+      'E-book': ['E-book', 'E-books'],
+      'Video Lectures': [
+        'Video Lectures',
+        'Video Lecture',
+        'YouTube Video',
+        'YouTube Playlist',
+        'Recorded Class',
+      ],
+      'Video Lecture': ['Video Lecture', 'Video Lectures'],
+      'Online Tutorials': ['Online Tutorials', 'Online Course', 'Tutorial'],
+      'Research Papers': ['Research Papers', 'Research Paper'],
+      'Research Paper': ['Research Paper', 'Research Papers'],
+      Poems: ['Poems', 'Poem'],
+      Poem: ['Poem', 'Poems'],
+      Stories: ['Stories', 'Story'],
+      Story: ['Story', 'Stories'],
+    };
     if (filters.contentType === 'PoemsAndStories') {
-      if (!['Poems', 'Stories'].includes(item.contentType)) return false;
+      if (!['Poems', 'Poem', 'Stories', 'Story'].includes(item.contentType)) return false;
     } else if (filters.contentType === 'StudyMaterials') {
       if (
-        !['Notes', 'PDF / Documents', 'E-books', 'Online Tutorials', 'Research Papers'].includes(
-          item.contentType
-        )
+        ![
+          'Notes',
+          'Educational Notes',
+          'Study Material',
+          'PDF / Documents',
+          'PDF Document',
+          'E-books',
+          'E-book',
+          'Online Tutorials',
+          'Online Course',
+          'Tutorial',
+          'Research Papers',
+          'Research Paper',
+        ].includes(item.contentType)
       ) {
         return false;
       }
-    } else if (item.contentType !== filters.contentType) {
-      return false;
+    } else {
+      const allowed = typeAliasMap[filters.contentType] || [filters.contentType];
+      if (!allowed.includes(item.contentType)) {
+        return false;
+      }
     }
   }
   if (filters.language && filters.language !== 'all' && item.language !== filters.language) {
@@ -817,7 +865,7 @@ export interface SearchParams {
 
 export async function runSmartSearch(params: SearchParams, userId?: number) {
   const bundle = await getIndexedCatalogBundle();
-  const catalog = bundle.items;
+  const catalog = userId ? bundle.items : bundle.items.filter((i) => i.visibility === 'public');
   const qRaw = String(params.q || '').trim().slice(0, 160);
   const qNorm = normalizeEduQuery(qRaw);
   const parsedIntent = extractEducationalMeta(qRaw);
@@ -991,7 +1039,7 @@ export async function runSmartSearch(params: SearchParams, userId?: number) {
  */
 export async function getSmartSuggestions(rawQ: string, userId?: number) {
   const bundle = await getIndexedCatalogBundle();
-  const catalog = bundle.items;
+  const catalog = userId ? bundle.items : bundle.items.filter((i) => i.visibility === 'public');
   const qNorm = normalizeEduQuery(rawQ);
   const tokens = tokenizeEdu(qNorm, true);
   const tokenStems = tokens.map(stemEduToken);
@@ -1204,7 +1252,7 @@ export async function getSmartSuggestions(rawQ: string, userId?: number) {
  */
 export async function getVideoRecommendations(sourceContentId: number, userId?: number) {
   const bundle = await getIndexedCatalogBundle();
-  const catalog = bundle.items;
+  const catalog = userId ? bundle.items : bundle.items.filter((i) => i.visibility === 'public');
   const source = bundle.byId.get(sourceContentId);
   if (!source) {
     return {
@@ -1396,6 +1444,7 @@ export async function getContinueWatching(userId: number, limit = 6, excludeCont
         eq(videoWatchProgress.completed, false),
         eq(contents.status, 'approved'),
         isNull(contents.deletedAt),
+        ne(contents.visibility, 'private'),
         sql`${videoWatchProgress.progressPercent} > 0`,
         excludeContentId ? sql`${contents.id} != ${excludeContentId}` : sql`true`
       )
@@ -1514,10 +1563,21 @@ export async function logSearchHistoryEntry(params: {
 export type DraftTypeGroup = 'all' | 'articles' | 'videos' | 'pdfs';
 
 export function classifyDraftTypeGroup(contentType: string): 'articles' | 'videos' | 'pdfs' {
-  if (contentType === 'Video Lectures' || contentType === 'Online Tutorials') {
+  if (
+    [
+      'Video Lectures',
+      'Video Lecture',
+      'YouTube Video',
+      'YouTube Playlist',
+      'Online Course',
+      'Recorded Class',
+      'Online Tutorials',
+      'Tutorial',
+    ].includes(contentType)
+  ) {
     return 'videos';
   }
-  if (contentType === 'PDF / Documents' || contentType === 'E-books') {
+  if (['PDF / Documents', 'PDF Document', 'E-books', 'E-book'].includes(contentType)) {
     return 'pdfs';
   }
   return 'articles';
@@ -1555,6 +1615,7 @@ export async function runCreatorDraftSmartSearch(params: CreatorDraftSearchParam
       priceInr: contents.priceInr,
       isFree: contents.isFree,
       isFeatured: contents.isFeatured,
+      visibility: contents.visibility,
       viewsCount: contents.viewsCount,
       likesCount: contents.likesCount,
       purchasesCount: contents.purchasesCount,
@@ -1579,6 +1640,7 @@ export async function runCreatorDraftSmartSearch(params: CreatorDraftSearchParam
       chapterOrder: contents.chapterOrder,
       durationSeconds: contents.durationSeconds,
       studyLabel: contents.studyLabel,
+      wizardStep: contents.wizardStep,
     })
     .from(contents)
     .innerJoin(users, eq(contents.creatorId, users.id))
@@ -1601,6 +1663,7 @@ export async function runCreatorDraftSmartSearch(params: CreatorDraftSearchParam
   const catMap = new Map<number, string>();
   const subjMap = new Map<number, string>();
   const updatedAtMap = new Map<number, Date>();
+  const wizardStepMap = new Map<number, number>();
 
   for (const r of rows) {
     const grp = classifyDraftTypeGroup(r.contentType);
@@ -1608,6 +1671,7 @@ export async function runCreatorDraftSmartSearch(params: CreatorDraftSearchParam
     if (r.categoryId && r.categoryName) catMap.set(r.categoryId, r.categoryName);
     if (r.subjectId && r.subjectName) subjMap.set(r.subjectId, r.subjectName);
     updatedAtMap.set(r.id, r.updatedAt);
+    wizardStepMap.set(r.id, Number(r.wizardStep || 1));
   }
 
   let indexedDrafts: IndexedCatalogItem[] = [];
@@ -1698,6 +1762,7 @@ export async function runCreatorDraftSmartSearch(params: CreatorDraftSearchParam
     ...serializeCardItem(item, qNorm.length > 0 ? { relevanceScore: Number(score.toFixed(3)) } : undefined),
     status: 'draft',
     typeGroup: classifyDraftTypeGroup(item.contentType),
+    wizardStep: wizardStepMap.get(item.id) || 1,
     updatedAt: updatedAtMap.get(item.id) || item.createdAt,
   }));
 
@@ -1761,6 +1826,7 @@ export async function runCreatorPendingSmartSearch(params: CreatorPendingSearchP
       priceInr: contents.priceInr,
       isFree: contents.isFree,
       isFeatured: contents.isFeatured,
+      visibility: contents.visibility,
       viewsCount: contents.viewsCount,
       likesCount: contents.likesCount,
       purchasesCount: contents.purchasesCount,

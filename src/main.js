@@ -21,21 +21,74 @@ import {
   signOutFirebase,
   subscribeFirebaseAuth,
 } from './js/firebase.js';
-import { attachSmartSearch } from './js/smart-search.js';
-import { notifyRouteChange, startActivityTracker } from './js/tracker.js';
 
-// Route-level dynamic code splitting caches (loads Admin, Creator Studio, Reader, Auth chunks strictly on demand)
+// Route-level dynamic code splitting caches (loads Admin, Creator Studio, Reader, Auth, Login, Search, Tracker strictly on demand)
 let loadedPublicMod = null;
 let loadedReaderMod = null;
 let loadedAuthMod = null;
+let loadedLoginMod = null;
+let loadedTrackerMod = null;
+let trackerPromise = null;
 const loadPublicPages = () =>
   loadedPublicMod ? Promise.resolve(loadedPublicMod) : import('./js/pages-public.js').then((m) => (loadedPublicMod = m));
 const loadReaderPages = () =>
   loadedReaderMod ? Promise.resolve(loadedReaderMod) : import('./js/pages-reader.js').then((m) => (loadedReaderMod = m));
 const loadAuthUserPages = () =>
   loadedAuthMod ? Promise.resolve(loadedAuthMod) : import('./js/pages-auth-user.js').then((m) => (loadedAuthMod = m));
+const loadLoginPages = () =>
+  loadedLoginMod ? Promise.resolve(loadedLoginMod) : import('./js/page-login.js').then((m) => (loadedLoginMod = m));
 const loadCreatorPages = () => import('./js/pages-creator.js');
 const loadAdminPages = () => import('./js/pages-admin.js');
+
+function ensureTrackerStarted() {
+  if (!store.user) return null;
+  if (loadedTrackerMod) return Promise.resolve(loadedTrackerMod);
+  if (!trackerPromise) {
+    trackerPromise = import('./js/tracker.js')
+      .then((m) => {
+        loadedTrackerMod = m;
+        m.startActivityTracker();
+        return m;
+      })
+      .catch(() => null);
+  }
+  return trackerPromise;
+}
+
+function notifyLazyTrackerRoute(path, title) {
+  if (!store.user) return;
+  const p = ensureTrackerStarted();
+  p?.then((m) => m?.notifyRouteChange?.(path, title));
+}
+
+function attachLazySmartSearch({ formEl, inputEl, dropdownAlign, minDropdownWidthClass }) {
+  if (!formEl || !inputEl) return () => {};
+  let active = true;
+  let bound = false;
+  let cleanup = null;
+
+  const activate = () => {
+    if (!active || bound) return;
+    bound = true;
+    import('./js/smart-search.js')
+      .then(({ attachSmartSearch }) => {
+        if (!active || !formEl.isConnected || !inputEl.isConnected) return;
+        cleanup = attachSmartSearch({ formEl, inputEl, dropdownAlign, minDropdownWidthClass });
+      })
+      .catch(() => {
+        bound = false;
+      });
+  };
+
+  inputEl.addEventListener('focus', activate, { once: true });
+  inputEl.addEventListener('input', activate, { once: true });
+  return () => {
+    active = false;
+    inputEl.removeEventListener('focus', activate);
+    inputEl.removeEventListener('input', activate);
+    if (typeof cleanup === 'function') cleanup();
+  };
+}
 
 const routeScrollPositions = new Map();
 let lastHashKey = window.location.hash || '#/';
@@ -238,12 +291,12 @@ function renderHeaderHtml() {
           class="hidden sm:flex min-w-[40px] min-h-[40px] items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors shrink-0">
           ${themeIcon}
         </button>
-        <button type="button" id="user-menu-btn" class="flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 py-1 sm:py-1.5 min-h-[34px] sm:min-h-[40px] rounded-full border border-indigo-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-indigo-50/70 dark:hover:bg-slate-800 text-xs font-semibold text-[#0f0f4d] dark:text-white transition-colors whitespace-nowrap shrink-0">
+        <button type="button" id="user-menu-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="user-menu-dropdown" class="flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 py-1 sm:py-1.5 min-h-[34px] sm:min-h-[40px] rounded-full border border-indigo-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-indigo-50/70 dark:hover:bg-slate-800 text-xs font-semibold text-[#0f0f4d] dark:text-white transition-colors whitespace-nowrap shrink-0">
           <span class="w-6 h-6 rounded-full bg-[#5a1fd8] dark:bg-sky-500 text-white dark:text-slate-950 font-bold text-[11px] flex items-center justify-center shrink-0">${esc(user.name.slice(0, 1).toUpperCase())}</span>
           <span class="hidden sm:inline max-w-[110px] truncate">${esc(user.name)}</span>
           ${user.unreadNotifications > 0 ? `<span class="font-mono text-[10px] text-amber-700 dark:text-amber-400">(${user.unreadNotifications})</span>` : ''}
         </button>
-        <div id="user-menu-dropdown" class="hidden absolute right-0 top-11 sm:top-12 w-60 rounded-xl bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 shadow-xl py-2 z-50 text-sm">
+        <div id="user-menu-dropdown" role="menu" aria-label="Account menu" class="hidden absolute right-0 top-11 sm:top-12 w-60 rounded-xl bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 shadow-xl py-2 z-50 text-sm">
           <div class="px-4 py-2 border-b border-slate-100 dark:border-slate-800">
             <div class="font-semibold text-xs text-slate-900 dark:text-white truncate">${esc(user.name)}</div>
             <div class="text-[11px] text-slate-600 dark:text-slate-400 truncate">${user.username ? `@${esc(user.username)}` : esc(user.email)}</div>
@@ -286,12 +339,13 @@ function renderHeaderHtml() {
     `;
 
   return `
+    <a href="#page-root" class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[70] focus:px-4 focus:py-2 focus:rounded-lg focus:bg-[#0F2547] focus:text-white focus:text-xs focus:font-semibold focus:shadow-lg">Skip to main content</a>
     <header class="fixed top-0 inset-x-0 z-40 max-w-full bg-[#eaf1ff]/95 dark:bg-[#0B1120]/95 backdrop-blur-md border-b border-indigo-100/90 dark:border-slate-800 shadow-[0_2px_10px_rgba(15,23,42,0.04)]">
       <div class="max-w-[1440px] mx-auto px-2.5 sm:px-6 lg:px-8 h-14 sm:h-[68px] flex items-center justify-between gap-1.5 sm:gap-4">
         <!-- Left Zone: Mobile Hamburger + Brand Logo & Wordmark -->
         <div class="flex items-center gap-1 sm:gap-2.5 min-w-0">
-          <button type="button" id="mobile-nav-btn" aria-label="Toggle navigation menu" aria-expanded="false" class="lg:hidden w-8 h-8 sm:w-10 sm:h-10 flex items-center justify-center rounded-lg text-[#0f0f4d] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-slate-800 shrink-0">
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
+          <button type="button" id="mobile-nav-btn" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="mobile-nav-drawer" class="lg:hidden w-8 h-8 sm:w-10 sm:h-10 flex items-center justify-center rounded-lg text-[#0f0f4d] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-slate-800 shrink-0">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
           </button>
           <a href="#/" class="flex items-center gap-1.5 sm:gap-2.5 whitespace-nowrap min-w-0">
             ${renderBrandSvg('w-7 h-6 sm:w-11 sm:h-9')}
@@ -304,8 +358,8 @@ function renderHeaderHtml() {
           </a>
         </div>
 
-        <!-- Center Zone: Desktop Navigation (matches Image 2) -->
-        <nav class="hidden lg:flex items-center gap-1 xl:gap-2 text-[13px] font-medium">
+        <!-- Center Zone: Desktop Navigation -->
+        <nav aria-label="Primary navigation" class="hidden lg:flex items-center gap-1 xl:gap-2 text-[13px] font-medium">
           ${navLinks
             .map(
               (l) => `
@@ -313,8 +367,8 @@ function renderHeaderHtml() {
               l.active
                 ? 'bg-[#5a1fd8] text-white font-semibold shadow-[0_6px_14px_rgba(90,31,216,0.3)]'
                 : 'text-[#1b1b3a] dark:text-slate-200 hover:bg-white/75 dark:hover:bg-slate-800/80'
-            }">
-              <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">${l.icon}</svg>
+            }"${l.active ? ' aria-current="page"' : ''}>
+              <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">${l.icon}</svg>
               <span>${esc(l.label)}</span>
             </a>
           `
@@ -324,10 +378,10 @@ function renderHeaderHtml() {
 
         <!-- Right Zone: Desktop Compact Search + Auth / User Controls -->
         <div class="flex items-center gap-2 xl:gap-3 shrink-0">
-          <form id="header-search-form" class="hidden xl:flex items-center bg-white dark:bg-[#111A2E] rounded-full h-11 w-56 2xl:w-64 pl-4 pr-3 border border-indigo-100 dark:border-slate-700 shadow-[0_3px_10px_rgba(80,80,160,0.08)] dark:shadow-none">
-            <input type="search" id="header-search-input" placeholder="Search notes, lectures..." class="flex-1 min-w-0 bg-transparent border-0 outline-none text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-500 dark:placeholder:text-slate-400" />
+          <form id="header-search-form" role="search" class="hidden xl:flex items-center bg-white dark:bg-[#111A2E] rounded-full h-11 w-56 2xl:w-64 pl-4 pr-3 border border-indigo-100 dark:border-slate-700 shadow-[0_3px_10px_rgba(80,80,160,0.08)] dark:shadow-none">
+            <input type="search" id="header-search-input" aria-label="Search notes, lectures, and resources" placeholder="Search notes, lectures..." class="flex-1 min-w-0 bg-transparent border-0 outline-none text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-600 dark:placeholder:text-slate-400" />
             <button type="submit" aria-label="Search" class="min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-700 dark:text-slate-300 hover:text-[#5a1fd8]">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
             </button>
           </form>
           ${rightAction}
@@ -493,12 +547,13 @@ function renderShell() {
   const shell = document.getElementById('app-shell');
   if (!shell) return;
   lastHeaderSignature = computeHeaderSignature();
+  const route = getRoutePath();
 
   const existingHeaderSlot = document.getElementById('site-header-slot');
   const existingPageRoot = document.getElementById('page-root');
   if (existingHeaderSlot && existingPageRoot) {
     existingHeaderSlot.innerHTML = renderHeaderHtml();
-    if (getRoutePath() !== '/') {
+    if (route !== '/' && route !== '/login' && !existingPageRoot.querySelector('#sp-ssr-explore-boot')) {
       existingPageRoot.innerHTML = '';
     }
     if (!document.getElementById('site-footer-slot')) {
@@ -511,7 +566,7 @@ function renderShell() {
     return;
   }
 
-  const existingSsrBoot = getRoutePath() === '/' ? document.getElementById('sp-ssr-boot') : null;
+  const existingSsrBoot = route === '/' ? document.getElementById('sp-ssr-boot') : null;
   if (existingSsrBoot && existingSsrBoot.parentNode) {
     existingSsrBoot.parentNode.removeChild(existingSsrBoot);
   }
@@ -548,14 +603,92 @@ function initGlobalNavigation() {
   if (globalNavInitialized) return;
   globalNavInitialized = true;
 
+  // Activate any non-blocking stylesheets safely without inline onload handlers
+  document.querySelectorAll('link[data-sp-async-style="1"]').forEach((lnk) => {
+    if (lnk.media === 'print') {
+      if (lnk.sheet) lnk.media = 'all';
+      else lnk.addEventListener('load', () => { lnk.media = 'all'; }, { once: true });
+    }
+  });
+
+  // CSP-safe delegated image error fallback handler (replaces inline onerror="")
+  document.addEventListener(
+    'error',
+    (e) => {
+      const target = e.target;
+      if (!(target instanceof HTMLImageElement)) return;
+      const mode = target.dataset.spImgFallback;
+      if (!mode) return;
+      if (mode === 'cover-picture') {
+        if (!target.dataset.retried && target.dataset.fullSrc && target.src !== target.dataset.fullSrc) {
+          target.dataset.retried = '1';
+          target.src = target.dataset.fullSrc;
+          return;
+        }
+        const pic = target.closest('picture');
+        if (pic) {
+          pic.style.display = 'none';
+          if (pic.nextElementSibling instanceof HTMLElement) {
+            pic.nextElementSibling.style.display = 'flex';
+          }
+        }
+      } else if (mode === 'sibling') {
+        target.style.display = 'none';
+        if (target.nextElementSibling instanceof HTMLElement) {
+          target.nextElementSibling.style.display = 'flex';
+        }
+      } else if (mode === 'hide') {
+        target.style.display = 'none';
+      }
+    },
+    true
+  );
+
+  // Keyboard Escape support for mobile drawer and account dropdown
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const menuDrop = document.getElementById('user-menu-dropdown');
+    const menuBtn = document.getElementById('user-menu-btn');
+    if (menuDrop && !menuDrop.classList.contains('hidden')) {
+      menuDrop.classList.add('hidden');
+      menuBtn?.setAttribute('aria-expanded', 'false');
+      menuBtn?.focus();
+    }
+    const mobileDrawer = document.getElementById('mobile-nav-drawer');
+    const mobileBtn = document.getElementById('mobile-nav-btn');
+    if (mobileDrawer && !mobileDrawer.classList.contains('hidden')) {
+      mobileDrawer.classList.add('hidden');
+      mobileBtn?.setAttribute('aria-expanded', 'false');
+      mobileBtn?.focus();
+    }
+  });
+
   document.addEventListener('click', (e) => {
     const target = e.target;
     if (!(target instanceof Element)) return;
 
+    const actionEl = target.closest('[data-sp-action]');
+    if (actionEl) {
+      const act = actionEl.getAttribute('data-sp-action');
+      if (act === 'reload') {
+        window.location.reload();
+        return;
+      }
+      if (act === 'print') {
+        window.print();
+        return;
+      }
+      if (act === 'stop-prop') {
+        e.stopPropagation();
+      }
+    }
+
     const menuDrop = document.getElementById('user-menu-dropdown');
+    const menuBtn = document.getElementById('user-menu-btn');
     if (menuDrop && !menuDrop.classList.contains('hidden')) {
       if (!target.closest('#user-menu-btn') && !target.closest('#user-menu-dropdown')) {
         menuDrop.classList.add('hidden');
+        menuBtn?.setAttribute('aria-expanded', 'false');
       }
     }
 
@@ -576,6 +709,7 @@ function initGlobalNavigation() {
       }
       if (menuDrop && !menuDrop.classList.contains('hidden')) {
         menuDrop.classList.add('hidden');
+        menuBtn?.setAttribute('aria-expanded', 'false');
       }
       const targetHref = navAnchor.getAttribute('href') || '';
       const currentHash = window.location.hash || '#/';
@@ -621,7 +755,7 @@ function wireHeaderEvents() {
     const q = headerSearchInput?.value.trim() || '';
     window.location.hash = q ? `#/explore?q=${encodeURIComponent(q)}` : '#/explore';
   });
-  headerSearchCleanup = attachSmartSearch({
+  headerSearchCleanup = attachLazySmartSearch({
     formEl: headerSearchForm,
     inputEl: headerSearchInput,
     dropdownAlign: 'right',
@@ -646,7 +780,8 @@ function wireHeaderEvents() {
   const menuDrop = document.getElementById('user-menu-dropdown');
   menuBtn?.addEventListener('click', (e) => {
     e.stopPropagation();
-    menuDrop?.classList.toggle('hidden');
+    const isHidden = menuDrop?.classList.toggle('hidden');
+    menuBtn.setAttribute('aria-expanded', String(!isHidden));
   });
 
   document.getElementById('nav-logout-btn')?.addEventListener('click', async () => {
@@ -738,6 +873,51 @@ function syncRouteSeoMeta(path) {
     },
   };
 
+  const privateMetaMap = {
+    '/login': {
+      title: 'Sign In to ScholarPress | Study Notes, Library & Creator Studio',
+      description:
+        'Sign in securely to your ScholarPress account to access saved study notes, unlocked PDFs, creator analytics, and payouts.',
+      robots: 'noindex, follow',
+    },
+    '/signup': {
+      title: 'Create a ScholarPress Account | Learn, Create, Share & Earn',
+      description:
+        'Join ScholarPress to read verified study notes, publish educational PDFs and lectures, and earn transparently.',
+      robots: 'noindex, follow',
+    },
+    '/forgot-password': {
+      title: 'Forgot Password | ScholarPress Account Recovery',
+      description: 'Request a secure password reset link for your ScholarPress account.',
+      robots: 'noindex, nofollow',
+    },
+    '/reset-password': {
+      title: 'Reset Password | ScholarPress',
+      description: 'Set a new password securely for your ScholarPress account.',
+      robots: 'noindex, nofollow',
+    },
+    '/verify-otp': {
+      title: 'Verify Your Email Code | ScholarPress',
+      description: 'Enter your one-time verification code to activate your ScholarPress account.',
+      robots: 'noindex, nofollow',
+    },
+    '/verify-email': {
+      title: 'Verify Email Address | ScholarPress',
+      description: 'Confirm your email address on ScholarPress.',
+      robots: 'noindex, nofollow',
+    },
+    '/complete-profile': {
+      title: 'Complete Your Profile | ScholarPress',
+      description: 'Choose your ScholarPress Unique ID and complete your reader or creator profile.',
+      robots: 'noindex, nofollow',
+    },
+    '/become-creator': {
+      title: 'Become a Creator & Publisher | ScholarPress',
+      description: 'Activate your ScholarPress Creator Studio to publish notes, PDFs, lectures, and articles.',
+      robots: 'noindex, follow',
+    },
+  };
+
   const privatePrefixes = [
     '/dashboard',
     '/creator',
@@ -753,12 +933,16 @@ function syncRouteSeoMeta(path) {
   ];
 
   const isPrivate = privatePrefixes.some((p) => path === p || path.startsWith(`${p}/`));
-  const meta = routeSeoMap[path];
-  if (meta) {
-    updatePageSeo({ ...meta, canonicalPath: path, robots: 'index, follow' });
+  const publicMeta = routeSeoMap[path];
+  const privMeta = privateMetaMap[path];
+  if (publicMeta) {
+    updatePageSeo({ ...publicMeta, canonicalPath: path, robots: 'index, follow' });
+  } else if (privMeta) {
+    updatePageSeo({ ...privMeta, canonicalPath: path });
   } else if (isPrivate) {
     updatePageSeo({
       title: 'ScholarPress Account',
+      description: 'Manage your ScholarPress library, creator studio, and account preferences.',
       canonicalPath: path,
       robots: 'noindex, nofollow',
     });
@@ -851,7 +1035,7 @@ async function routeCurrentView() {
       '/creator': 'Creator Studio',
       '/admin': 'Admin Console',
     };
-    notifyRouteChange(path, labelMap[path] || path);
+    notifyLazyTrackerRoute(path, labelMap[path] || path);
   }
 
     if (path === '/' || path === '') {
@@ -972,12 +1156,18 @@ async function routeCurrentView() {
       await renderResetPasswordPage(main, activePasswordResetToken, () => {
         activePasswordResetToken = '';
       });
-    } else if (['/login', '/signup', '/forgot-password', '/verify-email'].includes(path)) {
+    } else if (path === '/login') {
+      const { renderLoginPage } = await loadLoginPages();
+      if (isStale()) return;
+      renderLoginPage(main);
+    } else if (path === '/verify-email') {
+      const { renderVerifyEmailPage } = await loadLoginPages();
+      if (isStale()) return;
+      renderVerifyEmailPage(main);
+    } else if (['/signup', '/forgot-password'].includes(path)) {
       const modeMap = {
-        '/login': 'login',
         '/signup': 'signup',
         '/forgot-password': 'forgot',
-        '/verify-email': 'verify',
       };
       const { renderAuthPage } = await loadAuthUserPages();
       if (isStale()) return;
@@ -1050,13 +1240,13 @@ async function bootstrap() {
   initGlobalNavigation();
   renderShell();
   loadStoredSessionToken();
-  startActivityTracker();
 
   let lastMetaUserId = null;
   subscribeStore(() => {
     renderHeaderAndFooter();
     if (store.user && store.user.id !== lastMetaUserId) {
       lastMetaUserId = store.user.id;
+      ensureTrackerStarted();
       loadGlobalCatalogMeta({ includePayments: true, force: false });
     }
   });

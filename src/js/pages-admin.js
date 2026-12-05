@@ -1316,7 +1316,7 @@ export async function renderAdminDashboardPage(container, activeTab = 'overview'
                       <tr>
                         <td class="px-4 py-3">
                           <a href="#/content/${esc(c.slug)}" class="font-semibold text-slate-900 dark:text-white hover:underline block">${esc(c.title)}</a>
-                          <span class="text-slate-500">${esc(c.contentType)} · ${esc(c.categoryName || 'General')}${c.isFeatured ? ' · Featured' : ''}</span>
+                          <span class="text-slate-500">${esc(c.contentType)} · ${esc(c.categoryName || 'General')} · ${c.visibility === 'members' ? 'Members Only' : c.visibility === 'private' ? 'Private' : 'Public'}${c.isFeatured ? ' · Featured' : ''}</span>
                         </td>
                         <td class="px-4 py-3">${esc(c.creatorName)}</td>
                         <td class="px-4 py-3 font-mono tabular-nums">${c.isFree ? 'Free' : formatInr(c.priceInr)}</td>
@@ -1332,6 +1332,7 @@ export async function renderAdminDashboardPage(container, activeTab = 'overview'
                             : ''
                         }
                         <td class="px-4 py-3 text-right whitespace-nowrap space-x-2.5 font-semibold">
+                          <button type="button" data-cid="${c.id}" class="adm-content-inspect text-[#6D28D9] dark:text-violet-400 hover:underline">Inspect</button>
                           ${c.status !== 'approved' ? `<button type="button" data-cid="${c.id}" data-status="approved" class="adm-content-mod text-emerald-700 dark:text-emerald-400 hover:underline">Approve</button>` : ''}
                           ${c.status === 'pending' || c.status === 'rejected' ? `<button type="button" data-cid="${c.id}" data-status="changes_requested" class="adm-content-reject text-sky-700 dark:text-sky-400 hover:underline">Request Changes</button>` : ''}
                           ${c.status === 'pending' || c.status === 'changes_requested' ? `<button type="button" data-cid="${c.id}" data-status="rejected" class="adm-content-reject text-amber-700 dark:text-amber-400 hover:underline">Reject</button>` : ''}
@@ -2220,7 +2221,81 @@ function wireAdminHandlers(container, activeTab, subParam = null) {
     });
   });
 
-  // Content approve / feature / custom commission / reject
+  // Content inspect / approve / feature / custom commission / reject
+  container.querySelectorAll('.adm-content-inspect').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        const res = await apiFetch(`/api/admin/contents/${btn.dataset.cid}/details`, { noCache: true });
+        const item = res.content || {};
+        const files = res.files || [];
+        const decls = res.declarations || res.copyrightDeclarations || [];
+        const visLabel = item.visibility === 'members' ? 'Members Only' : item.visibility === 'private' ? 'Private' : 'Public';
+        const declLabels = {
+          original_work: 'Original Work Confirmed',
+          rights_to_publish: 'Publishing Rights Confirmed',
+          terms_accepted: 'Terms & Conditions Accepted',
+          educational_appropriate: 'Educational Appropriateness Confirmed',
+        };
+        openModal({
+          title: `Inspection: ${item.title || 'Publication'}`,
+          html: `
+            <div class="space-y-4 text-xs">
+              <div class="grid grid-cols-2 gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B1120]">
+                <div><span class="text-slate-400 block">Visibility</span><strong class="text-slate-900 dark:text-white">${esc(visLabel)}</strong></div>
+                <div><span class="text-slate-400 block">Author / Creator</span><strong class="text-slate-900 dark:text-white">${esc(item.authorName || res.creator?.name || `Creator #${item.creatorId || '—'}`)}</strong></div>
+                <div><span class="text-slate-400 block">Downloads</span><strong class="text-slate-900 dark:text-white">${item.allowDownload !== false ? 'Enabled' : 'Disabled'}</strong></div>
+                <div><span class="text-slate-400 block">Comments / Reviews</span><strong class="text-slate-900 dark:text-white">${item.allowComments !== false ? 'Comments On' : 'Comments Off'} · ${item.allowReviews !== false ? 'Reviews On' : 'Reviews Off'}</strong></div>
+              </div>
+              <div>
+                <h4 class="font-semibold text-slate-900 dark:text-white mb-2">Attached Files &amp; Scan Status (${files.length})</h4>
+                ${
+                  files.length
+                    ? `<div class="space-y-1.5 max-h-44 overflow-y-auto">
+                        ${files
+                          .map(
+                            (f) => `
+                          <div class="flex items-center justify-between gap-2 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800">
+                            <span class="truncate">${esc(f.originalName)} (${esc(String(f.fileType || '').toUpperCase())})</span>
+                            <span class="shrink-0 font-semibold ${f.scanStatus === 'clean' ? 'text-emerald-700 dark:text-emerald-400' : f.scanStatus === 'flagged' ? 'text-red-600 dark:text-red-400' : 'text-slate-500'}">${esc(f.scanStatus || 'clean')}${f.scanDetails ? ` · ${esc(f.scanDetails)}` : ''}</span>
+                          </div>
+                        `
+                          )
+                          .join('')}
+                      </div>`
+                    : `<p class="text-slate-500">No files attached.</p>`
+                }
+              </div>
+              <div>
+                <h4 class="font-semibold text-slate-900 dark:text-white mb-2">Copyright Declarations (${decls.length})</h4>
+                ${
+                  decls.length
+                    ? `<div class="space-y-1.5 max-h-44 overflow-y-auto">
+                        ${decls
+                          .map(
+                            (d) => `
+                          <div class="flex items-center justify-between gap-2 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B1120]">
+                            <div>
+                              <strong class="text-slate-900 dark:text-white">${esc(declLabels[d.declarationType] || d.declarationType)}</strong>
+                              <span class="block text-slate-400 tabular-nums">${esc(formatDateTime(d.acceptedAt || d.declaredAt))} · ${esc(d.policyVersion || 'v1')}</span>
+                            </div>
+                            <span class="shrink-0 font-semibold ${d.accepted ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}">${d.accepted ? 'Confirmed' : 'Pending'}</span>
+                          </div>
+                        `
+                          )
+                          .join('')}
+                      </div>`
+                    : `<p class="text-slate-500">Legacy ownership confirmation: ${item.ownershipConfirmed ? 'Confirmed' : 'Not recorded'}.</p>`
+                }
+              </div>
+            </div>
+          `,
+        });
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+
   container.querySelectorAll('.adm-content-mod').forEach((btn) => {
     btn.addEventListener('click', async () => {
       try {

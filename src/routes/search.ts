@@ -266,7 +266,10 @@ discoveryRouter.get('/videos/:id/related', optionalAuth, async (req: AuthRequest
         : Promise.resolve({ enabled: isYouTubeDiscoveryConfigured(), items: [] }),
     ]);
 
-    res.setHeader('Cache-Control', 'private, max-age=15');
+    res.setHeader(
+      'Cache-Control',
+      req.user ? 'private, max-age=15' : 'public, max-age=30, stale-while-revalidate=60'
+    );
     return res.json({
       ...recs,
       externalVideos: externalRes.items,

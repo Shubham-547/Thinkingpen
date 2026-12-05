@@ -198,6 +198,12 @@ router.post('/comments/:contentId', requireAuth, async (req: AuthRequest, res) =
       .where(eq(contents.id, contentId))
       .limit(1);
     if (!content) return res.status(404).json({ error: 'Publication not found.' });
+    if (content.visibility === 'private' && content.creatorId !== req.user!.id && req.user!.role !== 'admin') {
+      return res.status(404).json({ error: 'Publication not found.' });
+    }
+    if (content.allowComments === false) {
+      return res.status(403).json({ error: 'Comments are disabled by the creator for this publication.' });
+    }
 
     const [created] = await db
       .insert(comments)
@@ -273,6 +279,12 @@ router.post('/reviews/:contentId', requireAuth, async (req: AuthRequest, res) =>
       .where(eq(contents.id, contentId))
       .limit(1);
     if (!content) return res.status(404).json({ error: 'Publication not found.' });
+    if (content.visibility === 'private' && content.creatorId !== req.user!.id && req.user!.role !== 'admin') {
+      return res.status(404).json({ error: 'Publication not found.' });
+    }
+    if (content.allowReviews === false) {
+      return res.status(403).json({ error: 'Reviews are disabled by the creator for this publication.' });
+    }
 
     const [purchase] = await db
       .select()

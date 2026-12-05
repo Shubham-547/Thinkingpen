@@ -8,7 +8,9 @@ import {
   auditLogs,
   categories,
   commissionRecords,
+  contentFiles,
   contents,
+  copyrightDeclarations,
   creatorContentHistory,
   creatorProfiles,
   creatorWallets,
@@ -1154,6 +1156,11 @@ router.get('/contents', async (req, res) => {
         language: contents.language,
         priceInr: contents.priceInr,
         isFree: contents.isFree,
+        visibility: contents.visibility,
+        allowDownload: contents.allowDownload,
+        allowComments: contents.allowComments,
+        allowReviews: contents.allowReviews,
+        ownershipConfirmed: contents.ownershipConfirmed,
         status: contents.status,
         rejectionReason: contents.rejectionReason,
         isFeatured: contents.isFeatured,
@@ -1186,6 +1193,28 @@ router.get('/contents', async (req, res) => {
   } catch (error) {
     console.error('Admin contents error:', error);
     return res.status(500).json({ error: 'Unable to fetch content list.' });
+  }
+});
+
+// GET /api/admin/contents/:id/details (Inspect content files, scan status & legal copyright declarations)
+router.get('/contents/:id/details', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid content ID.' });
+    }
+    const [item] = await db.select().from(contents).where(eq(contents.id, id)).limit(1);
+    if (!item) return res.status(404).json({ error: 'Content not found.' });
+
+    const [files, declarations] = await Promise.all([
+      db.select().from(contentFiles).where(eq(contentFiles.contentId, id)),
+      db.select().from(copyrightDeclarations).where(eq(copyrightDeclarations.contentId, id)),
+    ]);
+
+    return res.json({ content: item, files, declarations });
+  } catch (error) {
+    console.error('Admin content details error:', error);
+    return res.status(500).json({ error: 'Unable to inspect content details.' });
   }
 });
 

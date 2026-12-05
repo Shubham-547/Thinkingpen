@@ -43,6 +43,133 @@ export function computeFileSha256(filePath: string): Promise<string> {
   });
 }
 
+const DANGEROUS_ZIP_EXTENSIONS = new Set([
+  '.exe', '.bat', '.cmd', '.com', '.sh', '.ps1', '.psm1', '.vbs', '.vbe',
+  '.js', '.jse', '.wsf', '.wsh', '.msi', '.msp', '.dll', '.scr', '.jar',
+  '.hta', '.pif', '.cpl', '.reg', '.apk', '.deb', '.rpm', '.appimage',
+]);
+
+export async function inspectZipArchiveSecurity(
+  filePath: string
+): Promise<{ valid: boolean; reason?: string; entriesCount?: number }> {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const stat = fs.fstatSync(fd);
+    const fileSize = stat.size;
+    if (fileSize < 22) {
+      return { valid: false, reason: 'Archive is corrupted or too small to be a valid ZIP container.' };
+    }
+
+    const tailLen = Math.min(fileSize, 66_000);
+    const tailBuf = Buffer.alloc(tailLen);
+    fs.readSync(fd, tailBuf, 0, tailLen, fileSize - tailLen);
+
+    // Find End of Central Directory (0x06054b50) from the end
+    let eocdPos = -1;
+    for (let i = tailLen - 22; i >= 0; i -= 1) {
+      if (
+        tailBuf[i] === 0x50 &&
+        tailBuf[i + 1] === 0x4b &&
+        tailBuf[i + 2] === 0x05 &&
+        tailBuf[i + 3] === 0x06
+      ) {
+        const commentLen = tailBuf.readUInt16LE(i + 20);
+        if (i + 22 + commentLen === tailLen) {
+          eocdPos = i;
+          break;
+        }
+      }
+    }
+
+    if (eocdPos < 0) {
+      return { valid: false, reason: 'Invalid or truncated ZIP End-of-Central-Directory record.' };
+    }
+
+    const totalEntries = tailBuf.readUInt16LE(eocdPos + 10);
+    const cdSize = tailBuf.readUInt32LE(eocdPos + 12);
+    const cdOffset = tailBuf.readUInt32LE(eocdPos + 16);
+
+    if (totalEntries > 500) {
+      return { valid: false, reason: `Archive contains too many entries (${totalEntries}; max 500).` };
+    }
+    if (cdSize > 5 * 1024 * 1024 || cdOffset + cdSize > fileSize) {
+      return { valid: false, reason: 'Malformed ZIP Central Directory bounds.' };
+    }
+
+    const cdBuf = Buffer.alloc(cdSize);
+    fs.readSync(fd, cdBuf, 0, cdSize, cdOffset);
+
+    let cursor = 0;
+    let parsedEntries = 0;
+    let totalUncompressed = 0;
+
+    while (cursor + 46 <= cdSize) {
+      if (
+        cdBuf[cursor] !== 0x50 ||
+        cdBuf[cursor + 1] !== 0x4b ||
+        cdBuf[cursor + 2] !== 0x01 ||
+        cdBuf[cursor + 3] !== 0x02
+      ) {
+        return { valid: false, reason: 'Corrupted ZIP Central Directory entry signature.' };
+      }
+
+      const compressedSize = cdBuf.readUInt32LE(cursor + 20);
+      const uncompressedSize = cdBuf.readUInt32LE(cursor + 24);
+      const nameLen = cdBuf.readUInt16LE(cursor + 28);
+      const extraLen = cdBuf.readUInt16LE(cursor + 30);
+      const commentLen = cdBuf.readUInt16LE(cursor + 32);
+
+      const headerTotalLen = 46 + nameLen + extraLen + commentLen;
+      if (cursor + headerTotalLen > cdSize) {
+        return { valid: false, reason: 'Truncated ZIP entry header.' };
+      }
+
+      const entryName = cdBuf.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
+      if (
+        entryName.includes('\u0000') ||
+        entryName.includes('..') ||
+        entryName.startsWith('/') ||
+        entryName.startsWith('\\') ||
+        /^[a-zA-Z]:/.test(entryName)
+      ) {
+        return { valid: false, reason: `Unsafe path traversal entry detected in archive: ${entryName.slice(0, 80)}` };
+      }
+
+      const ext = path.extname(entryName).toLowerCase();
+      if (ext && DANGEROUS_ZIP_EXTENSIONS.has(ext)) {
+        return { valid: false, reason: `Executable or script file blocked inside archive: ${entryName.slice(0, 80)}` };
+      }
+
+      if (compressedSize > 0 && uncompressedSize / compressedSize > 120 && uncompressedSize > 10 * 1024 * 1024) {
+        return { valid: false, reason: 'Suspicious compression ratio (potential ZIP bomb blocked).' };
+      }
+
+      totalUncompressed += uncompressedSize;
+      if (totalUncompressed > 250 * 1024 * 1024) {
+        return { valid: false, reason: 'Archive uncompressed payload exceeds 250MB safety limit.' };
+      }
+
+      parsedEntries += 1;
+      cursor += headerTotalLen;
+    }
+
+    if (fileSize > 0 && totalUncompressed / fileSize > 100 && totalUncompressed > 25 * 1024 * 1024) {
+      return { valid: false, reason: 'Archive total expansion ratio exceeds safety threshold.' };
+    }
+
+    return { valid: true, entriesCount: parsedEntries };
+  } catch {
+    return { valid: false, reason: 'Unable to inspect archive security metadata.' };
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
 /**
  * Validates binary magic-byte signatures on disk so spoofed Content-Type headers are rejected.
  */
@@ -107,16 +234,38 @@ export async function validateUploadedFileMagicBytes(
         head[3] === 0xa3;
       return ok ? { valid: true } : { valid: false, reason: 'Invalid WebM/EBML signature.' };
     }
-    if (mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
+    if (mimeType === 'application/msword' || mimeType === 'application/vnd.ms-powerpoint') {
+      const ok =
+        bytesRead >= 8 &&
+        head[0] === 0xd0 &&
+        head[1] === 0xcf &&
+        head[2] === 0x11 &&
+        head[3] === 0xe0 &&
+        head[4] === 0xa1 &&
+        head[5] === 0xb1 &&
+        head[6] === 0x1a &&
+        head[7] === 0xe1;
+      return ok ? { valid: true } : { valid: false, reason: 'Invalid DOC/PPT compound document signature.' };
+    }
+    if (
+      mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+      mimeType === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ||
+      mimeType === 'application/zip' ||
+      mimeType === 'application/x-zip-compressed'
+    ) {
       const ok =
         bytesRead >= 4 &&
         head[0] === 0x50 &&
         head[1] === 0x4b &&
         (head[2] === 0x03 || head[2] === 0x05 || head[2] === 0x07);
-      return ok ? { valid: true } : { valid: false, reason: 'Invalid DOCX archive signature.' };
+      if (!ok) {
+        return { valid: false, reason: 'Invalid ZIP / Office archive signature.' };
+      }
+      fs.closeSync(fd);
+      fd = null;
+      return await inspectZipArchiveSecurity(filePath);
     }
     if (mimeType === 'text/plain' || mimeType === 'text/markdown') {
-      // Reject files containing NUL bytes (binary disguising as text)
       const hasNull = head.includes(0x00);
       return !hasNull ? { valid: true } : { valid: false, reason: 'Binary content detected in text file.' };
     }

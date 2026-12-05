@@ -15,6 +15,7 @@ import {
   contentFiles,
   contents,
   contentTags,
+  copyrightDeclarations,
   creatorContentHistory,
   creatorProfiles,
   creatorWallets,
@@ -54,6 +55,7 @@ import {
   estimateReadingTime,
   getStorageRoot,
   normalizeExternalVideoUrl,
+  parseExternalVideoInfo,
   sanitizeHtml,
   sanitizeSafeUrl,
   slugify,
@@ -104,7 +106,7 @@ const upload = multer({
     },
   }),
   limits: {
-    fileSize: 50 * 1024 * 1024, // 50 MB upper cap; per-MIME caps verified below
+    fileSize: 100 * 1024 * 1024, // 100 MB upper cap; per-MIME caps verified below
     files: 20, // Support up to 20 images/videos/files selected together from gallery
   },
   fileFilter: (_req, file, cb) => {
@@ -153,7 +155,26 @@ function hasValidImageSignature(buf: Buffer, mime: string): boolean {
   return false;
 }
 
-const SUPPORTED_CONTENT_TYPES = [
+const CANONICAL_CONTENT_TYPES = [
+  'Educational Notes',
+  'Study Material',
+  'PDF Document',
+  'E-book',
+  'Article',
+  'Research Paper',
+  'Video Lecture',
+  'YouTube Video',
+  'YouTube Playlist',
+  'Online Course',
+  'Recorded Class',
+  'Presentation',
+  'Tutorial',
+  'Story',
+  'Poem',
+  'Other',
+];
+
+const LEGACY_CONTENT_TYPES = [
   'Notes',
   'PDF / Documents',
   'Articles',
@@ -165,6 +186,180 @@ const SUPPORTED_CONTENT_TYPES = [
   'Research Papers',
   'Other Educational Content',
 ];
+
+const SUPPORTED_CONTENT_TYPES = [...CANONICAL_CONTENT_TYPES, ...LEGACY_CONTENT_TYPES];
+
+const REQUIRED_COPYRIGHT_DECLARATIONS = [
+  'original_work',
+  'rights_to_publish',
+  'terms_accepted',
+  'educational_appropriate',
+] as const;
+
+function normalizeVisibility(raw: unknown): 'public' | 'members' | 'private' {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'members' || val === 'members_only') return 'members';
+  if (val === 'private') return 'private';
+  return 'public';
+}
+
+function parseBooleanOption(raw: unknown, fallback: boolean): boolean {
+  if (raw === undefined || raw === null) return fallback;
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw === 'string') {
+    const lower = raw.trim().toLowerCase();
+    if (lower === 'false' || lower === '0' || lower === 'off') return false;
+    if (lower === 'true' || lower === '1' || lower === 'on') return true;
+  }
+  return Boolean(raw);
+}
+
+function parseWizardStep(raw: unknown, fallback = 1): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(4, Math.max(1, Math.round(n)));
+}
+
+function sanitizeWizardMeta(
+  raw: unknown,
+  existing?: {
+    ytDescription?: string;
+    externalVideoTitle?: string;
+    step3OwnershipOriginal?: boolean;
+    step3OwnershipNoViolation?: boolean;
+  } | null
+) {
+  const prev = existing && typeof existing === 'object' ? existing : {};
+  if (!raw || typeof raw !== 'object') {
+    return Object.keys(prev).length > 0 ? prev : null;
+  }
+  const obj = raw as Record<string, unknown>;
+  const ytDescription =
+    obj.ytDescription !== undefined
+      ? String(obj.ytDescription || '').trim().slice(0, 1000)
+      : prev.ytDescription || '';
+  const externalVideoTitle =
+    obj.externalVideoTitle !== undefined
+      ? String(obj.externalVideoTitle || '').trim().slice(0, 160)
+      : prev.externalVideoTitle || '';
+  const step3OwnershipOriginal =
+    obj.step3OwnershipOriginal !== undefined
+      ? Boolean(obj.step3OwnershipOriginal)
+      : Boolean(prev.step3OwnershipOriginal);
+  const step3OwnershipNoViolation =
+    obj.step3OwnershipNoViolation !== undefined
+      ? Boolean(obj.step3OwnershipNoViolation)
+      : Boolean(prev.step3OwnershipNoViolation);
+
+  return {
+    ytDescription,
+    externalVideoTitle,
+    step3OwnershipOriginal,
+    step3OwnershipNoViolation,
+  };
+}
+
+function withCreatorFileAccessUrl<T extends { id: number; externalVideoUrl?: string | null; fileType?: string | null }>(
+  file: T,
+  userId: number
+): T & { accessUrl: string } {
+  const token = createSignedFileToken(file.id, userId, 3600);
+  return {
+    ...file,
+    accessUrl: `/api/catalog/files/${file.id}?ft=${encodeURIComponent(token)}`,
+  };
+}
+
+function signCreatorCoverUrl(itemId: number, rawCoverUrl: string | null | undefined, userId: number): string | null {
+  if (!rawCoverUrl) return null;
+  const trimmed = String(rawCoverUrl).trim();
+  const match = trimmed.match(/^\/api\/catalog\/files\/(\d+)/);
+  if (match) {
+    const fileId = Number(match[1]);
+    if (Number.isInteger(fileId) && fileId > 0) {
+      const token = createSignedFileToken(fileId, userId, 3600);
+      return `/api/catalog/files/${fileId}?ft=${encodeURIComponent(token)}`;
+    }
+  }
+  return resolvePublicCoverUrl(itemId, trimmed);
+}
+
+async function upsertCopyrightDeclarations(
+  contentId: number,
+  creatorId: number,
+  rawDeclarations: unknown,
+  ownershipConfirmed: boolean
+): Promise<boolean> {
+  const inputMap = new Map<string, boolean>();
+  if (Array.isArray(rawDeclarations)) {
+    for (const entry of rawDeclarations) {
+      if (entry && typeof entry === 'object') {
+        const dt = String((entry as Record<string, unknown>).declarationType || '').trim();
+        const acc = Boolean((entry as Record<string, unknown>).accepted);
+        if (dt) inputMap.set(dt, acc);
+      } else if (typeof entry === 'string') {
+        inputMap.set(entry.trim(), true);
+      }
+    }
+  } else if (rawDeclarations && typeof rawDeclarations === 'object') {
+    const obj = rawDeclarations as Record<string, unknown>;
+    if (obj.originalWork !== undefined) inputMap.set('original_work', Boolean(obj.originalWork));
+    if (obj.rightsToPublish !== undefined) inputMap.set('rights_to_publish', Boolean(obj.rightsToPublish));
+    if (obj.termsAccepted !== undefined) inputMap.set('terms_accepted', Boolean(obj.termsAccepted));
+    if (obj.educationalAppropriate !== undefined) inputMap.set('educational_appropriate', Boolean(obj.educationalAppropriate));
+  }
+
+  if (inputMap.size === 0 && ownershipConfirmed) {
+    for (const dt of REQUIRED_COPYRIGHT_DECLARATIONS) {
+      inputMap.set(dt, true);
+    }
+  }
+
+  const now = new Date();
+  for (const [declarationType, accepted] of inputMap.entries()) {
+    await db
+      .insert(copyrightDeclarations)
+      .values({
+        contentId,
+        creatorId,
+        declarationType: declarationType.slice(0, 64),
+        accepted,
+        acceptedAt: now,
+        policyVersion: 'v1',
+      })
+      .onConflictDoUpdate({
+        target: [copyrightDeclarations.contentId, copyrightDeclarations.declarationType],
+        set: { accepted, acceptedAt: now, policyVersion: 'v1' },
+      });
+  }
+
+  return REQUIRED_COPYRIGHT_DECLARATIONS.every((dt) => inputMap.get(dt) === true) || ownershipConfirmed;
+}
+
+async function logUploadSecurityEvent(
+  req: AuthRequest,
+  contentId: number | null,
+  fileName: string,
+  mimeType: string,
+  reason: string
+) {
+  try {
+    await db.insert(auditLogs).values({
+      actorId: req.user?.id ?? null,
+      action: 'upload_security_rejected',
+      entityType: 'content_file',
+      entityId: contentId !== null && contentId !== undefined ? String(contentId) : null,
+      details: {
+        fileName: String(fileName || '').slice(0, 180),
+        mimeType: String(mimeType || '').slice(0, 120),
+        reason: String(reason || '').slice(0, 300),
+      },
+      ipAddress: req.ip || null,
+    });
+  } catch (err) {
+    console.warn('Audit log write skipped:', (err as Error).message);
+  }
+}
 
 const RETENTION_DAYS = 15;
 const RETENTION_MS = RETENTION_DAYS * 24 * 60 * 60 * 1000;
@@ -305,6 +500,10 @@ router.get('/dashboard', requireAuth, requireCreator, async (req: AuthRequest, r
           language: contents.language,
           priceInr: contents.priceInr,
           isFree: contents.isFree,
+          visibility: contents.visibility,
+          allowDownload: contents.allowDownload,
+          allowComments: contents.allowComments,
+          allowReviews: contents.allowReviews,
           status: contents.status,
           rejectionReason: contents.rejectionReason,
           customCommissionRate: contents.customCommissionRate,
@@ -2560,8 +2759,93 @@ router.post('/contents/:id/move-to-draft', requireAuth, requireCreator, async (r
   }
 });
 
-// POST /api/creator/contents/:id/publish (Publish a creator-owned draft or submit for admin approval)
-router.post('/contents/:id/publish', requireAuth, requireCreator, async (req: AuthRequest, res) => {
+// GET /api/creator/upload-config (Live server settings, commission %, upload limits, and creator identity)
+router.get('/upload-config', requireAuth, requireCreator, async (req: AuthRequest, res) => {
+  try {
+    const [settingsMap, profileRows, comm] = await Promise.all([
+      getCachedAdminSettingsMap(),
+      db.select({ displayName: creatorProfiles.displayName }).from(creatorProfiles).where(eq(creatorProfiles.userId, req.user!.id)).limit(1),
+      resolveCommissionRate(0, req.user!.id),
+    ]);
+    return res.json({
+      maxFileSizeBytes: 100 * 1024 * 1024,
+      maxCoverSizeBytes: 15 * 1024 * 1024,
+      supportedContentTypes: CANONICAL_CONTENT_TYPES,
+      allowedExtensions: ['PDF', 'DOC', 'DOCX', 'PPT', 'PPTX', 'JPG', 'JPEG', 'PNG', 'WEBP', 'MP4', 'ZIP'],
+      commissionRate: Number(comm.rate || settingsMap.default_commission_rate || 10),
+      commissionSource: comm.source,
+      requireApproval: settingsMap.require_content_approval !== 'false',
+      creatorDisplayName: profileRows[0]?.displayName || req.user!.name,
+    });
+  } catch (error) {
+    console.error('Upload config error:', error);
+    return res.status(500).json({ error: 'Unable to load upload configuration.' });
+  }
+});
+
+// GET /api/creator/youtube-metadata (SSRF-safe YouTube video & playlist validation + oEmbed metadata lookup)
+router.get('/youtube-metadata', requireAuth, requireCreator, async (req: AuthRequest, res) => {
+  try {
+    const rawUrl = String(req.query.url || '').trim();
+    if (!rawUrl) {
+      return res.status(400).json({ error: 'Please paste a YouTube video or playlist URL.' });
+    }
+    const parsed = parseExternalVideoInfo(rawUrl);
+    if (!parsed || parsed.provider !== 'youtube') {
+      return res.status(400).json({
+        error: 'Please enter a valid YouTube video or playlist link (youtube.com/watch?v=..., youtu.be/..., or youtube.com/playlist?list=...).',
+      });
+    }
+
+    let title: string | null = null;
+    let authorName: string | null = null;
+    let thumbnailUrl: string | null = parsed.videoId
+      ? `https://i.ytimg.com/vi/${parsed.videoId}/hqdefault.jpg`
+      : null;
+
+    try {
+      const oembedEndpoint = `https://www.youtube.com/oembed?url=${encodeURIComponent(parsed.watchUrl)}&format=json`;
+      const oembedResp = await fetch(oembedEndpoint, {
+        signal: AbortSignal.timeout(4000),
+        headers: { Accept: 'application/json' },
+      });
+      if (oembedResp.ok) {
+        const meta = (await oembedResp.json()) as Record<string, unknown>;
+        if (typeof meta.title === 'string' && meta.title.trim()) {
+          title = meta.title.trim().slice(0, 180);
+        }
+        if (typeof meta.author_name === 'string' && meta.author_name.trim()) {
+          authorName = meta.author_name.trim().slice(0, 120);
+        }
+        if (typeof meta.thumbnail_url === 'string') {
+          const safeThumb = sanitizeSafeUrl(meta.thumbnail_url, false, false);
+          if (safeThumb) thumbnailUrl = safeThumb;
+        }
+      }
+    } catch {
+      // Gracefully continue with normalized embed metadata if YouTube oEmbed is unreachable
+    }
+
+    return res.json({
+      valid: true,
+      provider: parsed.provider,
+      isPlaylist: parsed.isPlaylist,
+      videoId: parsed.videoId,
+      playlistId: parsed.playlistId,
+      embedUrl: parsed.embedUrl,
+      watchUrl: parsed.watchUrl,
+      title,
+      authorName,
+      thumbnailUrl,
+    });
+  } catch (error) {
+    console.error('YouTube metadata error:', error);
+    return res.status(500).json({ error: 'Unable to validate YouTube URL right now.' });
+  }
+});
+
+// Shared idempotent Publish / Submit handler for drafts and resubmissions
+async function handlePublishOrSubmitContent(req: AuthRequest, res: import('express').Response) {
   try {
     const id = parsePositiveInt(req.params.id);
     if (!id) return res.status(400).json({ error: 'Invalid content ID.' });
@@ -2574,17 +2858,46 @@ router.post('/contents/:id/publish', requireAuth, requireCreator, async (req: Au
     if (existing.deletedAt) {
       return res.status(400).json({ error: 'Deleted content cannot be published. Recover it first.' });
     }
-    if (existing.status !== 'draft') {
-      return res.status(400).json({ error: 'Only draft content can be published from Drafts.' });
+
+    const clientPublishKey = String(req.body?.clientPublishKey || '').trim().slice(0, 80) || null;
+    if (
+      clientPublishKey &&
+      existing.clientPublishKey &&
+      existing.clientPublishKey === clientPublishKey &&
+      (existing.status === 'pending' || existing.status === 'approved')
+    ) {
+      return res.json({
+        content: existing,
+        status: existing.status,
+        idempotentReplay: true,
+        message:
+          existing.status === 'approved'
+            ? 'Content published live!'
+            : 'Content submitted for administrator approval.',
+      });
+    }
+
+    if (!['draft', 'changes_requested', 'rejected'].includes(existing.status)) {
+      return res.status(400).json({
+        error:
+          existing.status === 'pending'
+            ? 'This content has already been submitted and is currently under review.'
+            : 'This content is already published.',
+      });
     }
 
     const title = String(existing.title || '').trim();
     const desc = String(existing.shortDescription || '').trim();
-    if (title.length < 4 || title.length > 180) {
-      return res.status(400).json({ error: 'Title must be between 4 and 180 characters before publishing.' });
+    if (title.length < 4 || title.length > 100) {
+      return res.status(400).json({ error: 'Title must be between 4 and 100 characters before publishing.' });
     }
-    if (desc.length < 15) {
-      return res.status(400).json({ error: 'Short description must be at least 15 characters before publishing.' });
+    if (desc.length < 15 || (existing.status === 'draft' && desc.length > 300)) {
+      return res.status(400).json({
+        error:
+          desc.length < 15
+            ? 'Short description must be at least 15 characters before publishing.'
+            : 'Short description cannot exceed 300 characters.',
+      });
     }
     if (!SUPPORTED_CONTENT_TYPES.includes(existing.contentType)) {
       return res.status(400).json({ error: 'Please select a valid content type before publishing.' });
@@ -2598,25 +2911,43 @@ router.post('/contents/:id/publish', requireAuth, requireCreator, async (req: Au
     }
 
     const ownershipConfirmed = Boolean(req.body?.ownershipConfirmed) || Boolean(existing.ownershipConfirmed);
-    if (!ownershipConfirmed) {
+    const declarationsAllValid = await upsertCopyrightDeclarations(
+      id,
+      existing.creatorId,
+      req.body?.copyrightDeclarations,
+      ownershipConfirmed
+    );
+    if (!ownershipConfirmed || !declarationsAllValid) {
       return res.status(400).json({
-        error: 'Please confirm copyright ownership or publishing permission before publishing.',
+        error: 'Please confirm all copyright and educational policy declarations before publishing.',
       });
     }
 
     const attachedFiles = await db
-      .select({ id: contentFiles.id, fileType: contentFiles.fileType })
+      .select({ id: contentFiles.id, fileType: contentFiles.fileType, scanStatus: contentFiles.scanStatus })
       .from(contentFiles)
       .where(eq(contentFiles.contentId, id));
+
+    const blockedFile = attachedFiles.find((f) => f.scanStatus === 'quarantined' || f.scanStatus === 'rejected');
+    if (blockedFile) {
+      return res.status(400).json({
+        error: 'One or more attached files failed security scanning. Please remove flagged files before publishing.',
+      });
+    }
+
     const nonCoverFiles = attachedFiles.filter((f) => f.fileType !== 'cover');
     const plainBodyText = String(existing.bodyHtml || '')
       .replace(/<[^>]*>/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
+    const plainDetailedText = String(existing.detailedDescriptionHtml || '')
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
 
-    if (plainBodyText.length < 10 && nonCoverFiles.length === 0) {
+    if (plainBodyText.length < 10 && plainDetailedText.length < 20 && nonCoverFiles.length === 0) {
       return res.status(400).json({
-        error: 'Add rich-text content or attach a PDF, video, image, or document file before publishing.',
+        error: 'Add rich-text content, detailed educational text, YouTube video/playlist, external link, or attach a file before publishing.',
       });
     }
 
@@ -2626,17 +2957,40 @@ router.post('/contents/:id/publish', requireAuth, requireCreator, async (req: Au
     const now = new Date();
     const nextStatus = !requireApproval || req.user!.role === 'admin' ? 'approved' : 'pending';
     const publishedAt = nextStatus === 'approved' ? existing.publishedAt || now : existing.publishedAt;
+    const visibility =
+      req.body?.visibility !== undefined ? normalizeVisibility(req.body.visibility) : existing.visibility;
+    const allowDownload = parseBooleanOption(req.body?.allowDownload, existing.allowDownload);
+    const allowComments = parseBooleanOption(req.body?.allowComments, existing.allowComments);
+    const allowReviews = parseBooleanOption(req.body?.allowReviews, existing.allowReviews);
 
-    const [updated] = await db
+    // Atomic status-guarded update prevents race conditions on rapid double-clicks
+    const updatedRows = await db
       .update(contents)
       .set({
         status: nextStatus,
-        ownershipConfirmed,
+        ownershipConfirmed: true,
+        visibility,
+        allowDownload,
+        allowComments,
+        allowReviews,
+        rejectionReason: nextStatus === 'pending' && existing.status !== 'draft' ? null : existing.rejectionReason,
+        clientPublishKey: clientPublishKey || existing.clientPublishKey,
         publishedAt,
         updatedAt: now,
       })
-      .where(eq(contents.id, id))
+      .where(and(eq(contents.id, id), eq(contents.status, existing.status)))
       .returning();
+
+    const updated = updatedRows[0];
+    if (!updated) {
+      const [latest] = await db.select().from(contents).where(eq(contents.id, id)).limit(1);
+      return res.json({
+        content: latest || existing,
+        status: latest?.status || existing.status,
+        idempotentReplay: true,
+        message: 'Publication request already processed.',
+      });
+    }
 
     if (nextStatus === 'pending') {
       const admins = await db.select({ id: users.id }).from(users).where(eq(users.role, 'admin'));
@@ -2662,8 +3016,9 @@ router.post('/contents/:id/publish', requireAuth, requireCreator, async (req: Au
       authorName: updated.authorName,
       details: {
         slug: updated.slug,
-        previousStatus: 'draft',
+        previousStatus: existing.status,
         newStatus: nextStatus,
+        visibility,
       },
     });
     invalidateCatalogCache();
@@ -2675,11 +3030,156 @@ router.post('/contents/:id/publish', requireAuth, requireCreator, async (req: Au
       message:
         nextStatus === 'approved'
           ? 'Content published live!'
-          : 'Draft submitted for administrator approval.',
+          : 'Content submitted for administrator approval.',
     });
   } catch (error) {
     console.error('Publish draft error:', error);
-    return res.status(500).json({ error: 'Unable to publish draft content.' });
+    return res.status(500).json({ error: 'Unable to publish content.' });
+  }
+}
+
+router.post('/contents/:id/publish', requireAuth, requireCreator, handlePublishOrSubmitContent);
+router.post('/contents/:id/submit', requireAuth, requireCreator, handlePublishOrSubmitContent);
+
+// PUT /api/creator/contents/:id/settings (Quick settings update for visibility, interaction toggles & pricing)
+router.put('/contents/:id/settings', requireAuth, requireCreator, async (req: AuthRequest, res) => {
+  try {
+    const id = parsePositiveInt(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid content ID.' });
+    const [existing] = await db.select().from(contents).where(eq(contents.id, id)).limit(1);
+    if (!existing) return res.status(404).json({ error: 'Content not found.' });
+    if (existing.creatorId !== req.user!.id && req.user!.role !== 'admin') {
+      return res.status(403).json({ error: 'You can only manage your own content.' });
+    }
+    if (existing.status === 'pending' && req.user!.role !== 'admin') {
+      return res.status(403).json({ error: 'Cannot change settings while content is Under Review.' });
+    }
+
+    const visibility = req.body?.visibility !== undefined ? normalizeVisibility(req.body.visibility) : existing.visibility;
+    const allowDownload = parseBooleanOption(req.body?.allowDownload, existing.allowDownload);
+    const allowComments = parseBooleanOption(req.body?.allowComments, existing.allowComments);
+    const allowReviews = parseBooleanOption(req.body?.allowReviews, existing.allowReviews);
+
+    const [updated] = await db
+      .update(contents)
+      .set({
+        visibility,
+        allowDownload,
+        allowComments,
+        allowReviews,
+        updatedAt: new Date(),
+      })
+      .where(eq(contents.id, id))
+      .returning();
+
+    invalidateCatalogCache();
+    return res.json({ content: updated, message: 'Content settings updated.' });
+  } catch (error) {
+    console.error('Update content settings error:', error);
+    return res.status(500).json({ error: 'Unable to update content settings.' });
+  }
+});
+
+// POST /api/creator/contents/:id/links (Attach external educational reference link)
+router.post('/contents/:id/links', requireAuth, requireCreator, async (req: AuthRequest, res) => {
+  try {
+    const id = parsePositiveInt(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid content ID.' });
+    const [existing] = await db.select().from(contents).where(eq(contents.id, id)).limit(1);
+    if (!existing) return res.status(404).json({ error: 'Content not found.' });
+    if (existing.creatorId !== req.user!.id && req.user!.role !== 'admin') {
+      return res.status(403).json({ error: 'Unauthorized.' });
+    }
+    if (existing.status === 'pending' && req.user!.role !== 'admin') {
+      return res.status(403).json({ error: 'Cannot modify links while submission is Under Review.' });
+    }
+
+    const safeUrl = sanitizeSafeUrl(req.body?.url, false, false);
+    if (!safeUrl) {
+      return res.status(400).json({ error: 'Please enter a valid HTTP or HTTPS educational URL.' });
+    }
+    const label = String(req.body?.title || '').trim().slice(0, 160) || safeUrl;
+    const parsedVideo = parseExternalVideoInfo(safeUrl);
+    const isVideoLink = parsedVideo && parsedVideo.provider === 'youtube';
+
+    const [dup] = await db
+      .select()
+      .from(contentFiles)
+      .where(
+        and(
+          eq(contentFiles.contentId, id),
+          eq(contentFiles.externalVideoUrl, isVideoLink ? parsedVideo.embedUrl : safeUrl)
+        )
+      )
+      .limit(1);
+    if (dup) {
+      return res.status(200).json({ duplicate: true, file: dup });
+    }
+
+    const [saved] = await db
+      .insert(contentFiles)
+      .values({
+        contentId: id,
+        fileType: isVideoLink ? 'video' : 'link',
+        originalName: label,
+        storagePath: 'external',
+        storageProvider: 'external',
+        mimeType: isVideoLink ? 'video/external' : 'text/uri-list',
+        sizeBytes: 0,
+        isPreview: false,
+        externalVideoUrl: isVideoLink ? parsedVideo.embedUrl : safeUrl,
+        scanStatus: 'clean',
+        scanDetails: 'Verified HTTPS URL',
+      })
+      .returning();
+
+    return res.status(201).json({ file: saved, message: 'Resource link added.' });
+  } catch (error) {
+    console.error('Add external link error:', error);
+    return res.status(500).json({ error: 'Unable to add resource link.' });
+  }
+});
+
+// GET /api/creator/drafts/active (Latest in-progress draft for seamless browser-refresh / re-login resume)
+router.get('/drafts/active', requireAuth, requireCreator, async (req: AuthRequest, res) => {
+  try {
+    const [item] = await db
+      .select()
+      .from(contents)
+      .where(
+        and(
+          eq(contents.creatorId, req.user!.id),
+          eq(contents.status, 'draft'),
+          isNull(contents.deletedAt)
+        )
+      )
+      .orderBy(desc(contents.updatedAt), desc(contents.id))
+      .limit(1);
+
+    if (!item) {
+      return res.json({ content: null, files: [], copyrightDeclarations: [] });
+    }
+
+    const [files, tags, declarations, comm] = await Promise.all([
+      db.select().from(contentFiles).where(eq(contentFiles.contentId, item.id)),
+      db.select().from(contentTags).where(eq(contentTags.contentId, item.id)),
+      db.select().from(copyrightDeclarations).where(eq(copyrightDeclarations.contentId, item.id)),
+      resolveCommissionRate(item.id, item.creatorId),
+    ]);
+
+    return res.json({
+      content: {
+        ...item,
+        coverImageUrl: signCreatorCoverUrl(item.id, item.coverImageUrl, req.user!.id),
+        tags: tags.map((t) => t.tag),
+      },
+      files: files.map((f) => withCreatorFileAccessUrl(f, req.user!.id)),
+      copyrightDeclarations: declarations,
+      commission: comm,
+    });
+  } catch (error) {
+    console.error('Fetch active creator draft error:', error);
+    return res.status(500).json({ error: 'Unable to check active draft.' });
   }
 });
 
@@ -2693,16 +3193,20 @@ router.get('/contents/:id', requireAuth, requireCreator, async (req: AuthRequest
     if (item.creatorId !== req.user!.id && req.user!.role !== 'admin') {
       return res.status(403).json({ error: 'You can only manage your own content.' });
     }
-    const files = await db.select().from(contentFiles).where(eq(contentFiles.contentId, id));
-    const tags = await db.select().from(contentTags).where(eq(contentTags.contentId, id));
-    const comm = await resolveCommissionRate(id, item.creatorId);
+    const [files, tags, declarations, comm] = await Promise.all([
+      db.select().from(contentFiles).where(eq(contentFiles.contentId, id)),
+      db.select().from(contentTags).where(eq(contentTags.contentId, id)),
+      db.select().from(copyrightDeclarations).where(eq(copyrightDeclarations.contentId, id)),
+      resolveCommissionRate(id, item.creatorId),
+    ]);
     return res.json({
       content: {
         ...item,
-        coverImageUrl: resolvePublicCoverUrl(item.id, item.coverImageUrl),
+        coverImageUrl: signCreatorCoverUrl(item.id, item.coverImageUrl, req.user!.id),
         tags: tags.map((t) => t.tag),
       },
-      files,
+      files: files.map((f) => withCreatorFileAccessUrl(f, req.user!.id)),
+      copyrightDeclarations: declarations,
       commission: comm,
     });
   } catch (error) {
@@ -2714,17 +3218,45 @@ router.get('/contents/:id', requireAuth, requireCreator, async (req: AuthRequest
 // POST /api/creator/contents
 router.post('/contents', requireAuth, requireCreator, async (req: AuthRequest, res) => {
   try {
+    const clientPublishKey = String(req.body?.clientPublishKey || '').trim().slice(0, 80) || null;
+    if (clientPublishKey) {
+      const [replay] = await db
+        .select()
+        .from(contents)
+        .where(
+          and(
+            eq(contents.creatorId, req.user!.id),
+            eq(contents.clientPublishKey, clientPublishKey),
+            isNull(contents.deletedAt)
+          )
+        )
+        .limit(1);
+      if (replay) {
+        return res.status(200).json({
+          content: replay,
+          idempotentReplay: true,
+          message:
+            replay.status === 'approved'
+              ? 'Content published live!'
+              : replay.status === 'pending'
+              ? 'Content submitted for administrator approval.'
+              : 'Draft saved.',
+        });
+      }
+    }
+
     const title = String(req.body?.title || '').trim();
     const authorName = String(req.body?.authorName || '').trim().slice(0, 120) || null;
     const publisherName = String(req.body?.publisherName || '').trim().slice(0, 120) || null;
     const shortDescription = String(req.body?.shortDescription || '').trim();
+    const detailedDescriptionHtml = sanitizeHtml(req.body?.detailedDescriptionHtml || '') || null;
     const bodyHtml = sanitizeHtml(req.body?.bodyHtml || '');
     const customPreview = sanitizeHtml(req.body?.previewHtml || '');
     const coverImageUrl = sanitizeSafeUrl(req.body?.coverImageUrl, true, true);
     const categoryId = req.body?.categoryId ? Number(req.body.categoryId) : null;
     const subjectId = req.body?.subjectId ? Number(req.body.subjectId) : null;
     const language = String(req.body?.language || 'English').trim();
-    const contentType = String(req.body?.contentType || 'Notes').trim();
+    const contentType = String(req.body?.contentType || 'Educational Notes').trim();
     const classLevel = String(req.body?.classLevel || '').trim().slice(0, 60) || null;
     const chapter = String(req.body?.chapter || '').trim().slice(0, 140) || null;
     const topic = String(req.body?.topic || '').trim().slice(0, 140) || null;
@@ -2739,8 +3271,14 @@ router.post('/contents', requireAuth, requireCreator, async (req: AuthRequest, r
       rawDurationSeconds && Number.isFinite(rawDurationSeconds) && rawDurationSeconds > 0
         ? Math.min(86400, Math.round(rawDurationSeconds))
         : null;
-    const isFree = Boolean(req.body?.isFree);
+    const isFree = req.body?.isFree !== undefined ? Boolean(req.body.isFree) : true;
     const rawPrice = Number(req.body?.priceInr || 0);
+    const visibility = normalizeVisibility(req.body?.visibility);
+    const allowDownload = parseBooleanOption(req.body?.allowDownload, true);
+    const allowComments = parseBooleanOption(req.body?.allowComments, true);
+    const allowReviews = parseBooleanOption(req.body?.allowReviews, true);
+    const wizardStep = parseWizardStep(req.body?.wizardStep, 1);
+    const wizardMeta = sanitizeWizardMeta(req.body?.wizardMeta, null);
     const ownershipConfirmed = Boolean(req.body?.ownershipConfirmed);
     const submitAction = req.body?.action === 'submit' ? 'submit' : 'draft';
     const rawExternalVideoUrl = String(req.body?.externalVideoUrl || '').trim();
@@ -2749,7 +3287,7 @@ router.post('/contents', requireAuth, requireCreator, async (req: AuthRequest, r
       : '';
     if (rawExternalVideoUrl && !externalVideoUrl) {
       return res.status(400).json({
-        error: 'Please enter a valid YouTube share link (youtu.be/... or youtube.com/watch?v=...), Vimeo link, or HTTPS video embed URL.',
+        error: 'Please enter a valid YouTube video or playlist link, Vimeo link, or HTTPS video embed URL.',
       });
     }
     const tagsInput: string[] = Array.isArray(req.body?.tags)
@@ -2759,22 +3297,32 @@ router.post('/contents', requireAuth, requireCreator, async (req: AuthRequest, r
           .map((t) => t.trim())
           .filter(Boolean);
 
-    if (title.length < 4 || title.length > 180) {
-      return res.status(400).json({ error: 'Title must be between 4 and 180 characters.' });
+    if (submitAction === 'draft') {
+      if (title.length < 2 || title.length > 180) {
+        return res.status(400).json({ error: 'Enter at least 2 characters for the title before saving a draft.' });
+      }
+      if (shortDescription.length > 300) {
+        return res.status(400).json({ error: 'Short description cannot exceed 300 characters.' });
+      }
+    } else {
+      if (title.length < 4 || title.length > 100) {
+        return res.status(400).json({ error: 'Title must be between 4 and 100 characters.' });
+      }
+      if (shortDescription.length < 15 || shortDescription.length > 300) {
+        return res.status(400).json({ error: 'Short description must be between 15 and 300 characters.' });
+      }
+      if (!ownershipConfirmed) {
+        return res.status(400).json({
+          error: 'You must confirm copyright ownership or publishing permission before submitting.',
+        });
+      }
     }
-    if (shortDescription.length < 15) {
-      return res.status(400).json({ error: 'Short description must be at least 15 characters.' });
-    }
+
     if (!SUPPORTED_CONTENT_TYPES.includes(contentType)) {
       return res.status(400).json({ error: 'Invalid content type selected.' });
     }
     if (!isFree && (Number.isNaN(rawPrice) || rawPrice < 10 || rawPrice > 50000)) {
       return res.status(400).json({ error: 'Paid content price must be between ₹10 and ₹50,000.' });
-    }
-    if (submitAction === 'submit' && !ownershipConfirmed) {
-      return res.status(400).json({
-        error: 'You must confirm copyright ownership or publishing permission before submitting.',
-      });
     }
 
     if (categoryId !== null) {
@@ -2819,8 +3367,8 @@ router.post('/contents', requireAuth, requireCreator, async (req: AuthRequest, r
     }
 
     const finalPrice = isFree ? '0.00' : rawPrice.toFixed(2);
-    const previewHtml = customPreview || createAutoPreview(bodyHtml || shortDescription);
-    const readingTimeMins = estimateReadingTime(bodyHtml || shortDescription);
+    const previewHtml = customPreview || createAutoPreview(bodyHtml || detailedDescriptionHtml || shortDescription);
+    const readingTimeMins = estimateReadingTime(bodyHtml || detailedDescriptionHtml || shortDescription);
 
     const [created] = await db
       .insert(contents)
@@ -2831,6 +3379,7 @@ router.post('/contents', requireAuth, requireCreator, async (req: AuthRequest, r
         authorName,
         publisherName,
         shortDescription,
+        detailedDescriptionHtml,
         bodyHtml,
         previewHtml,
         coverImageUrl,
@@ -2846,6 +3395,13 @@ router.post('/contents', requireAuth, requireCreator, async (req: AuthRequest, r
         studyLabel,
         priceInr: finalPrice,
         isFree,
+        visibility,
+        allowDownload,
+        allowComments,
+        allowReviews,
+        wizardStep,
+        wizardMeta,
+        clientPublishKey,
         status,
         ownershipConfirmed,
         readingTimeMins,
@@ -2856,23 +3412,58 @@ router.post('/contents', requireAuth, requireCreator, async (req: AuthRequest, r
     if (tagsInput.length > 0) {
       const uniqueTags = Array.from(
         new Set(tagsInput.map((t) => t.toLowerCase().slice(0, 40)))
-      ).slice(0, 10);
+      ).slice(0, 15);
       await db
         .insert(contentTags)
         .values(uniqueTags.map((tag) => ({ contentId: created.id, tag })));
     }
 
     if (externalVideoUrl && /^https?:\/\//i.test(externalVideoUrl)) {
+      const ytMeta = parseExternalVideoInfo(externalVideoUrl);
       await db.insert(contentFiles).values({
         contentId: created.id,
         fileType: 'video',
-        originalName: `${title} - Authorized Video Stream`,
+        originalName:
+          String(req.body?.externalVideoTitle || '').trim().slice(0, 160) ||
+          (ytMeta?.isPlaylist ? `${title} - YouTube Playlist` : `${title} - Authorized Video Stream`),
         storagePath: 'external',
+        storageProvider: 'external',
         mimeType: 'video/external',
         sizeBytes: 0,
         isPreview: false,
         externalVideoUrl,
+        scanStatus: 'clean',
+        scanDetails: 'Verified external video embed URL',
       });
+    }
+
+    if (Array.isArray(req.body?.links)) {
+      for (const l of req.body.links.slice(0, 15)) {
+        const safeLinkUrl = sanitizeSafeUrl(l?.url, false, false);
+        if (!safeLinkUrl) continue;
+        await db.insert(contentFiles).values({
+          contentId: created.id,
+          fileType: 'link',
+          originalName: String(l?.title || safeLinkUrl).trim().slice(0, 160) || safeLinkUrl,
+          storagePath: 'external',
+          storageProvider: 'external',
+          mimeType: 'text/uri-list',
+          sizeBytes: 0,
+          isPreview: false,
+          externalVideoUrl: safeLinkUrl,
+          scanStatus: 'clean',
+          scanDetails: 'Verified HTTPS URL',
+        });
+      }
+    }
+
+    if (req.body?.copyrightDeclarations !== undefined || ownershipConfirmed) {
+      await upsertCopyrightDeclarations(
+        created.id,
+        req.user!.id,
+        req.body?.copyrightDeclarations,
+        ownershipConfirmed
+      );
     }
 
     if (status === 'pending') {
@@ -2903,6 +3494,7 @@ router.post('/contents', requireAuth, requireCreator, async (req: AuthRequest, r
       details: {
         slug: created.slug,
         status: created.status,
+        visibility: created.visibility,
         publisherName: created.publisherName,
         isFree: created.isFree,
         priceInr: created.priceInr,
@@ -2940,6 +3532,25 @@ router.put('/contents/:id', requireAuth, requireCreator, async (req: AuthRequest
     if (existing.deletedAt) {
       return res.status(400).json({ error: 'Deleted content cannot be edited until recovered.' });
     }
+
+    const clientPublishKey = String(req.body?.clientPublishKey || '').trim().slice(0, 80) || null;
+    if (
+      clientPublishKey &&
+      existing.clientPublishKey &&
+      existing.clientPublishKey === clientPublishKey &&
+      (existing.status === 'pending' || existing.status === 'approved') &&
+      (req.body?.action === 'submit' || req.body?.action === 'resubmit')
+    ) {
+      return res.json({
+        content: existing,
+        idempotentReplay: true,
+        message:
+          existing.status === 'approved'
+            ? 'Content published live!'
+            : 'Content submitted for administrator approval.',
+      });
+    }
+
     if (existing.status === 'pending' && req.user!.role !== 'admin') {
       return res.status(403).json({
         error: 'This submission is currently Under Review and cannot be edited until moderation completes.',
@@ -2959,11 +3570,15 @@ router.put('/contents/:id', requireAuth, requireCreator, async (req: AuthRequest
       req.body?.shortDescription !== undefined
         ? String(req.body.shortDescription).trim()
         : existing.shortDescription;
+    const detailedDescriptionHtml =
+      req.body?.detailedDescriptionHtml !== undefined
+        ? sanitizeHtml(req.body.detailedDescriptionHtml) || null
+        : existing.detailedDescriptionHtml;
     const bodyHtml =
       req.body?.bodyHtml !== undefined ? sanitizeHtml(req.body.bodyHtml) : existing.bodyHtml;
     const previewHtml =
       req.body?.previewHtml !== undefined
-        ? sanitizeHtml(req.body.previewHtml) || createAutoPreview(bodyHtml || shortDescription)
+        ? sanitizeHtml(req.body.previewHtml) || createAutoPreview(bodyHtml || detailedDescriptionHtml || shortDescription)
         : existing.previewHtml;
     const coverImageUrl = (() => {
       if (req.body?.coverImageUrl === undefined) return existing.coverImageUrl;
@@ -3022,16 +3637,47 @@ router.put('/contents/:id', requireAuth, requireCreator, async (req: AuthRequest
     const isFree = req.body?.isFree !== undefined ? Boolean(req.body.isFree) : existing.isFree;
     const rawPrice =
       req.body?.priceInr !== undefined ? Number(req.body.priceInr) : Number(existing.priceInr);
+    const visibility =
+      req.body?.visibility !== undefined ? normalizeVisibility(req.body.visibility) : existing.visibility;
+    const allowDownload = parseBooleanOption(req.body?.allowDownload, existing.allowDownload);
+    const allowComments = parseBooleanOption(req.body?.allowComments, existing.allowComments);
+    const allowReviews = parseBooleanOption(req.body?.allowReviews, existing.allowReviews);
+    const wizardStep =
+      req.body?.wizardStep !== undefined
+        ? parseWizardStep(req.body.wizardStep, existing.wizardStep || 1)
+        : existing.wizardStep || 1;
+    const wizardMeta =
+      req.body?.wizardMeta !== undefined
+        ? sanitizeWizardMeta(req.body.wizardMeta, existing.wizardMeta)
+        : existing.wizardMeta;
     const ownershipConfirmed =
       req.body?.ownershipConfirmed !== undefined
         ? Boolean(req.body.ownershipConfirmed)
         : existing.ownershipConfirmed;
 
-    if (title.length < 4 || title.length > 180) {
-      return res.status(400).json({ error: 'Title must be between 4 and 180 characters.' });
-    }
-    if (shortDescription.length < 15) {
-      return res.status(400).json({ error: 'Short description must be at least 15 characters.' });
+    const isDraftSave =
+      req.body?.action === 'draft' ||
+      (req.body?.action === undefined && existing.status === 'draft');
+
+    if (isDraftSave) {
+      if (title.length < 2 || title.length > 180) {
+        return res.status(400).json({ error: 'Title must be at least 2 characters for saving a draft.' });
+      }
+      if (shortDescription.length > 300) {
+        return res.status(400).json({ error: 'Short description cannot exceed 300 characters.' });
+      }
+    } else {
+      if (title.length < 4 || title.length > 100) {
+        return res.status(400).json({ error: 'Title must be between 4 and 100 characters.' });
+      }
+      if (shortDescription.length < 15 || (existing.status === 'draft' && shortDescription.length > 300)) {
+        return res.status(400).json({
+          error:
+            shortDescription.length < 15
+              ? 'Short description must be at least 15 characters.'
+              : 'Short description cannot exceed 300 characters.',
+        });
+      }
     }
     if (!SUPPORTED_CONTENT_TYPES.includes(contentType)) {
       return res.status(400).json({ error: 'Invalid content type selected.' });
@@ -3067,7 +3713,7 @@ router.put('/contents/:id', requireAuth, requireCreator, async (req: AuthRequest
         : '';
       if (rawExternalVideoUrl && !normalizedVideoUrl) {
         return res.status(400).json({
-          error: 'Please enter a valid YouTube share link (youtu.be/... or youtube.com/watch?v=...), Vimeo link, or HTTPS video embed URL.',
+          error: 'Please enter a valid YouTube video or playlist link, Vimeo link, or HTTPS video embed URL.',
         });
       }
     }
@@ -3117,7 +3763,6 @@ router.put('/contents/:id', requireAuth, requireCreator, async (req: AuthRequest
     } else if (req.body?.action === 'draft') {
       nextStatus = 'draft';
     } else if (existing.status === 'approved' && requireApproval && req.user!.role !== 'admin') {
-      // Any update mutation on approved content follows review policy only when substantive fields actually change
       const bodyChanged = req.body?.bodyHtml !== undefined && (bodyHtml || '') !== (existing.bodyHtml || '');
       const pricingChanged = isFree !== existing.isFree || Number(rawPrice) !== Number(existing.priceInr);
       const videoChanged =
@@ -3135,6 +3780,7 @@ router.put('/contents/:id', requireAuth, requireCreator, async (req: AuthRequest
           authorName,
           publisherName,
           shortDescription,
+          detailedDescriptionHtml,
           bodyHtml,
           previewHtml,
           coverImageUrl,
@@ -3150,11 +3796,18 @@ router.put('/contents/:id', requireAuth, requireCreator, async (req: AuthRequest
           studyLabel,
           isFree,
           priceInr: isFree ? '0.00' : rawPrice.toFixed(2),
+          visibility,
+          allowDownload,
+          allowComments,
+          allowReviews,
+          wizardStep,
+          wizardMeta,
+          clientPublishKey: clientPublishKey || existing.clientPublishKey,
           ownershipConfirmed,
           status: nextStatus,
           rejectionReason: nextRejectionReason,
           publishedAt,
-          readingTimeMins: estimateReadingTime(bodyHtml || shortDescription),
+          readingTimeMins: estimateReadingTime(bodyHtml || detailedDescriptionHtml || shortDescription),
           updatedAt: new Date(),
         })
         .where(eq(contents.id, id))
@@ -3171,31 +3824,39 @@ router.put('/contents/:id', requireAuth, requireCreator, async (req: AuthRequest
         if (tagsInput.length > 0) {
           const uniqueTags = Array.from(
             new Set(tagsInput.map((t) => t.toLowerCase().slice(0, 40)))
-          ).slice(0, 10);
+          ).slice(0, 15);
           await tx.insert(contentTags).values(uniqueTags.map((tag) => ({ contentId: id, tag })));
         }
       }
 
       if (req.body?.externalVideoUrl !== undefined) {
         if (normalizedVideoUrl) {
+          const ytMeta = parseExternalVideoInfo(normalizedVideoUrl);
+          const videoTitle =
+            String(req.body?.externalVideoTitle || '').trim().slice(0, 160) ||
+            (ytMeta?.isPlaylist ? `${title} - YouTube Playlist` : `${title} - Video Lecture`);
           if (existingExternalVideos.length > 0) {
             await tx
               .update(contentFiles)
               .set({
                 externalVideoUrl: normalizedVideoUrl,
-                originalName: `${title} - Video Lecture`,
+                originalName: videoTitle,
+                scanStatus: 'clean',
               })
               .where(eq(contentFiles.id, existingExternalVideos[0].id));
           } else {
             await tx.insert(contentFiles).values({
               contentId: id,
               fileType: 'video',
-              originalName: `${title} - Video Lecture`,
+              originalName: videoTitle,
               storagePath: 'external',
+              storageProvider: 'external',
               mimeType: 'video/external',
               sizeBytes: 0,
               isPreview: false,
               externalVideoUrl: normalizedVideoUrl,
+              scanStatus: 'clean',
+              scanDetails: 'Verified external video embed URL',
             });
           }
         } else if (existingExternalVideos.length > 0) {
@@ -3207,6 +3868,15 @@ router.put('/contents/:id', requireAuth, requireCreator, async (req: AuthRequest
 
       return savedRow;
     });
+
+    if (req.body?.copyrightDeclarations !== undefined || req.body?.ownershipConfirmed !== undefined) {
+      await upsertCopyrightDeclarations(
+        id,
+        existing.creatorId,
+        req.body?.copyrightDeclarations,
+        ownershipConfirmed
+      );
+    }
 
     if (nextStatus === 'pending' && existing.status !== 'pending') {
       const admins = await db
@@ -3244,6 +3914,7 @@ router.put('/contents/:id', requireAuth, requireCreator, async (req: AuthRequest
         previousStatus: existing.status,
         newStatus: updated.status,
         status: updated.status,
+        visibility: updated.visibility,
         previousFeedback: isResubmission ? existing.rejectionReason || null : undefined,
         publisherName: updated.publisherName,
         isFree: updated.isFree,
@@ -3525,7 +4196,7 @@ router.post('/uploads/presign', requireAuth, requireCreator, async (req: AuthReq
         return res.json({
           mode: 'duplicate',
           duplicate: true,
-          file: { ...existing, accessUrl: `/api/catalog/files/${existing.id}` },
+          file: withCreatorFileAccessUrl(existing, req.user!.id),
         });
       }
     }
@@ -3610,6 +4281,8 @@ router.post('/uploads/complete', requireAuth, requireCreator, async (req: AuthRe
         mimeType,
         sizeBytes,
         isPreview,
+        scanStatus: 'clean',
+        scanDetails: 'Verified presigned upload',
       })
       .returning();
 
@@ -3622,7 +4295,7 @@ router.post('/uploads/complete', requireAuth, requireCreator, async (req: AuthRe
     }
 
     return res.status(201).json({
-      file: { ...savedFile, accessUrl: `/api/catalog/files/${savedFile.id}` },
+      file: withCreatorFileAccessUrl(savedFile, req.user!.id),
     });
   } catch (error) {
     console.error('Complete presigned upload error:', error);
@@ -3757,6 +4430,7 @@ router.post('/uploads/chunk/complete', requireAuth, requireCreator, async (req: 
     const sigCheck = await validateUploadedFileMagicBytes(finalPath, mimeType);
     if (!sigCheck.valid) {
       if (fs.existsSync(finalPath)) fs.unlinkSync(finalPath);
+      await logUploadSecurityEvent(req, contentId, originalName, mimeType, sigCheck.reason || 'Binary verification failed');
       return res.status(400).json({
         error: sigCheck.reason || 'Uploaded file failed binary content verification.',
       });
@@ -3781,7 +4455,7 @@ router.post('/uploads/chunk/complete', requireAuth, requireCreator, async (req: 
       }
       return res.status(200).json({
         duplicate: true,
-        file: { ...existingDup, accessUrl: `/api/catalog/files/${existingDup.id}` },
+        file: withCreatorFileAccessUrl(existingDup, req.user!.id),
       });
     }
 
@@ -3798,6 +4472,8 @@ router.post('/uploads/chunk/complete', requireAuth, requireCreator, async (req: 
         mimeType,
         sizeBytes: totalSize,
         isPreview,
+        scanStatus: 'clean',
+        scanDetails: 'Verified binary signature & archive check',
       })
       .returning();
 
@@ -3812,7 +4488,7 @@ router.post('/uploads/chunk/complete', requireAuth, requireCreator, async (req: 
     }
 
     return res.status(201).json({
-      file: { ...savedFile, accessUrl: `/api/catalog/files/${savedFile.id}` },
+      file: withCreatorFileAccessUrl(savedFile, req.user!.id),
     });
   } catch (error) {
     cleanupDir();
@@ -3864,10 +4540,17 @@ router.post(
         });
       }
 
-      // Verify actual binary magic bytes (blocks spoofed MIME headers)
+      // Verify actual binary magic bytes & archive safety (blocks spoofed MIME headers & ZIP bombs/executables)
       const sigCheck = await validateUploadedFileMagicBytes(req.file.path, req.file.mimetype);
       if (!sigCheck.valid) {
         fs.unlinkSync(req.file.path);
+        await logUploadSecurityEvent(
+          req,
+          contentId,
+          req.file.originalname,
+          req.file.mimetype,
+          sigCheck.reason || 'Binary verification failed'
+        );
         return res.status(400).json({
           error: sigCheck.reason || 'Uploaded file failed binary content verification.',
         });
@@ -3892,10 +4575,7 @@ router.post(
         }
         return res.status(200).json({
           duplicate: true,
-          file: {
-            ...existingDup,
-            accessUrl: `/api/catalog/files/${existingDup.id}`,
-          },
+          file: withCreatorFileAccessUrl(existingDup, req.user!.id),
         });
       }
 
@@ -3913,6 +4593,8 @@ router.post(
           mimeType: req.file.mimetype,
           sizeBytes: req.file.size,
           isPreview,
+          scanStatus: 'clean',
+          scanDetails: 'Verified binary signature & archive check',
         })
         .returning();
 
@@ -3928,10 +4610,7 @@ router.post(
       }
 
       return res.status(201).json({
-        file: {
-          ...savedFile,
-          accessUrl: `/api/catalog/files/${savedFile.id}`,
-        },
+        file: withCreatorFileAccessUrl(savedFile, req.user!.id),
       });
     } catch (error) {
       if (req.file?.path && fs.existsSync(req.file.path)) {
@@ -3945,7 +4624,7 @@ router.post(
   }
 );
 
-// POST /api/creator/contents/:id/files/batch (Upload up to 20 images/videos/PDFs with magic-byte checks, deduplication, async thumbnails)
+// POST /api/creator/contents/:id/files/batch (Upload up to 20 images/videos/PDFs/archives with magic-byte checks, deduplication, async thumbnails)
 router.post(
   '/contents/:id/files/batch',
   requireAuth,
@@ -4006,6 +4685,13 @@ router.post(
         const sigCheck = await validateUploadedFileMagicBytes(f.path, f.mimetype);
         if (!sigCheck.valid) {
           cleanupUploaded();
+          await logUploadSecurityEvent(
+            req,
+            contentId,
+            f.originalname,
+            f.mimetype,
+            sigCheck.reason || 'Binary verification failed'
+          );
           return res.status(400).json({
             error: `"${f.originalname}" failed security verification: ${sigCheck.reason || 'invalid file signature'}.`,
           });
@@ -4024,9 +4710,8 @@ router.post(
         if (existingDup) {
           if (fs.existsSync(f.path)) fs.unlinkSync(f.path);
           savedList.push({
-            ...existingDup,
+            ...withCreatorFileAccessUrl(existingDup, req.user!.id),
             duplicate: true,
-            accessUrl: `/api/catalog/files/${existingDup.id}`,
           });
           continue;
         }
@@ -4043,14 +4728,13 @@ router.post(
             mimeType: f.mimetype,
             sizeBytes: f.size,
             isPreview,
+            scanStatus: 'clean',
+            scanDetails: 'Verified binary signature & archive check',
           })
           .returning();
 
         enqueueThumbnailGeneration(savedFile.id, f.filename, f.mimetype);
-        savedList.push({
-          ...savedFile,
-          accessUrl: `/api/catalog/files/${savedFile.id}`,
-        });
+        savedList.push(withCreatorFileAccessUrl(savedFile, req.user!.id));
       }
 
       return res.status(201).json({

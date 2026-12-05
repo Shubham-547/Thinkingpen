@@ -14,98 +14,17 @@ import {
   store,
 } from './api.js';
 import {
-  formatFirebaseAuthError,
   signInWithFacebook,
   signInWithGoogle,
   signInWithTwitter,
-  signOutFirebase,
 } from './firebase.js';
-
-function formatRemainingDuration(untilIso) {
-  if (!untilIso) return null;
-  const diffMs = new Date(untilIso).getTime() - Date.now();
-  if (diffMs <= 0) return 'Unlocking momentarily — please try again';
-  const totalMins = Math.ceil(diffMs / 60000);
-  const days = Math.floor(totalMins / (60 * 24));
-  const hours = Math.floor((totalMins % (60 * 24)) / 60);
-  const mins = totalMins % 60;
-  const parts = [];
-  if (days > 0) parts.push(`${days}d`);
-  if (hours > 0) parts.push(`${hours}h`);
-  if (mins > 0 && days === 0) parts.push(`${mins}m`);
-  return `${parts.join(' ') || '< 1m'} remaining`;
-}
-
-function renderAccountRestrictionBanner(bannerEl, data) {
-  if (!bannerEl || !data) return;
-
-  if (data.accountBlocked) {
-    const isSuspended = data.status === 'suspended';
-    const untilDate = data.blockedUntil
-      ? new Date(data.blockedUntil).toLocaleString('en-IN', {
-          dateStyle: 'medium',
-          timeStyle: 'short',
-        })
-      : null;
-    const remaining = formatRemainingDuration(data.blockedUntil);
-
-    bannerEl.innerHTML = `
-      <div class="rounded-xl border border-red-200 dark:border-red-900/80 bg-red-50/90 dark:bg-red-950/35 p-4 space-y-2.5 text-left">
-        <div class="flex items-center justify-between gap-2">
-          <div class="text-xs font-bold uppercase tracking-wider text-red-800 dark:text-red-300">
-            Account ${isSuspended ? 'Suspended' : 'Blocked'} by Administrator
-          </div>
-          <span class="font-mono text-[11px] font-semibold text-red-700 dark:text-red-400">
-            ${untilDate ? esc(remaining || 'Timed') : 'Permanent'}
-          </span>
-        </div>
-        <div class="text-xs text-slate-800 dark:text-slate-200 leading-relaxed">
-          <div class="text-[11px] font-semibold uppercase tracking-wide text-red-700/80 dark:text-red-400/90 mb-0.5">Reason</div>
-          <p class="font-medium">${esc(data.blockedReason || 'Policy violation or administrative restriction.')}</p>
-        </div>
-        <div class="pt-2 border-t border-red-200/80 dark:border-red-900/60 text-[11px] text-red-900/80 dark:text-red-200/80 space-y-0.5">
-          ${
-            untilDate
-              ? `<div><strong>Scheduled Unlock:</strong> <span class="font-mono">${esc(untilDate)}</span></div>
-                 <div>Your account will unlock automatically once this period ends.</div>`
-              : `<div><strong>Duration:</strong> Permanent restriction until reviewed by the administration.</div>`
-          }
-        </div>
-      </div>
-    `;
-    bannerEl.classList.remove('hidden');
-    return;
-  }
-
-  if (data.accountDeleted) {
-    const deletedDate = data.deletedAt
-      ? new Date(data.deletedAt).toLocaleString('en-IN', {
-          dateStyle: 'medium',
-          timeStyle: 'short',
-        })
-      : null;
-
-    bannerEl.innerHTML = `
-      <div class="rounded-xl border border-red-200 dark:border-red-900/80 bg-red-50/90 dark:bg-red-950/35 p-4 space-y-2.5 text-left">
-        <div class="text-xs font-bold uppercase tracking-wider text-red-800 dark:text-red-300">
-          Account Permanently Deleted
-        </div>
-        <p class="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-          This account and all of its stored data have been permanently erased from the database by an administrator.
-        </p>
-        <div class="text-xs text-slate-800 dark:text-slate-200 leading-relaxed">
-          <div class="text-[11px] font-semibold uppercase tracking-wide text-red-700/80 dark:text-red-400/90 mb-0.5">Deletion Reason</div>
-          <p class="font-medium">${esc(data.deletedReason || 'Administrative removal.')}</p>
-        </div>
-        <div class="pt-2 border-t border-red-200/80 dark:border-red-900/60 flex flex-wrap items-center justify-between gap-2 text-[11px] text-red-900/80 dark:text-red-200/80">
-          <span>${deletedDate ? `Deleted on <span class="font-mono">${esc(deletedDate)}</span>` : 'Removed from database'}</span>
-          <a href="#/signup" class="font-semibold text-[#0F2547] dark:text-sky-400 underline">Create New Account →</a>
-        </div>
-      </div>
-    `;
-    bannerEl.classList.remove('hidden');
-  }
-}
+import {
+  consumePostLoginRedirect,
+  handleFirebaseSocialAuth,
+  renderAccountRestrictionBanner,
+  SOCIAL_PROVIDER_ICONS,
+} from './auth-shared.js';
+import { renderLoginPage, renderVerifyEmailPage } from './page-login.js';
 
 const OCCUPATION_ROLES = [
   'School Student',
@@ -310,85 +229,7 @@ function renderMobileBooksCapPenSvg() {
   `;
 }
 
-function consumePostLoginRedirect(fallbackHash) {
-  try {
-    const target = sessionStorage.getItem('sp_post_login_redirect');
-    if (target) {
-      sessionStorage.removeItem('sp_post_login_redirect');
-      if (target.startsWith('#/')) return target;
-    }
-  } catch {}
-  return fallbackHash;
-}
-
-const SOCIAL_PROVIDER_ICONS = {
-  google: `<svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-    <path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/>
-    <path fill="#34A853" d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"/>
-    <path fill="#FBBC05" d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"/>
-    <path fill="#EA4335" d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/>
-  </svg>`,
-  facebook: `<svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-    <path fill="#1877F2" d="M24 12.073C24 5.405 18.627 0 12 0S0 5.405 0 12.073C0 18.1 4.388 23.094 10.125 24v-8.437H7.078v-3.49h3.047V9.41c0-3.025 1.792-4.697 4.533-4.697 1.312 0 2.686.236 2.686.236v2.97h-1.514c-1.491 0-1.956.93-1.956 1.886v2.268h3.328l-.532 3.49h-2.796V24C19.612 23.094 24 18.1 24 12.073z"/>
-  </svg>`,
-  twitter: `<svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-    <path fill="#1DA1F2" d="M23.953 4.57a10 10 0 01-2.825.775 4.958 4.958 0 002.163-2.723c-.951.555-2.005.959-3.127 1.184a4.92 4.92 0 00-8.384 4.482C7.69 8.095 4.067 6.13 1.64 3.162a4.822 4.822 0 00-.666 2.475c0 1.71.87 3.213 2.188 4.096a4.904 4.904 0 01-2.228-.616v.06a4.923 4.923 0 003.946 4.827 4.996 4.996 0 01-2.212.085 4.936 4.936 0 004.604 3.417 9.867 9.867 0 01-6.102 2.105c-.39 0-.779-.023-1.17-.067a13.995 13.995 0 007.557 2.209c9.053 0 13.998-7.496 13.998-13.985 0-.21 0-.42-.015-.63A9.935 9.935 0 0024 4.59z"/>
-  </svg>`,
-};
-
-async function handleFirebaseSocialAuth({
-  providerFn,
-  providerLabel,
-  buttonEl,
-  allButtons = [],
-  restrictionBanner = null,
-  showStatus = null,
-}) {
-  if (!buttonEl || buttonEl.disabled) return;
-  const originalHtml = buttonEl.innerHTML;
-  const group = allButtons.filter(Boolean);
-  group.forEach((btn) => {
-    btn.disabled = true;
-  });
-  buttonEl.innerHTML = `<span class="inline-block w-4 h-4 rounded-full border-2 border-current border-t-transparent animate-spin shrink-0" aria-hidden="true"></span><span>Connecting to ${esc(providerLabel)}...</span>`;
-  restrictionBanner?.classList.add('hidden');
-
-  try {
-    const authRes = await providerFn();
-    if (authRes?.redirected) return;
-    const { idToken } = authRes;
-    setSessionToken(null); // Use verified Firebase ID token
-    const res = await apiFetch('/api/auth/firebase-sync', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${idToken}` },
-    });
-    store.user = res.user;
-    notifyStore();
-    showToast(`Signed in as ${res.user.name}.`, 'success');
-    const needsProfileSetup = !res.user.username || !res.user.profile?.profileCompleted;
-    if (needsProfileSetup && !res.user.isSuperAdmin) {
-      window.location.hash = '#/complete-profile';
-      return;
-    }
-    const defaultDest = res.user.role === 'admin' ? '#/admin' : '#/dashboard';
-    window.location.hash = consumePostLoginRedirect(defaultDest);
-  } catch (err) {
-    if (err?.data?.accountBlocked || err?.data?.accountDeleted) {
-      await signOutFirebase();
-      renderAccountRestrictionBanner(restrictionBanner, err.data);
-      showToast(err.message || `${providerLabel} sign-in blocked.`, 'error');
-    } else {
-      const friendlyMsg = formatFirebaseAuthError(err, providerLabel);
-      showStatus?.('error', friendlyMsg);
-      showToast(friendlyMsg, 'error');
-    }
-  } finally {
-    buttonEl.innerHTML = originalHtml;
-    group.forEach((btn) => {
-      btn.disabled = false;
-    });
-  }
-}
+// Shared social auth helpers imported from ./auth-shared.js
 
 const OFFICIAL_SCHOLARPRESS_LOGO =
   '/assets/aistudio/file_00000000c1548211a47526d83420f44b_784076a2.png';
@@ -532,7 +373,7 @@ function renderSignupPage(container) {
               aria-hidden="true"
               referrerpolicy="no-referrer"
               class="pointer-events-none absolute inset-0 w-full h-full object-cover object-right opacity-30 mix-blend-luminosity scale-105 blur-[1.5px]"
-              onerror="this.style.display='none'"
+              data-sp-img-fallback="hide"
             />
             <!-- Rich multi-stop navy scrim preserving 100% crisp text legibility on the left -->
             <div class="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#051538] via-[#071D4B]/92 to-[#0E3173]/68"></div>
@@ -2452,22 +2293,15 @@ export async function renderResetPasswordPage(container, resetToken = '', onRese
 }
 
 export function renderAuthPage(container, mode = 'login', options = {}) {
-  const isSignup = mode === 'signup';
-  const isForgot = mode === 'forgot';
-  const isReset = mode === 'reset';
-  const isVerify = mode === 'verify';
-
-  if (isSignup) {
+  if (mode === 'signup') {
     renderSignupPage(container);
     return;
   }
-
-  if (isForgot) {
+  if (mode === 'forgot') {
     renderForgotPasswordPage(container);
     return;
   }
-
-  if (isReset) {
+  if (mode === 'reset') {
     const qs = window.location.hash.includes('?')
       ? new URLSearchParams(window.location.hash.split('?')[1])
       : new URLSearchParams();
@@ -2475,300 +2309,11 @@ export function renderAuthPage(container, mode = 'login', options = {}) {
     renderResetPasswordPage(container, prefillToken);
     return;
   }
-
-  if (isVerify) {
-    const qs = window.location.hash.includes('?')
-      ? new URLSearchParams(window.location.hash.split('?')[1])
-      : new URLSearchParams();
-    const prefillToken = qs.get('token') || '';
-    container.innerHTML = `
-      <div class="max-w-md mx-auto px-4 py-8 sm:py-16">
-        <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-8">
-          <h1 class="font-display text-2xl font-semibold text-slate-900 dark:text-white mb-2">Verify Email Address</h1>
-          <p class="text-sm text-slate-600 dark:text-slate-400 mb-6">Confirm your email verification token below to mark your account verified.</p>
-          <form id="verify-form" class="space-y-4">
-            <div>
-              <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Verification Token</label>
-              <input name="token" value="${esc(prefillToken)}" required class="w-full px-3.5 py-2.5 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
-            </div>
-            <button type="submit" class="w-full py-2.5 px-4 text-sm font-semibold rounded-lg bg-[#0F2547] hover:bg-[#1B3B6F] dark:bg-sky-500 text-white dark:text-slate-950">Verify Email</button>
-          </form>
-        </div>
-      </div>
-    `;
-    document.getElementById('verify-form')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const token = new FormData(e.target).get('token');
-      try {
-        const res = await apiFetch('/api/auth/verify-email', { method: 'POST', body: { token } });
-        showToast(res.message, 'success');
-        await refreshCurrentUser();
-        window.location.hash = '#/dashboard';
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-    });
+  if (mode === 'verify') {
+    renderVerifyEmailPage(container);
     return;
   }
-
-  container.innerHTML = `
-    <div class="${isSignup ? 'max-w-2xl' : 'max-w-md'} mx-auto px-4 py-8 sm:py-12">
-      <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-8">
-        <h1 class="font-display text-2xl font-semibold text-slate-900 dark:text-white mb-1.5">
-          ${isSignup ? 'Create your ScholarPress account' : 'Sign in to ScholarPress'}
-        </h1>
-        <p class="text-sm text-slate-600 dark:text-slate-400 mb-6">
-          ${
-            isSignup
-              ? 'Fill in your unique ID and profile details. You will automatically receive a unique 10-digit UID upon registration.'
-              : 'Access your library, profile, creator studio, and payouts.'
-          }
-        </p>
-
-        <div id="auth-restriction-banner" class="hidden mb-5"></div>
-        <div id="auth-login-status" class="hidden mb-5" role="alert"></div>
-
-        <!-- Social Sign-In Buttons (Firebase Auth) -->
-        <div class="space-y-2.5 mb-5">
-          <button type="button" id="google-signin-btn" class="w-full py-2.5 px-4 text-sm font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1120] hover:bg-slate-50 dark:hover:bg-slate-900 disabled:opacity-60 disabled:cursor-not-allowed text-slate-900 dark:text-white flex items-center justify-center gap-2.5 transition-colors whitespace-nowrap">
-            ${SOCIAL_PROVIDER_ICONS.google}
-            <span>Continue with Google</span>
-          </button>
-          <button type="button" id="facebook-signin-btn" class="w-full py-2.5 px-4 text-sm font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1120] hover:bg-slate-50 dark:hover:bg-slate-900 disabled:opacity-60 disabled:cursor-not-allowed text-slate-900 dark:text-white flex items-center justify-center gap-2.5 transition-colors whitespace-nowrap">
-            ${SOCIAL_PROVIDER_ICONS.facebook}
-            <span>Continue with Facebook</span>
-          </button>
-          <button type="button" id="twitter-signin-btn" class="w-full py-2.5 px-4 text-sm font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1120] hover:bg-slate-50 dark:hover:bg-slate-900 disabled:opacity-60 disabled:cursor-not-allowed text-slate-900 dark:text-white flex items-center justify-center gap-2.5 transition-colors whitespace-nowrap">
-            ${SOCIAL_PROVIDER_ICONS.twitter}
-            <span>Continue with Twitter</span>
-          </button>
-        </div>
-
-        <div class="relative my-5">
-          <div class="absolute inset-0 flex items-center"><div class="w-full border-t border-slate-200 dark:border-slate-800"></div></div>
-          <div class="relative flex justify-center text-xs"><span class="px-3 bg-white dark:bg-[#111A2E] text-slate-400">or continue with email</span></div>
-        </div>
-
-        <form id="auth-email-form" class="space-y-4">
-          ${
-            isSignup
-              ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Full Name *</label>
-                    <input name="name" required placeholder="e.g. Aarav Sharma" class="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
-                  </div>
-                  <div>
-                    <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Unique User ID (Unique Name) *</label>
-                    <div class="relative">
-                      <span class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-sm font-mono">@</span>
-                      <input id="signup-username-input" name="username" required minlength="3" maxlength="30" placeholder="aarav_sharma" autocomplete="username" class="w-full pl-7 pr-3.5 py-2.5 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
-                    </div>
-                    <div id="signup-username-feedback" class="text-[11px] text-slate-500 mt-1">Only one user can hold each Unique ID.</div>
-                  </div>
-                </div>`
-              : ''
-          }
-          <div class="${isSignup ? 'grid grid-cols-1 sm:grid-cols-2 gap-4' : 'space-y-4'}">
-            <div>
-              <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Email Address ${isSignup ? '*' : ''}</label>
-              <input name="email" type="${isSignup ? 'email' : 'text'}" ${isSignup ? '' : 'inputmode="email" autocapitalize="none" spellcheck="false"'} required value="" placeholder="${isSignup ? '' : 'you@university.edu'}" autocomplete="${isSignup ? 'email' : 'off'}" class="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
-            </div>
-            <div>
-              <div class="flex items-center justify-between mb-1">
-                <label class="text-xs font-semibold text-slate-600 dark:text-slate-300">Password ${isSignup ? '*' : ''}</label>
-                ${!isSignup ? `<a href="#/forgot-password" class="text-xs text-[#1B3B6F] dark:text-sky-400 hover:underline">Forgot password?</a>` : ''}
-              </div>
-              <input name="password" type="password" required value="" placeholder="${isSignup ? '' : 'Enter your password'}" autocomplete="${isSignup ? 'new-password' : 'off'}" class="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
-            </div>
-          </div>
-          ${
-            isSignup
-              ? `<div class="pt-4 mt-2 border-t border-slate-100 dark:border-slate-800 space-y-4">
-                  <div>
-                    <div class="text-xs font-semibold uppercase tracking-wider text-[#0F2547] dark:text-sky-400">Your Profile Details</div>
-                    <p class="text-[11px] text-slate-500 mt-0.5">Shown on your profile page. A unique 10-digit UID will be generated automatically.</p>
-                  </div>
-                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">State *</label>
-                      <input name="state" required placeholder="e.g. Bihar, Maharashtra, Delhi" class="w-full px-3.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
-                    </div>
-                    <div>
-                      <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Country *</label>
-                      <input name="country" required value="India" placeholder="e.g. India" class="w-full px-3.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
-                    </div>
-                  </div>
-                  <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div>
-                      <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Your Role / Profession *</label>
-                      <select name="occupationRole" required class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]">
-                        <option value="">Select Role</option>
-                        ${OCCUPATION_ROLES.map((r) => `<option value="${esc(r)}">${esc(r)}</option>`).join('')}
-                      </select>
-                    </div>
-                    <div>
-                      <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Gender *</label>
-                      <select name="gender" required class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]">
-                        <option value="">Select Gender</option>
-                        ${GENDER_OPTIONS.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join('')}
-                      </select>
-                    </div>
-                    <div>
-                      <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Date of Birth *</label>
-                      <input name="dateOfBirth" type="date" required class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
-                    </div>
-                  </div>
-                  <div>
-                    <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Description / About You</label>
-                    <textarea name="bio" rows="2" placeholder="Tell us briefly about your studies, profession, or interests..." class="w-full px-3.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]"></textarea>
-                  </div>
-                </div>
-                <label class="flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer pt-1">
-                  <input type="checkbox" name="registerAsCreator" class="mt-0.5 rounded" />
-                  <span>Also enable <strong>Creator / Publisher</strong> tools so I can upload notes, PDFs, articles, and lectures (I agree to the <a href="#/terms" class="underline">Creator Agreement</a>).</span>
-                </label>`
-              : ''
-          }
-          <button type="submit" class="w-full py-2.5 px-4 text-sm font-semibold rounded-lg bg-[#0F2547] hover:bg-[#1B3B6F] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 transition-colors">
-            ${isSignup ? 'Create Account & Generate 10-Digit UID' : 'Sign In'}
-          </button>
-        </form>
-
-        <p class="text-xs text-slate-500 dark:text-slate-400 mt-6 text-center">
-          ${
-            isSignup
-              ? 'Already have an account? <a href="#/login" class="font-semibold text-[#0F2547] dark:text-sky-400 hover:underline">Sign in</a>'
-              : 'New to ScholarPress? <a href="#/signup" class="font-semibold text-[#0F2547] dark:text-sky-400 hover:underline">Create an account</a>'
-          }
-        </p>
-      </div>
-    </div>
-  `;
-
-  if (isSignup) {
-    wireUsernameAvailabilityCheck(
-      document.getElementById('signup-username-input'),
-      document.getElementById('signup-username-feedback')
-    );
-  }
-
-  const restrictionBanner = document.getElementById('auth-restriction-banner');
-  const loginStatusBox = document.getElementById('auth-login-status');
-  const showLoginStatus = (tone, message) => {
-    if (!loginStatusBox) return;
-    const toneClasses =
-      tone === 'success'
-        ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800 text-sky-900 dark:text-sky-200'
-        : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900/70 text-red-800 dark:text-red-200';
-    loginStatusBox.className = `mb-5 rounded-xl px-4 py-3 text-[13px] leading-relaxed border ${toneClasses}`;
-    loginStatusBox.textContent = message;
-  };
-  if (!isSignup && restrictionBanner) {
-    try {
-      const savedNotice = sessionStorage.getItem('sp_last_block_notice');
-      if (savedNotice) {
-        sessionStorage.removeItem('sp_last_block_notice');
-        renderAccountRestrictionBanner(restrictionBanner, JSON.parse(savedNotice));
-      }
-    } catch {}
-  }
-
-  const loginGoogleBtn = document.getElementById('google-signin-btn');
-  const loginFacebookBtn = document.getElementById('facebook-signin-btn');
-  const loginTwitterBtn = document.getElementById('twitter-signin-btn');
-  const loginSocialBtns = [loginGoogleBtn, loginFacebookBtn, loginTwitterBtn];
-
-  loginGoogleBtn?.addEventListener('click', () => {
-    loginStatusBox?.classList.add('hidden');
-    handleFirebaseSocialAuth({
-      providerFn: signInWithGoogle,
-      providerLabel: 'Google',
-      buttonEl: loginGoogleBtn,
-      allButtons: loginSocialBtns,
-      restrictionBanner,
-      showStatus: showLoginStatus,
-    });
-  });
-  loginFacebookBtn?.addEventListener('click', () => {
-    loginStatusBox?.classList.add('hidden');
-    handleFirebaseSocialAuth({
-      providerFn: signInWithFacebook,
-      providerLabel: 'Facebook',
-      buttonEl: loginFacebookBtn,
-      allButtons: loginSocialBtns,
-      restrictionBanner,
-      showStatus: showLoginStatus,
-    });
-  });
-  loginTwitterBtn?.addEventListener('click', () => {
-    loginStatusBox?.classList.add('hidden');
-    handleFirebaseSocialAuth({
-      providerFn: signInWithTwitter,
-      providerLabel: 'Twitter',
-      buttonEl: loginTwitterBtn,
-      allButtons: loginSocialBtns,
-      restrictionBanner,
-      showStatus: showLoginStatus,
-    });
-  });
-
-  document.getElementById('auth-email-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    restrictionBanner?.classList.add('hidden');
-    loginStatusBox?.classList.add('hidden');
-    const fd = new FormData(e.target);
-    try {
-      const endpoint = isSignup ? '/api/auth/register' : '/api/auth/login';
-      const payload = isSignup
-        ? {
-            name: fd.get('name'),
-            username: fd.get('username'),
-            email: fd.get('email'),
-            password: fd.get('password'),
-            state: fd.get('state'),
-            country: fd.get('country'),
-            occupationRole: fd.get('occupationRole'),
-            gender: fd.get('gender'),
-            dateOfBirth: fd.get('dateOfBirth'),
-            bio: fd.get('bio'),
-            registerAsCreator: fd.get('registerAsCreator') === 'on',
-          }
-        : {
-            identifier: fd.get('email'),
-            email: fd.get('email'),
-            password: fd.get('password'),
-          };
-
-      const res = await apiFetch(endpoint, { method: 'POST', body: payload });
-      setSessionToken(res.token);
-      store.user = res.user;
-      notifyStore();
-      showToast(
-        isSignup
-          ? `Account created! Your 10-digit UID is ${res.user.publicUid}.`
-          : `Welcome back, ${res.user.name}.`,
-        'success'
-      );
-
-      const defaultDest =
-        res.user.role === 'admin'
-          ? '#/admin'
-          : res.user.role === 'creator'
-          ? '#/creator'
-          : '#/dashboard/settings';
-      const redirectTarget = consumePostLoginRedirect(null);
-      if (redirectTarget) {
-        window.location.hash = redirectTarget;
-      } else {
-        window.location.hash = defaultDest;
-      }
-    } catch (err) {
-      if (err?.data?.accountBlocked || err?.data?.accountDeleted) {
-        renderAccountRestrictionBanner(restrictionBanner, err.data);
-      }
-      showToast(err.message, 'error');
-    }
-  });
+  renderLoginPage(container);
 }
 
 export function renderCompleteProfilePage(container) {
@@ -3560,7 +3105,7 @@ export async function renderUserDashboardPage(container, activeTab = 'overview')
                 </div>
                 ${receipt.refundReason ? `<p class="text-xs text-red-600">Refund note: ${esc(receipt.refundReason)}</p>` : ''}
                 <div class="flex justify-end">
-                  <button type="button" onclick="window.print()" class="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700">Print Receipt</button>
+                  <button type="button" data-sp-action="print" class="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700">Print Receipt</button>
                 </div>
               </div>
             `,

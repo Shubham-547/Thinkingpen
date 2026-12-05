@@ -6,16 +6,22 @@ export async function openImageLightbox(opts) {
 }
 
 export const CONTENT_TYPES = [
-  'Notes',
-  'PDF / Documents',
-  'Articles',
-  'E-books',
-  'Video Lectures',
-  'Online Tutorials',
-  'Poems',
-  'Stories',
-  'Research Papers',
-  'Other Educational Content',
+  'Educational Notes',
+  'Study Material',
+  'PDF Document',
+  'E-book',
+  'Article',
+  'Research Paper',
+  'Video Lecture',
+  'YouTube Video',
+  'YouTube Playlist',
+  'Online Course',
+  'Recorded Class',
+  'Presentation',
+  'Tutorial',
+  'Story',
+  'Poem',
+  'Other',
 ];
 
 export const LANGUAGES = ['English', 'Hindi', 'Bengali', 'Marathi', 'Tamil', 'Telugu', 'Kannada', 'Gujarati', 'Urdu', 'Bilingual'];
@@ -96,9 +102,23 @@ export function getCachedHomeSnapshot() {
   }
 }
 
+export function isHomeSnapshotFresh(maxAgeMs = 30_000) {
+  try {
+    const raw = sessionStorage.getItem(HOME_SNAP_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !parsed.data) return false;
+    const savedAt = parsed.savedAt || (parsed.expiresAt ? parsed.expiresAt - 120_000 : 0);
+    return savedAt > 0 && Date.now() - savedAt < maxAgeMs;
+  } catch {
+    return false;
+  }
+}
+
 export function saveHomeSnapshot(data) {
   try {
-    sessionStorage.setItem(HOME_SNAP_KEY, JSON.stringify({ data, expiresAt: Date.now() + 120_000 }));
+    const now = Date.now();
+    sessionStorage.setItem(HOME_SNAP_KEY, JSON.stringify({ data, savedAt: now, expiresAt: now + 120_000 }));
   } catch {}
 }
 
@@ -386,12 +406,12 @@ export function getResponsiveImageSources(url, preferredWidth = 480) {
   // 3) Dynamic uploaded files, DB-backed covers, and avatars (on-the-fly cached sharp WebP/AVIF variants)
   if (/^\/api\/catalog\/(files|covers|avatars)\/\d+/i.test(trimmed)) {
     const sep = trimmed.includes('?') ? '&' : '?';
-    const wSmall = Math.min(480, preferredWidth);
-    const wMed = Math.max(768, preferredWidth);
+    const widths = Array.from(new Set([320, 480, Math.max(768, preferredWidth)])).sort((a, b) => a - b);
+    const defaultW = preferredWidth <= 340 ? 320 : preferredWidth <= 520 ? 480 : 768;
     return {
-      avifSrcSet: `${trimmed}${sep}w=${wSmall}&fmt=avif ${wSmall}w, ${trimmed}${sep}w=${wMed}&fmt=avif ${wMed}w`,
-      webpSrcSet: `${trimmed}${sep}w=${wSmall}&fmt=webp ${wSmall}w, ${trimmed}${sep}w=${wMed}&fmt=webp ${wMed}w`,
-      fallbackSrc: `${trimmed}${sep}w=${preferredWidth}&fmt=webp`,
+      avifSrcSet: widths.map((w) => `${trimmed}${sep}w=${w}&fmt=avif ${w}w`).join(', '),
+      webpSrcSet: widths.map((w) => `${trimmed}${sep}w=${w}&fmt=webp ${w}w`).join(', '),
+      fallbackSrc: `${trimmed}${sep}w=${defaultW}&fmt=webp`,
       fullSrc: trimmed,
     };
   }
@@ -404,9 +424,13 @@ export function renderCoverImage(urlOrItem, titleArg, aspectClass = 'aspect-[4/3
   const url = isObj ? urlOrItem.coverImageUrl || urlOrItem.coverUrl : urlOrItem;
   const title = isObj ? urlOrItem.title : titleArg;
   const finalAspect = isObj && typeof titleArg === 'string' ? titleArg : aspectClass;
-  const thumbWidth = opts.width || 480;
-  const sizes = opts.sizes || '(max-width: 640px) 92vw, (max-width: 1024px) 46vw, 380px';
-  const fetchPriorityAttr = opts.priority ? 'fetchpriority="high"' : 'loading="lazy"';
+  const resolvedOpts = isObj && typeof titleArg === 'object' && titleArg ? titleArg : opts;
+  const thumbWidth = resolvedOpts.width || 480;
+  const sizes = resolvedOpts.sizes || '(max-width: 640px) 92vw, (max-width: 1024px) 46vw, 380px';
+  const isPriority = Boolean(resolvedOpts.priority);
+  const fetchPriorityAttr = isPriority
+    ? 'loading="eager" fetchpriority="high" decoding="sync"'
+    : 'loading="lazy" decoding="async"';
 
   const fallbackBg = 'bg-gradient-to-br from-[#23196e] via-[#4125b8] to-[#1e1b4b]';
   if (!url) {
@@ -422,9 +446,11 @@ export function renderCoverImage(urlOrItem, titleArg, aspectClass = 'aspect-[4/3
   const imgSrc = sources?.fallbackSrc || url;
   const fullSrc = sources?.fullSrc || url;
   const is16x10 = finalAspect.includes('16/10');
-  const is16x9 = finalAspect.includes('16/9');
-  const intrinsicW = 480;
-  const intrinsicH = is16x10 ? 300 : is16x9 ? 270 : 360;
+  const is16x9 = finalAspect.includes('16/9') || finalAspect.includes('aspect-video');
+  const is16x7 = finalAspect.includes('16/7');
+  const is16x8 = finalAspect.includes('16/8');
+  const intrinsicW = is16x7 || is16x8 ? 960 : 480;
+  const intrinsicH = is16x7 ? 420 : is16x8 ? 480 : is16x10 ? 300 : is16x9 ? 270 : 360;
 
   return `
     <div class="${finalAspect} w-full overflow-hidden bg-slate-100 dark:bg-slate-900 relative">
@@ -440,9 +466,8 @@ export function renderCoverImage(urlOrItem, titleArg, aspectClass = 'aspect-[4/3
           height="${intrinsicH}"
           referrerpolicy="no-referrer"
           ${fetchPriorityAttr}
-          decoding="async"
           class="sp-zoom-img cursor-zoom-in w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-          onerror="if(!this.dataset.retried && this.dataset.fullSrc && this.src !== this.dataset.fullSrc){this.dataset.retried='1';this.src=this.dataset.fullSrc;return;}this.closest('picture').style.display='none';this.closest('picture').nextElementSibling.style.display='flex';"
+          data-sp-img-fallback="cover-picture"
         />
       </picture>
       <div style="display:none" class="absolute inset-0 ${fallbackBg} p-4 flex-col justify-between text-white">
@@ -453,196 +478,9 @@ export function renderCoverImage(urlOrItem, titleArg, aspectClass = 'aspect-[4/3
   `;
 }
 
-async function computeClientSha256(file) {
-  try {
-    if (!window.crypto?.subtle || file.size > 35 * 1024 * 1024) return '';
-    const buf = await file.arrayBuffer();
-    const hashBuf = await window.crypto.subtle.digest('SHA-256', buf);
-    return Array.from(new Uint8Array(hashBuf))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
-  } catch {
-    return '';
-  }
-}
-
-function xhrSend({ method, url, body, headers = {}, onProgress }) {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open(method, url, true);
-    Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
-    xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable && onProgress) {
-        onProgress(ev.loaded, ev.total);
-      }
-    };
-    xhr.onload = () => {
-      const text = xhr.responseText || '';
-      let data = {};
-      try {
-        data = text ? JSON.parse(text) : {};
-      } catch {
-        data = { raw: text };
-      }
-      if (xhr.status >= 200 && xhr.status < 300) {
-        resolve(data);
-      } else {
-        const err = new Error(data.error || `Upload failed (${xhr.status})`);
-        err.status = xhr.status;
-        reject(err);
-      }
-    };
-    xhr.onerror = () => reject(new Error('Network error during file upload.'));
-    xhr.ontimeout = () => reject(new Error('Upload timed out.'));
-    xhr.timeout = 120_000;
-    xhr.send(body);
-  });
-}
-
-async function withUploadRetry(fn, maxRetries = 3) {
-  let lastErr;
-  for (let attempt = 0; attempt < maxRetries; attempt += 1) {
-    try {
-      return await fn(attempt);
-    } catch (err) {
-      lastErr = err;
-      // Do not retry 4xx validation or permission errors
-      if (err?.status && err.status >= 400 && err.status < 500) {
-        throw err;
-      }
-      if (attempt < maxRetries - 1) {
-        await new Promise((r) => setTimeout(r, 600 * Math.pow(2, attempt)));
-      }
-    }
-  }
-  throw lastErr;
-}
-
-/**
- * Resilient file uploader supporting:
- * 1) SHA-256 duplicate upload prevention
- * 2) Direct-to-S3/R2/GCS presigned PUT uploads when object storage is configured
- * 3) Resumable 2 MB chunked uploads for large files (> 4 MB) on local/persistent storage
- * 4) Real-time % progress tracking + automatic exponential-backoff retry
- */
-export async function uploadFileResilient({
-  contentId,
-  file,
-  isPreview = false,
-  setAsCover = false,
-  onProgress,
-}) {
-  const token = await getAuthToken();
-  const authHeaders = token ? { Authorization: `Bearer ${token}` } : {};
-  const sha256Hash = await computeClientSha256(file);
-
-  // Initialize upload (checks duplicate hash + determines direct presigned S3 vs chunked local)
-  const init = await apiFetch('/api/creator/uploads/presign', {
-    method: 'POST',
-    body: {
-      contentId,
-      fileName: file.name,
-      mimeType: file.type || 'application/octet-stream',
-      sizeBytes: file.size,
-      sha256Hash,
-      setAsCover,
-    },
-  });
-
-  if (init.mode === 'duplicate') {
-    onProgress?.(100);
-    return init;
-  }
-
-  // Path A: Direct-to-Object-Storage Presigned PUT (bypasses application server bandwidth)
-  if (init.mode === 'presigned' && init.uploadUrl) {
-    await withUploadRetry(() =>
-      xhrSend({
-        method: 'PUT',
-        url: init.uploadUrl,
-        body: file,
-        headers: { 'Content-Type': init.contentType || file.type },
-        onProgress: (loaded, total) => {
-          onProgress?.(Math.min(96, Math.round((loaded / Math.max(1, total)) * 96)));
-        },
-      })
-    );
-    const completed = await apiFetch('/api/creator/uploads/complete', {
-      method: 'POST',
-      body: {
-        contentId,
-        objectKey: init.objectKey,
-        originalName: file.name,
-        mimeType: file.type,
-        sizeBytes: file.size,
-        sha256Hash,
-        isPreview,
-        setAsCover,
-      },
-    });
-    onProgress?.(100);
-    return completed;
-  }
-
-  // Path B: Resumable Chunked Upload for large files (> 4 MB) so flaky mobile connections auto-retry individual chunks
-  const chunkSize = init.chunkSizeBytes || 2 * 1024 * 1024;
-  if (file.size > 4 * 1024 * 1024) {
-    const totalChunks = Math.ceil(file.size / chunkSize);
-    for (let idx = 0; idx < totalChunks; idx += 1) {
-      const start = idx * chunkSize;
-      const end = Math.min(file.size, start + chunkSize);
-      const blob = file.slice(start, end);
-      await withUploadRetry(() => {
-        const fd = new FormData();
-        fd.append('uploadId', init.uploadId);
-        fd.append('chunkIndex', String(idx));
-        fd.append('chunk', blob, `chunk-${idx}.part`);
-        return xhrSend({
-          method: 'POST',
-          url: '/api/creator/uploads/chunk',
-          body: fd,
-          headers: authHeaders,
-          onProgress: (loaded) => {
-            const overall = Math.min(95, Math.round(((start + loaded) / Math.max(1, file.size)) * 95));
-            onProgress?.(overall);
-          },
-        });
-      });
-    }
-    const assembled = await apiFetch('/api/creator/uploads/chunk/complete', {
-      method: 'POST',
-      body: {
-        contentId,
-        uploadId: init.uploadId,
-        totalChunks,
-        originalName: file.name,
-        mimeType: file.type,
-        isPreview,
-        setAsCover,
-      },
-    });
-    onProgress?.(100);
-    return assembled;
-  }
-
-  // Path C: Single-request XHR upload with real-time progress + automatic retry for smaller files
-  const res = await withUploadRetry(() => {
-    const fd = new FormData();
-    fd.append('file', file);
-    fd.append('isPreview', isPreview ? 'true' : 'false');
-    if (setAsCover) fd.append('setAsCover', 'true');
-    return xhrSend({
-      method: 'POST',
-      url: `/api/creator/contents/${contentId}/files`,
-      body: fd,
-      headers: authHeaders,
-      onProgress: (loaded, total) => {
-        onProgress?.(Math.min(99, Math.round((loaded / Math.max(1, total)) * 99)));
-      },
-    });
-  });
-  onProgress?.(100);
-  return res;
+export async function uploadFileResilient(opts) {
+  const mod = await import('./upload-client.js');
+  return mod.uploadFileResilient(opts);
 }
 
 export function formatDurationShort(seconds) {
@@ -660,7 +498,20 @@ export function formatDurationShort(seconds) {
 /**
  * Renders a clean, editorial publication card following strict zero-pill metadata rules.
  */
-export function renderContentCard(item) {
+export function renderContentCard(item, indexOrOpts = {}) {
+  const opts =
+    typeof indexOrOpts === 'number'
+      ? { index: indexOrOpts }
+      : indexOrOpts && typeof indexOrOpts === 'object'
+      ? indexOrOpts
+      : {};
+  const cardIndex = typeof opts.index === 'number' ? opts.index : 99;
+  const isPriority = opts.priority !== undefined ? Boolean(opts.priority) : cardIndex < 2;
+  const aspectClass = opts.aspectClass || 'aspect-[4/3]';
+  const isVideoCard =
+    aspectClass === 'aspect-video' ||
+    /video|lecture|youtube|recorded class|tutorial/i.test(item.contentType || '');
+
   const isUnlockedForUser =
     Boolean(item.hasPurchased) ||
     (Array.isArray(store.user?.purchasedContentIds) &&
@@ -690,7 +541,20 @@ export function renderContentCard(item) {
   return `
     <article data-content-id="${esc(item.id)}" style="content-visibility:auto;contain-intrinsic-size:0 370px;" class="group bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col transition-colors hover:border-slate-300 dark:hover:border-slate-700">
       <a href="#/content/${esc(item.slug)}" class="block relative overflow-hidden">
-        ${renderCoverImage(item.coverImageUrl, item.title)}
+        ${renderCoverImage(item.coverImageUrl, item.title, aspectClass, {
+          priority: isPriority,
+          width: 480,
+          sizes: opts.sizes || '(max-width: 640px) 92vw, (max-width: 1024px) 46vw, 380px',
+        })}
+        ${
+          isVideoCard
+            ? `<div class="sp-thumb-overlay cursor-zoom-in absolute inset-0 flex items-center justify-center bg-slate-950/15 group-hover:bg-slate-950/25 transition-colors pointer-events-none">
+                 <span class="w-11 h-11 rounded-full bg-white/95 text-[#0F2547] flex items-center justify-center shadow-lg">
+                   <svg class="w-5 h-5 translate-x-0.5" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"></path></svg>
+                 </span>
+               </div>`
+            : ''
+        }
         ${
           progressPct > 0
             ? `<div class="absolute inset-x-0 bottom-0 h-1 bg-slate-900/35">
@@ -816,25 +680,49 @@ export function resolveVideoEmbed(raw) {
     host === 'music.youtube.com' ||
     host === 'youtube-nocookie.com'
   ) {
+    const rawList = parsed.searchParams.get('list');
+    const playlistId =
+      rawList && /^[a-zA-Z0-9_-]{8,80}$/.test(rawList) ? rawList : null;
+
     let videoId = null;
     if (host === 'youtu.be' && parts[0]) {
       videoId = parts[0];
     } else if (parsed.pathname === '/watch' || parsed.pathname === '/watch/') {
       videoId = parsed.searchParams.get('v');
     } else if (parts.length >= 2 && ['embed', 'shorts', 'live', 'v'].includes(parts[0].toLowerCase())) {
-      videoId = parts[1];
+      if (parts[1].toLowerCase() !== 'videoseries') {
+        videoId = parts[1];
+      }
     }
+
+    if (playlistId && (!videoId || parsed.pathname === '/playlist')) {
+      const embed = new URL('https://www.youtube-nocookie.com/embed/videoseries');
+      embed.searchParams.set('list', playlistId);
+      embed.searchParams.set('rel', '0');
+      return {
+        embedUrl: embed.toString(),
+        watchUrl: `https://www.youtube.com/playlist?list=${playlistId}`,
+        provider: 'YouTube',
+        videoId: null,
+        playlistId,
+        isPlaylist: true,
+      };
+    }
+
     if (videoId && /^[a-zA-Z0-9_-]{6,20}$/.test(videoId)) {
       const startSec = parseStartSeconds(parsed.searchParams.get('start') || parsed.searchParams.get('t'));
-      const embed = new URL(`https://www.youtube.com/embed/${videoId}`);
+      const embed = new URL(`https://www.youtube-nocookie.com/embed/${videoId}`);
       embed.searchParams.set('rel', '0');
       embed.searchParams.set('enablejsapi', '1');
+      if (playlistId) embed.searchParams.set('list', playlistId);
       if (startSec > 0) embed.searchParams.set('start', String(startSec));
       return {
         embedUrl: embed.toString(),
-        watchUrl: `https://www.youtube.com/watch?v=${videoId}${startSec > 0 ? `&t=${startSec}s` : ''}`,
+        watchUrl: `https://www.youtube.com/watch?v=${videoId}${playlistId ? `&list=${playlistId}` : ''}${startSec > 0 ? `&t=${startSec}s` : ''}`,
         provider: 'YouTube',
         videoId,
+        playlistId,
+        isPlaylist: Boolean(playlistId),
       };
     }
   }

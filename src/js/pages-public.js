@@ -8,6 +8,7 @@ import {
   getCachedHomeSnapshot,
   getResponsiveImageSources,
   HOME_HERO_BANNER,
+  isHomeSnapshotFresh,
   LANGUAGES,
   renderContentCard,
   renderCoverImage,
@@ -15,7 +16,35 @@ import {
   showToast,
   store,
 } from './api.js';
-import { attachSmartSearch } from './smart-search.js';
+
+function attachLazySmartSearch({ formEl, inputEl, dropdownAlign, minDropdownWidthClass, onSelectQuery }) {
+  if (!formEl || !inputEl) return () => {};
+  let active = true;
+  let bound = false;
+  let cleanup = null;
+
+  const activate = () => {
+    if (!active || bound) return;
+    bound = true;
+    import('./smart-search.js')
+      .then(({ attachSmartSearch }) => {
+        if (!active || !formEl.isConnected || !inputEl.isConnected) return;
+        cleanup = attachSmartSearch({ formEl, inputEl, dropdownAlign, minDropdownWidthClass, onSelectQuery });
+      })
+      .catch(() => {
+        bound = false;
+      });
+  };
+
+  inputEl.addEventListener('focus', activate, { once: true });
+  inputEl.addEventListener('input', activate, { once: true });
+  return () => {
+    active = false;
+    inputEl.removeEventListener('focus', activate);
+    inputEl.removeEventListener('input', activate);
+    if (typeof cleanup === 'function') cleanup();
+  };
+}
 
 // ===== INFINITE SCROLL FEED CACHE & CLEANUP REGISTRY =====
 let activeExploreCleanup = null;
@@ -52,12 +81,12 @@ function getExploreFeedState(key) {
   return entry;
 }
 
-function renderCardSkeletons(count = 6) {
+function renderCardSkeletons(count = 6, aspectClass = 'aspect-[4/3]') {
   return Array.from({ length: count })
     .map(
       () => `
       <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden animate-pulse flex flex-col">
-        <div class="aspect-[4/3] w-full bg-slate-200/80 dark:bg-slate-800"></div>
+        <div class="${aspectClass} w-full bg-slate-200/80 dark:bg-slate-800"></div>
         <div class="p-5 space-y-3 flex-1">
           <div class="h-3 w-2/3 bg-slate-200 dark:bg-slate-800 rounded"></div>
           <div class="h-5 w-11/12 bg-slate-200 dark:bg-slate-800 rounded"></div>
@@ -92,7 +121,7 @@ function getTypeBadgeStyle(contentType = '') {
   return { label: t || 'Resource', cls: 'bg-[#5a1fd8] text-white' };
 }
 
-function renderHomeTrendingCard(item) {
+function renderHomeTrendingCard(item, idx = 0) {
   const isVideo = /video|tutorial|lecture/i.test(item.contentType || '');
   const ratingVal = Number(item.avgRating || 0);
   const viewsVal = Number(item.viewsCount || 0);
@@ -103,7 +132,11 @@ function renderHomeTrendingCard(item) {
   return `
     <article class="group shrink-0 w-[195px] sm:w-[225px] lg:w-auto snap-start bg-white dark:bg-[#0D1629] border border-indigo-100/90 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col shadow-[0_4px_14px_rgba(70,80,160,0.06)] dark:shadow-none hover:border-indigo-300 dark:hover:border-violet-500/60 hover:shadow-md transition-all">
       <a href="#/content/${esc(item.slug)}" class="block aspect-[16/10] bg-slate-100 dark:bg-slate-900 overflow-hidden relative">
-        ${renderCoverImage(item.coverImageUrl, item.title, 'aspect-[16/10]')}
+        ${renderCoverImage(item.coverImageUrl, item.title, 'aspect-[16/10]', {
+          priority: idx < 2,
+          width: 320,
+          sizes: '(max-width: 640px) 195px, (max-width: 1024px) 225px, 280px',
+        })}
         ${
           isVideo
             ? `<div class="sp-thumb-overlay cursor-zoom-in absolute inset-0 flex items-center justify-center bg-slate-950/15 group-hover:bg-slate-950/25 transition-colors">
@@ -718,7 +751,7 @@ function wireHomeHandlers(data) {
       window.location.hash = q ? `#/explore?q=${encodeURIComponent(q)}` : '#/explore';
     });
   }
-  const cleanupHeroSearch = attachSmartSearch({
+  const cleanupHeroSearch = attachLazySmartSearch({
     formEl: heroForm,
     inputEl: heroInput,
     dropdownAlign: 'left',
@@ -737,7 +770,7 @@ function wireHomeHandlers(data) {
       window.location.hash = q ? `#/explore?q=${encodeURIComponent(q)}` : '#/explore';
     });
   }
-  const cleanupStickySearch = attachSmartSearch({
+  const cleanupStickySearch = attachLazySmartSearch({
     formEl: stickyForm,
     inputEl: stickyInput,
     dropdownAlign: 'left',
@@ -963,6 +996,9 @@ export async function renderHomePage(container, { isStale = () => false } = {}) 
       renderHomeMarkup(container, cached);
     }
     loadHomePersonalizedSections(isStale);
+    if (isHomeSnapshotFresh(30_000) && !(typeof window !== 'undefined' && window.__spEarlyHomePromise)) {
+      return;
+    }
   } else if (hasExistingHomeRoot) {
     wireHomeHandlers(HOME_BOOT_PLACEHOLDER);
   } else {
@@ -999,7 +1035,7 @@ export async function renderHomePage(container, { isStale = () => false } = {}) 
         <div class="max-w-3xl mx-auto px-4 py-16 text-center">
           <h2 class="font-display text-2xl font-semibold mb-2">Unable to load catalog</h2>
           <p class="text-sm text-slate-600 dark:text-slate-400 mb-6">${esc(err.message)}</p>
-          <button onclick="location.reload()" class="min-h-[44px] px-5 py-2.5 text-sm font-semibold rounded-lg bg-[#5a1fd8] text-white">Retry</button>
+          <button type="button" data-sp-action="reload" class="min-h-[44px] px-5 py-2.5 text-sm font-semibold rounded-lg bg-[#5a1fd8] text-white">Retry</button>
         </div>
       `;
     }
@@ -1029,10 +1065,14 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
     sort: hashQuery.get('sort') || (initialQ ? 'relevant' : 'latest'),
   };
 
-  const pageTitle = preset.title || 'Explore Educational Catalog';
-  const pageSubtitle =
-    preset.subtitle ||
-    'Smart educational search across notes, PDFs, articles, e-books, research papers, video lectures, poems, and stories.';
+  const isVideoFeed = state.contentType === 'Video Lectures';
+  const cardAspectClass = isVideoFeed ? 'aspect-video' : 'aspect-[4/3]';
+  const renderExploreCard = (item, idx = 0) =>
+    renderContentCard(item, {
+      index: idx,
+      aspectClass: cardAspectClass,
+      sizes: '(max-width: 640px) 92vw, (max-width: 1024px) 46vw, 380px',
+    });
 
   container.innerHTML = `
     <div class="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 pb-6 sm:pb-8 pt-1 sm:pt-2">
@@ -1242,15 +1282,18 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
                <h1 class="font-display text-xl sm:text-2xl font-semibold text-slate-900 dark:text-white">${esc(pageTitle)}</h1>
                <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">${esc(pageSubtitle)}</p>
              </div>`
-          : ''
+          : `<div class="mb-3">
+               <h1 class="font-display text-xl sm:text-2xl font-semibold text-slate-900 dark:text-white">${esc(pageTitle)}</h1>
+               <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">${esc(pageSubtitle)}</p>
+             </div>`
       }
 
-      <div id="explore-results-meta" class="text-xs text-slate-600 dark:text-slate-400 mb-4 tabular-nums"></div>
+      <div id="explore-results-meta" class="min-h-[1.25rem] text-xs text-slate-600 dark:text-slate-400 mb-4 tabular-nums">Loading publications...</div>
       <div id="explore-virtual-top" aria-hidden="true"></div>
       <div id="explore-results-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6"></div>
       <div id="explore-virtual-bottom" aria-hidden="true"></div>
       <div id="explore-batch-skeleton" class="hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 mt-6">
-        ${renderCardSkeletons(3)}
+        ${renderCardSkeletons(3, cardAspectClass)}
       </div>
       <!-- Proactive IntersectionObserver sentinel (prefetches 700px before reaching end) -->
       <div id="explore-scroll-sentinel" class="h-2 w-full" aria-hidden="true"></div>
@@ -1411,6 +1454,15 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
       `;
       return;
     }
+    if (hasMore && loadedItems.length > 0) {
+      feedFooter.innerHTML = `
+        <button type="button" id="ex-load-more-btn" class="min-h-[42px] px-5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#111A2E] text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
+          Load More Resources
+        </button>
+      `;
+      document.getElementById('ex-load-more-btn')?.addEventListener('click', () => loadNextBatch(false));
+      return;
+    }
     feedFooter.innerHTML = '';
   };
 
@@ -1421,7 +1473,7 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
       if (topSpacer) topSpacer.style.height = '0px';
       if (bottomSpacer) bottomSpacer.style.height = '0px';
       if (force) {
-        grid.innerHTML = loadedItems.map(renderContentCard).join('');
+        grid.innerHTML = loadedItems.map((it, idx) => renderExploreCard(it, idx)).join('');
       }
       return;
     }
@@ -1448,7 +1500,10 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
     const endIdx = Math.min(loadedItems.length, endRow * cols);
     if (topSpacer) topSpacer.style.height = `${startRow * ESTIMATED_ROW_HEIGHT}px`;
     if (bottomSpacer) bottomSpacer.style.height = `${Math.max(0, (totalRows - endRow) * ESTIMATED_ROW_HEIGHT)}px`;
-    grid.innerHTML = loadedItems.slice(startIdx, endIdx).map(renderContentCard).join('');
+    grid.innerHTML = loadedItems
+      .slice(startIdx, endIdx)
+      .map((it, offsetIdx) => renderExploreCard(it, startIdx + offsetIdx))
+      .join('');
   };
 
   let persistTimer = null;
@@ -1496,7 +1551,7 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
     if (isInitial) {
       if (topSpacer) topSpacer.style.height = '0px';
       if (bottomSpacer) bottomSpacer.style.height = '0px';
-      grid.innerHTML = renderCardSkeletons(6);
+      grid.innerHTML = renderCardSkeletons(6, cardAspectClass);
       batchSkeleton?.classList.add('hidden');
       renderFeedFooter('');
       renderExternalVideosSection([]);
@@ -1619,9 +1674,13 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
       if (loadedItems.length > VIRTUALIZE_THRESHOLD) {
         renderVirtualizedWindow(true);
       } else if (isInitial) {
-        grid.innerHTML = loadedItems.map(renderContentCard).join('');
+        grid.innerHTML = loadedItems.map((it, idx) => renderExploreCard(it, idx)).join('');
       } else if (freshItems.length > 0) {
-        grid.insertAdjacentHTML('beforeend', freshItems.map(renderContentCard).join(''));
+        const startOffset = loadedItems.length - freshItems.length;
+        grid.insertAdjacentHTML(
+          'beforeend',
+          freshItems.map((it, i) => renderExploreCard(it, startOffset + i)).join('')
+        );
       }
 
       renderFeedFooter('');
@@ -1778,6 +1837,16 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
     }
   };
 
+  let searchDebounceTimer = null;
+  const origCleanupExplore = activeExploreCleanup;
+  activeExploreCleanup = () => {
+    if (searchDebounceTimer) {
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = null;
+    }
+    origCleanupExplore?.();
+  };
+
   // Track search result clicks for logged-in personalization history
   grid.addEventListener('click', (e) => {
     const card = e.target.closest('article[data-content-id]');
@@ -1792,12 +1861,16 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
     }
   });
 
-  cleanupExploreSmartSearch = attachSmartSearch({
+  cleanupExploreSmartSearch = attachLazySmartSearch({
     formEl: exFilterForm,
     inputEl: exQInput,
     dropdownAlign: 'left',
     minDropdownWidthClass: 'w-full',
     onSelectQuery: (qText) => {
+      if (searchDebounceTimer) {
+        clearTimeout(searchDebounceTimer);
+        searchDebounceTimer = null;
+      }
       state.q = qText;
       if (qText && state.sort === 'latest') {
         state.sort = 'relevant';
@@ -1811,8 +1884,28 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
     },
   });
 
+  exQInput?.addEventListener('input', () => {
+    if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(() => {
+      searchDebounceTimer = null;
+      const nextQ = exQInput.value.trim();
+      if (nextQ === state.q) return;
+      state.q = nextQ;
+      state.sort = nextQ ? 'relevant' : 'latest';
+      const sortEl = document.getElementById('ex-sort');
+      if (sortEl) sortEl.value = state.sort;
+      updateFilterActiveDot();
+      syncExploreHashUrl();
+      resetAndFetch();
+    }, 320);
+  });
+
   exFilterForm?.addEventListener('submit', (e) => {
     e.preventDefault();
+    if (searchDebounceTimer) {
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = null;
+    }
     state.q = exQInput?.value.trim() || '';
     state.category = document.getElementById('ex-category')?.value || '';
     state.subject = document.getElementById('ex-subject')?.value || '';

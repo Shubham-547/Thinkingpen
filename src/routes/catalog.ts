@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Router } from 'express';
-import { and, asc, count, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { getCachedAdminSettingsMap } from '../db/bootstrap.ts';
 import {
@@ -101,7 +101,11 @@ async function buildHomeCatalogPayload() {
     creatorAvatar: users.avatarUrl,
   };
 
-  const activeApproved = and(eq(contents.status, 'approved'), isNull(contents.deletedAt));
+  const activeApproved = and(
+    eq(contents.status, 'approved'),
+    isNull(contents.deletedAt),
+    eq(contents.visibility, 'public')
+  );
 
   const [settings, categoryRows, approvedCounts, trending, countsRow] = await Promise.all([
     getCachedAdminSettingsMap(),
@@ -122,7 +126,7 @@ async function buildHomeCatalogPayload() {
       .limit(4),
     db.execute(sql`
       SELECT
-        (SELECT COUNT(*)::int FROM contents WHERE status = 'approved' AND deleted_at IS NULL) AS published_works,
+        (SELECT COUNT(*)::int FROM contents WHERE status = 'approved' AND deleted_at IS NULL AND visibility = 'public') AS published_works,
         (SELECT COUNT(*)::int FROM creator_profiles) AS active_creators,
         (SELECT COUNT(*)::int FROM users) AS registered_members
     `),
@@ -200,7 +204,7 @@ router.get('/categories', optionalAuth, async (_req, res) => {
         db
           .select({ categoryId: contents.categoryId, total: count() })
           .from(contents)
-          .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt)))
+          .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt), eq(contents.visibility, 'public')))
           .groupBy(contents.categoryId),
       ]);
 
@@ -312,7 +316,10 @@ router.get('/contents', optionalAuth, async (req: AuthRequest, res) => {
         });
       }
 
-      res.setHeader('Cache-Control', 'private, max-age=10');
+      res.setHeader(
+        'Cache-Control',
+        req.user ? 'private, max-age=10' : 'public, max-age=15, stale-while-revalidate=30'
+      );
       return res.json({
         ...smart,
         nextCursor: smart.hasMore ? `off:${offset + smart.items.length}` : null,
@@ -327,11 +334,16 @@ router.get('/contents', optionalAuth, async (req: AuthRequest, res) => {
     const cursor = cursorRaw ? decodeFeedCursor(cursorRaw) : null;
     const includeTotal = !cursor || req.query.includeTotal === '1';
 
-    // Cache non-search feed pages briefly with single-flight deduplication
-    const cacheKey = `catalog:feed:${categorySlug}:${subjectSlug}:${contentType}:${language}:${pricing}:${sort}:${limit}:${cursorRaw || 'first'}`;
+    // Cache non-search feed pages briefly with single-flight deduplication (segmented by auth visibility tier)
+    const authTier = req.user ? 'auth' : 'guest';
+    const cacheKey = `catalog:feed:${authTier}:${categorySlug}:${subjectSlug}:${contentType}:${language}:${pricing}:${sort}:${limit}:${cursorRaw || 'first'}`;
 
     const computeFeed = async () => {
-      const conditions = [eq(contents.status, 'approved'), isNull(contents.deletedAt)];
+      const conditions = [
+        eq(contents.status, 'approved'),
+        isNull(contents.deletedAt),
+        req.user ? ne(contents.visibility, 'private') : eq(contents.visibility, 'public'),
+      ];
 
       if (categorySlug || subjectSlug) {
         const taxonomyMap = await getOrCompute('catalog:taxonomy_slug_map_v1', 300_000, async () => {
@@ -366,20 +378,57 @@ router.get('/contents', optionalAuth, async (req: AuthRequest, res) => {
       }
 
       if (contentType) {
+        const typeAliasMap: Record<string, string[]> = {
+          Notes: ['Notes', 'Educational Notes', 'Study Material'],
+          'Educational Notes': ['Educational Notes', 'Notes'],
+          'PDF / Documents': ['PDF / Documents', 'PDF Document'],
+          'PDF Document': ['PDF Document', 'PDF / Documents'],
+          Articles: ['Articles', 'Article'],
+          Article: ['Article', 'Articles'],
+          'E-books': ['E-books', 'E-book'],
+          'E-book': ['E-book', 'E-books'],
+          'Video Lectures': [
+            'Video Lectures',
+            'Video Lecture',
+            'YouTube Video',
+            'YouTube Playlist',
+            'Recorded Class',
+          ],
+          'Video Lecture': ['Video Lecture', 'Video Lectures'],
+          'Online Tutorials': ['Online Tutorials', 'Online Course', 'Tutorial'],
+          'Research Papers': ['Research Papers', 'Research Paper'],
+          'Research Paper': ['Research Paper', 'Research Papers'],
+          Poems: ['Poems', 'Poem'],
+          Poem: ['Poem', 'Poems'],
+          Stories: ['Stories', 'Story'],
+          Story: ['Story', 'Stories'],
+        };
         if (contentType === 'PoemsAndStories') {
-          conditions.push(inArray(contents.contentType, ['Poems', 'Stories']));
+          conditions.push(inArray(contents.contentType, ['Poems', 'Poem', 'Stories', 'Story']));
         } else if (contentType === 'StudyMaterials') {
           conditions.push(
             inArray(contents.contentType, [
               'Notes',
+              'Educational Notes',
+              'Study Material',
               'PDF / Documents',
+              'PDF Document',
               'E-books',
+              'E-book',
               'Online Tutorials',
+              'Online Course',
+              'Tutorial',
               'Research Papers',
+              'Research Paper',
             ])
           );
         } else {
-          conditions.push(eq(contents.contentType, contentType));
+          const mapped = typeAliasMap[contentType];
+          if (mapped) {
+            conditions.push(inArray(contents.contentType, mapped));
+          } else {
+            conditions.push(eq(contents.contentType, contentType));
+          }
         }
       }
 
@@ -660,6 +709,7 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
               and(
                 eq(contents.status, 'approved'),
                 isNull(contents.deletedAt),
+                eq(contents.visibility, 'public'),
                 item.categoryId ? eq(contents.categoryId, item.categoryId) : sql`true`,
                 sql`${contents.id} != ${item.id}`
               )
@@ -691,6 +741,15 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
 
     if ((item.status !== 'approved' || item.deletedAt) && !isOwner && !isAdmin) {
       return res.status(404).json({ error: 'Publication is not currently available.' });
+    }
+    if (item.visibility === 'private' && !isOwner && !isAdmin) {
+      return res.status(404).json({ error: 'Publication not found.' });
+    }
+    if (item.visibility === 'members' && !req.user && !isOwner && !isAdmin) {
+      return res.status(401).json({
+        error: 'This publication is exclusive to registered ScholarPress members. Please sign in to view.',
+        membersOnly: true,
+      });
     }
 
     // Non-blocking batched view increment + timestamped telemetry (flushed in bulk every 5s; zero write lock on GET)
@@ -887,6 +946,7 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
         authorName: customAuthor || null,
         publisherName: (item.publisherName || '').trim() || null,
         shortDescription: item.shortDescription,
+        detailedDescriptionHtml: hasAccess ? item.detailedDescriptionHtml : null,
         bodyHtml: hasAccess ? item.bodyHtml : null,
         previewHtml: null,
         coverImageUrl: resolvePublicCoverUrl(item.id, item.coverImageUrl),
@@ -915,9 +975,13 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
         publishedAt: item.publishedAt,
         createdAt: item.createdAt,
         tags: tagsRows.map((t) => t.tag),
+        visibility: item.visibility,
+        allowDownload: item.allowDownload,
+        allowComments: item.allowComments,
+        allowReviews: item.allowReviews,
         hasAccess,
         hasPurchased,
-        canReview: isAuthenticated && (item.isFree || hasPurchased),
+        canReview: isAuthenticated && item.allowReviews !== false && (item.isFree || hasPurchased),
       },
       creator: {
         id: item.creatorId,
@@ -978,15 +1042,23 @@ router.get('/files/:fileId', optionalAuth, async (req: AuthRequest, res) => {
     const isAdmin = req.user?.role === 'admin';
     const isCoverFile = file.fileType === 'cover';
 
-    // SECURITY FIX: Prevent non-owners/non-admins from enumerating files of unpublished/deleted content
+    // SECURITY FIX: Prevent non-owners/non-admins from enumerating files of unpublished/deleted/private content
     if ((content.status !== 'approved' || Boolean(content.deletedAt)) && !isOwner && !isAdmin) {
       return res.status(404).json({ error: 'File not found.' });
     }
+    if (content.visibility === 'private' && !isOwner && !isAdmin) {
+      return res.status(404).json({ error: 'File not found.' });
+    }
 
-    // Strict server-side auth gate: guests may ONLY fetch approved cover thumbnails, never study files/media
+    // Strict server-side auth gate: guests may ONLY fetch approved public cover thumbnails, never study files/media
     if (!isCoverFile && !req.user) {
       return res.status(401).json({
         error: 'Authentication required. Please sign up or log in to access files and media.',
+      });
+    }
+    if (content.visibility === 'members' && !req.user && !isOwner && !isAdmin) {
+      return res.status(401).json({
+        error: 'Members-only content. Please sign in to access this file.',
       });
     }
 
@@ -1019,6 +1091,11 @@ router.get('/files/:fileId', optionalAuth, async (req: AuthRequest, res) => {
     }
 
     const isDownload = req.query.download === '1';
+    if (isDownload && !isCoverFile && content.allowDownload === false && !isOwner && !isAdmin) {
+      return res.status(403).json({
+        error: 'Downloads have been disabled by the creator for this publication.',
+      });
+    }
     const shouldTrackDownload =
       isDownload &&
       !isCoverFile &&
@@ -1197,6 +1274,7 @@ router.get('/covers/:id', optionalAuth, async (req: AuthRequest, res) => {
           id: contents.id,
           creatorId: contents.creatorId,
           status: contents.status,
+          visibility: contents.visibility,
           deletedAt: contents.deletedAt,
           coverImageUrl: contents.coverImageUrl,
         })
@@ -1210,7 +1288,7 @@ router.get('/covers/:id', optionalAuth, async (req: AuthRequest, res) => {
 
       const isOwner = req.user?.id === row.creatorId;
       const isAdmin = req.user?.role === 'admin';
-      isPublicApproved = row.status === 'approved' && !row.deletedAt;
+      isPublicApproved = row.status === 'approved' && !row.deletedAt && row.visibility !== 'private';
 
       if (!isPublicApproved && !isOwner && !isAdmin) {
         return res.status(404).json({ error: 'Cover image not found.' });
@@ -1420,7 +1498,7 @@ router.get('/creators', optionalAuth, async (req: AuthRequest, res) => {
         db
           .select({ creatorId: contents.creatorId, total: count() })
           .from(contents)
-          .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt)))
+          .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt), eq(contents.visibility, 'public')))
           .groupBy(contents.creatorId),
       ]);
       const countMap = new Map(counts.map((c) => [c.creatorId, Number(c.total)]));
@@ -1498,7 +1576,8 @@ router.get('/creators/:id', optionalAuth, async (req: AuthRequest, res) => {
           and(
             eq(contents.creatorId, creatorId),
             eq(contents.status, 'approved'),
-            isNull(contents.deletedAt)
+            isNull(contents.deletedAt),
+            req.user ? ne(contents.visibility, 'private') : eq(contents.visibility, 'public')
           )
         )
         .orderBy(desc(contents.publishedAt))
@@ -1528,6 +1607,10 @@ router.get('/creators/:id', optionalAuth, async (req: AuthRequest, res) => {
       creatorName: (w.authorName || '').trim() || fallbackName,
     }));
 
+    res.setHeader(
+      'Cache-Control',
+      req.user ? 'private, no-cache' : 'public, max-age=20, stale-while-revalidate=60'
+    );
     return res.json({
       creator: {
         ...creator,

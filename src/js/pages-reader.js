@@ -15,14 +15,25 @@ import {
   store,
   updatePageSeo,
 } from './api.js';
-import { clearTrackedContent, setTrackedContent } from './tracker.js';
+
+let trackerModPromise = null;
+let trackerModResolved = null;
+function loadTrackerMod() {
+  if (!trackerModPromise) {
+    trackerModPromise = import('./tracker.js').then((mod) => {
+      trackerModResolved = mod;
+      return mod;
+    });
+  }
+  return trackerModPromise;
+}
 
 let activeScrollHandler = null;
 let activeProtectionCleanup = null;
 let activeVideoProgressCleanup = null;
 
 export function cleanupReaderProgress() {
-  clearTrackedContent();
+  trackerModResolved?.clearTrackedContent?.();
   if (activeScrollHandler) {
     window.removeEventListener('scroll', activeScrollHandler);
     activeScrollHandler = null;
@@ -56,7 +67,13 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
     const authToken = await getAuthToken();
     if (isStale() || !container.isConnected) return;
 
-    setTrackedContent(c.id, c.title);
+    loadTrackerMod()
+      .then((m) => {
+        if (!isStale() && container.isConnected) {
+          m.setTrackedContent(c.id, c.title);
+        }
+      })
+      .catch(() => {});
     updatePageSeo({
       title: `${c.title} | ScholarPress`,
       description: (c.shortDescription || '').slice(0, 160),
@@ -101,6 +118,10 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
     const videoFiles = files.filter((f) => f.fileType === 'video');
     const imageFiles = files.filter((f) => f.fileType === 'image');
     const docFiles = files.filter((f) => f.fileType === 'document');
+    const linkFiles = files.filter((f) => f.fileType === 'link');
+    const allowDownload = c.allowDownload !== false;
+    const allowComments = c.allowComments !== false;
+    const allowReviews = c.allowReviews !== false;
     const displayAuthorName = (c.authorName && c.authorName.trim()) || creator.name;
     const isPaidContent = !c.isFree && Number(c.priceInr) > 0;
     const viewerWatermark = isPaidContent
@@ -156,6 +177,8 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
                   <span>${esc(c.language)}</span>
                   <span aria-hidden="true">·</span>
                   <span class="tabular-nums">${c.durationSeconds ? esc(formatDurationShort(c.durationSeconds)) : `${c.readingTimeMins} min read`}</span>
+                  ${c.visibility === 'members' ? `<span aria-hidden="true">·</span><span class="font-medium text-[#5a1fd8] dark:text-sky-400">Members Only</span>` : ''}
+                  ${c.visibility === 'private' ? `<span aria-hidden="true">·</span><span class="font-medium text-amber-700 dark:text-amber-400">Private (Creator Preview)</span>` : ''}
                 </div>
                 ${
                   c.chapter || c.topic
@@ -285,21 +308,58 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
                                     resolved?.provider === 'YouTube' && resolved?.videoId
                                       ? `data-yt-video-id="${esc(resolved.videoId)}"`
                                       : '';
+                                  const isYouTubeFacade =
+                                    resolved?.provider === 'YouTube' &&
+                                    (Boolean(resolved.videoId) || Boolean(resolved.isPlaylist));
+                                  const posterUrl =
+                                    c.coverImageUrl ||
+                                    (resolved?.videoId
+                                      ? `https://i.ytimg.com/vi/${encodeURIComponent(resolved.videoId)}/hqdefault.jpg`
+                                      : '');
+                                  const videoLabel = vf.originalName || c.title;
                                   return `<div class="space-y-2.5">
-                                      <div class="relative aspect-video w-full rounded-xl overflow-hidden bg-black border border-slate-200 dark:border-slate-800 shadow-sm">
-                                        <iframe
-                                          id="sp-yt-player-${vIdx}"
-                                          ${ytVidAttr}
-                                          src="${esc(embedSrc)}"
-                                          title="${esc(vf.originalName || c.title)}"
-                                          class="w-full h-full border-0"
-                                          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                                          referrerpolicy="strict-origin-when-cross-origin"
-                                          allowfullscreen
-                                        ></iframe>
+                                      <div class="relative aspect-video w-full rounded-xl overflow-hidden bg-slate-950 border border-slate-200 dark:border-slate-800 shadow-sm" data-yt-facade-container="${vIdx}">
+                                        ${
+                                          isYouTubeFacade
+                                            ? `<button
+                                                type="button"
+                                                id="sp-yt-facade-${vIdx}"
+                                                class="sp-yt-facade-btn group relative w-full h-full block text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                                                data-yt-idx="${vIdx}"
+                                                data-yt-embed="${esc(embedSrc)}"
+                                                data-yt-title="${esc(videoLabel)}"
+                                                ${ytVidAttr}
+                                                aria-label="Play video lecture: ${esc(videoLabel)}"
+                                              >
+                                                ${
+                                                  posterUrl
+                                                    ? `<img src="${esc(posterUrl)}" alt="${esc(videoLabel)}" ${vIdx === 0 ? 'loading="eager" fetchpriority="high" decoding="sync"' : 'loading="lazy" decoding="async"'} class="w-full h-full object-cover opacity-90 group-hover:opacity-100 group-hover:scale-[1.01] transition-all duration-200" />`
+                                                    : `<div class="w-full h-full bg-gradient-to-br from-[#0F2547] to-[#1B3B6F]"></div>`
+                                                }
+                                                <span class="absolute inset-0 bg-gradient-to-t from-black/70 via-black/25 to-black/10 flex flex-col items-center justify-center gap-3 p-4">
+                                                  <span class="w-16 h-16 sm:w-[68px] sm:h-[68px] rounded-full bg-[#0F2547]/95 group-hover:bg-[#1B3B6F] border-2 border-white/80 text-white flex items-center justify-center shadow-xl transition-transform group-hover:scale-105">
+                                                    <svg class="w-7 h-7 translate-x-0.5" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+                                                  </span>
+                                                  <span class="px-3 py-1 rounded-md bg-black/75 text-white text-xs font-semibold tracking-wide">
+                                                    Play Lecture Video${c.durationSeconds ? ` · ${esc(formatDurationShort(c.durationSeconds))}` : ''}
+                                                  </span>
+                                                </span>
+                                              </button>`
+                                            : `<iframe
+                                                id="sp-yt-player-${vIdx}"
+                                                ${ytVidAttr}
+                                                src="${esc(embedSrc)}"
+                                                title="${esc(videoLabel)}"
+                                                loading="lazy"
+                                                class="w-full h-full border-0"
+                                                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                                                referrerpolicy="strict-origin-when-cross-origin"
+                                                allowfullscreen
+                                              ></iframe>`
+                                        }
                                       </div>
                                       <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                                        <span class="truncate">${esc(vf.originalName || c.title)}</span>
+                                        <span class="truncate">${esc(videoLabel)}</span>
                                         ${
                                           isPaidContent
                                             ? `<span class="text-[11px] font-medium text-amber-700 dark:text-amber-400 whitespace-nowrap shrink-0">Protected Playback</span>`
@@ -352,21 +412,26 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
                               </div>
                             </div>
                             ${pdfFiles
-                              .map(
-                                (pf) => `<div class="space-y-3">
+                              .map((pf) => {
+                                const pdfFullUrl = `${withAuthParam(pf.accessUrl)}${isPaidContent ? '#toolbar=0&navpanes=0' : '#toolbar=1'}`;
+                                const deferPdfAttr =
+                                  videoFiles.length === 0
+                                    ? `data-pdf-src="${esc(pdfFullUrl)}"`
+                                    : `src="${esc(pdfFullUrl)}" loading="lazy"`;
+                                return `<div class="space-y-3">
                                   <div class="relative overflow-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 h-[380px] sm:h-[520px] lg:h-[600px]">
-                                    <iframe id="pdf-viewer-frame" src="${esc(withAuthParam(pf.accessUrl))}${isPaidContent ? '#toolbar=0&navpanes=0' : '#toolbar=1'}" class="w-full h-full transition-transform origin-top-left" title="${esc(pf.originalName)}"></iframe>
+                                    <iframe id="pdf-viewer-frame" ${deferPdfAttr} class="w-full h-full transition-transform origin-top-left" title="${esc(pf.originalName)}"></iframe>
                                   </div>
                                   <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                                     <span class="truncate">${esc(pf.originalName)} · ${formatBytes(pf.sizeBytes)}</span>
                                     ${
-                                      isPaidContent
-                                        ? `<span class="text-[11px] font-medium text-amber-700 dark:text-amber-400 whitespace-nowrap shrink-0">Protected View · Download Disabled</span>`
+                                      isPaidContent || !allowDownload
+                                        ? `<span class="text-[11px] font-medium text-amber-700 dark:text-amber-400 whitespace-nowrap shrink-0">${!allowDownload ? 'Downloads Disabled by Creator' : 'Protected View · Download Disabled'}</span>`
                                         : `<a href="${esc(withAuthParam(`${pf.accessUrl}${pf.accessUrl.includes('?') ? '&' : '?'}download=1`))}" class="font-semibold text-[#0F2547] dark:text-sky-400 hover:underline whitespace-nowrap shrink-0">Download PDF</a>`
                                     }
                                   </div>
-                                </div>`
-                              )
+                                </div>`;
+                              })
                               .join('')}
                           </section>`
                         : ''
@@ -385,9 +450,10 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
                                 .map((imgFile, i) => {
                                   const imgFullSrc = withAuthParam(imgFile.accessUrl);
                                   const imgThumbSrc = withThumbWidth(imgFile.accessUrl, 480);
-                                  const dlUrl = isPaidContent
-                                    ? ''
-                                    : withAuthParam(`${imgFile.accessUrl}${imgFile.accessUrl.includes('?') ? '&' : '?'}download=1`);
+                                  const dlUrl =
+                                    isPaidContent || !allowDownload
+                                      ? ''
+                                      : withAuthParam(`${imgFile.accessUrl}${imgFile.accessUrl.includes('?') ? '&' : '?'}download=1`);
                                   return `
                                     <button type="button" data-gallery-src="${esc(imgFullSrc)}" data-gallery-name="${esc(imgFile.originalName)}" data-gallery-dl="${esc(dlUrl)}" class="rd-gallery-item group text-left rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B1120] hover:border-[#0F2547] dark:hover:border-sky-400 transition-colors">
                                       <div class="aspect-[4/3] w-full overflow-hidden bg-slate-100 dark:bg-slate-900">
@@ -405,22 +471,60 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
 
                     <!-- Unlocked Main Body -->
                     <section class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-10">
+                      ${
+                        c.detailedDescriptionHtml
+                          ? `<div class="mb-6 pb-6 border-b border-slate-100 dark:border-slate-800 space-y-2">
+                              <div class="text-xs font-semibold uppercase tracking-wider text-slate-400">Detailed Overview</div>
+                              <div class="reading-prose text-sm sm:text-base">${c.detailedDescriptionHtml}</div>
+                            </div>`
+                          : ''
+                      }
                       <div class="reading-prose">${processedBody || '<p>No inline text content attached; see media or PDF files above.</p>'}</div>
 
                       ${
                         docFiles.length
                           ? `<div class="mt-8 pt-6 border-t border-slate-200 dark:border-slate-800">
-                              <h3 class="text-sm font-semibold text-slate-900 dark:text-white mb-3">Attached Study Files</h3>
+                              <div class="flex items-center justify-between gap-2 mb-3">
+                                <h3 class="text-sm font-semibold text-slate-900 dark:text-white">Attached Study Files</h3>
+                                ${!allowDownload ? `<span class="text-[11px] font-medium text-amber-700 dark:text-amber-400">Downloads disabled by creator</span>` : ''}
+                              </div>
                               <div class="space-y-2">
                                 ${docFiles
                                   .map(
                                     (df) => `
-                                  <div class="flex items-center justify-between p-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs">
-                                    <span>${esc(df.originalName)} (${formatBytes(df.sizeBytes)})</span>
-                                    <a href="${esc(withAuthParam(`${df.accessUrl}${df.accessUrl.includes('?') ? '&' : '?'}download=1`))}" class="font-semibold text-[#0F2547] dark:text-sky-400 hover:underline">Download</a>
+                                  <div class="flex items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs">
+                                    <span class="truncate">${esc(df.originalName)} (${formatBytes(df.sizeBytes)})</span>
+                                    ${
+                                      allowDownload
+                                        ? `<a href="${esc(withAuthParam(`${df.accessUrl}${df.accessUrl.includes('?') ? '&' : '?'}download=1`))}" class="font-semibold text-[#0F2547] dark:text-sky-400 hover:underline whitespace-nowrap shrink-0">Download</a>`
+                                        : `<span class="text-slate-400 whitespace-nowrap shrink-0">View Only</span>`
+                                    }
                                   </div>
                                 `
                                   )
+                                  .join('')}
+                              </div>
+                            </div>`
+                          : ''
+                      }
+
+                      ${
+                        linkFiles.length
+                          ? `<div class="mt-8 pt-6 border-t border-slate-200 dark:border-slate-800">
+                              <h3 class="text-sm font-semibold text-slate-900 dark:text-white mb-3">External Study References</h3>
+                              <div class="space-y-2">
+                                ${linkFiles
+                                  .map((lf) => {
+                                    const rawHref = String(lf.externalVideoUrl || '').trim();
+                                    const safeHref = /^https?:\/\//i.test(rawHref) ? rawHref : '';
+                                    if (!safeHref) return '';
+                                    return `
+                                      <div class="flex items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs">
+                                        <span class="truncate font-medium text-slate-800 dark:text-slate-200">${esc(lf.originalName || safeHref)}</span>
+                                        <a href="${esc(safeHref)}" target="_blank" rel="noopener noreferrer" class="font-semibold text-[#5a1fd8] dark:text-sky-400 hover:underline whitespace-nowrap shrink-0">Open Link ↗</a>
+                                      </div>
+                                    `;
+                                  })
                                   .join('')}
                               </div>
                             </div>`
@@ -464,6 +568,7 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
                                 videoFiles.length ? `${videoFiles.length} Video${videoFiles.length > 1 ? 's' : ''}` : '',
                                 pdfFiles.length ? `${pdfFiles.length} PDF` : '',
                                 docFiles.length ? `${docFiles.length} File` : '',
+                                linkFiles.length ? `${linkFiles.length} Link` : '',
                               ]
                                 .filter(Boolean)
                                 .join(' · ')})</p>`
@@ -502,7 +607,9 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
               </div>
 
               ${
-                c.canReview
+                !allowReviews
+                  ? `<p class="text-xs text-slate-500 mb-6">Reviews have been disabled by the creator for this publication.</p>`
+                  : c.canReview
                   ? `<form id="review-form" class="mb-8 p-5 rounded-xl bg-slate-50 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800 space-y-4">
                       <div class="flex flex-wrap items-center justify-between gap-3">
                         <span class="text-sm font-semibold text-slate-900 dark:text-white">Write your review</span>
@@ -556,7 +663,9 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
             <section class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-8">
               <h2 class="font-display text-2xl font-semibold text-slate-900 dark:text-white mb-5">Discussion &amp; Questions</h2>
               ${
-                store.user
+                !allowComments
+                  ? `<p class="text-xs text-slate-500 mb-6">Comments have been disabled by the creator for this publication.</p>`
+                  : store.user
                   ? `<form id="comment-form" class="mb-6 space-y-3">
                       <textarea id="comment-body" rows="3" required placeholder="Ask a question or leave a scholarly note..." class="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]"></textarea>
                       <button type="submit" class="px-4 py-2 text-xs font-semibold rounded-lg bg-[#0F2547] dark:bg-sky-500 text-white dark:text-slate-950">Post Comment</button>
@@ -564,7 +673,7 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
                   : `<p class="text-xs text-slate-500 mb-6"><a href="#/login" class="font-semibold text-[#0F2547] dark:text-sky-400 underline">Sign in</a> to participate in discussion.</p>`
               }
               <div id="comments-thread" class="space-y-4">
-                ${renderCommentsTree(data.comments || [])}
+                ${renderCommentsTree(data.comments || [], allowComments)}
               </div>
             </section>
           </div>
@@ -713,7 +822,7 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
     // Wire PDF Full Screen viewer modal
     document.getElementById('pdf-fullscreen-btn')?.addEventListener('click', () => {
       const frame = document.getElementById('pdf-viewer-frame');
-      const src = frame?.getAttribute('src');
+      const src = frame?.getAttribute('src') || frame?.dataset?.pdfSrc;
       if (!src) return;
       const wmBg = viewerWatermark ? buildWatermarkSvgUrl(viewerWatermark) : '';
       openModal({
@@ -760,6 +869,12 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
       const sideOpenBtn = document.getElementById('sidebar-open-content-btn');
       if (gate) gate.classList.add('hidden');
       if (bodyWrap) {
+        bodyWrap.querySelectorAll('iframe[data-pdf-src]').forEach((frame) => {
+          if (!frame.getAttribute('src') && frame.dataset.pdfSrc) {
+            frame.setAttribute('src', frame.dataset.pdfSrc);
+            frame.removeAttribute('data-pdf-src');
+          }
+        });
         bodyWrap.classList.remove('hidden');
         if (autoScroll) bodyWrap.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
@@ -1035,11 +1150,15 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
     loadReaderRecommendations(c.id, data.related || []);
   } catch (err) {
     if (isStale() || !container.isConnected) return;
+    const isMembersOnly = err?.status === 401 || Boolean(err?.data?.membersOnly);
     container.innerHTML = `
       <div class="max-w-3xl mx-auto px-4 py-16 text-center">
-        <h2 class="font-display text-2xl font-semibold mb-2">Publication unavailable</h2>
+        <h2 class="font-display text-2xl font-semibold mb-2 text-slate-900 dark:text-white">${isMembersOnly ? 'Members-Only Publication' : 'Publication unavailable'}</h2>
         <p class="text-sm text-slate-500 mb-6">${esc(err.message)}</p>
-        <a href="#/explore" class="px-4 py-2 text-xs font-semibold rounded-lg bg-[#0F2547] text-white">Return to Catalog</a>
+        <div class="flex flex-wrap items-center justify-center gap-3">
+          ${isMembersOnly ? `<a href="#/login" class="min-h-[42px] inline-flex items-center px-5 py-2 text-xs font-semibold rounded-lg bg-[#6D28D9] hover:bg-[#5B21B6] text-white">Sign In to View</a>` : ''}
+          <a href="#/explore" class="min-h-[42px] inline-flex items-center px-4 py-2 text-xs font-semibold rounded-lg bg-[#0F2547] text-white">Return to Catalog</a>
+        </div>
       </div>
     `;
   }
@@ -1182,14 +1301,26 @@ function attachVideoWatchTracking({ contentId, savedProgress, isLoggedIn }) {
     html5Video.addEventListener('ended', onEnded);
   }
 
-  // YouTube IFrame API tracking (non-blocking progressive enhancement)
-  const ytIframe = document.querySelector('iframe[id^="sp-yt-player-"][data-yt-video-id]');
-  if (ytIframe) {
+  // YouTube IFrame API tracking (deferred until facade activation for zero initial 3P script overhead)
+  let pendingSeekSec = null;
+  const initYouTubeTracking = (ytIframe) => {
+    if (!ytIframe || !ytIframe.dataset.ytVideoId) return;
     ensureYouTubeIframeApi().then((YT) => {
       if (cleanedUp || !YT || typeof YT.Player !== 'function' || !ytIframe.isConnected) return;
       try {
         ytPlayer = new YT.Player(ytIframe.id, {
           events: {
+            onReady: () => {
+              if (cleanedUp || !ytPlayer) return;
+              if (pendingSeekSec !== null) {
+                const target = pendingSeekSec;
+                pendingSeekSec = null;
+                try {
+                  ytPlayer.seekTo?.(target, true);
+                  ytPlayer.playVideo?.();
+                } catch {}
+              }
+            },
             onStateChange: (event) => {
               if (cleanedUp || !ytPlayer) return;
               const state = event.data;
@@ -1226,6 +1357,56 @@ function attachVideoWatchTracking({ contentId, savedProgress, isLoggedIn }) {
         });
       } catch {}
     });
+  };
+
+  const mountYouTubeFacade = (facadeBtn, seekSeconds = null) => {
+    if (!facadeBtn || !facadeBtn.isConnected) return null;
+    const containerEl = facadeBtn.parentElement;
+    if (!containerEl) return null;
+
+    const idx = facadeBtn.dataset.ytIdx || '0';
+    const rawEmbed = facadeBtn.dataset.ytEmbed || '';
+    const videoId = facadeBtn.dataset.ytVideoId || '';
+    const title = facadeBtn.dataset.ytTitle || 'Video Lecture';
+
+    let finalEmbedSrc = rawEmbed;
+    try {
+      const u = new URL(rawEmbed);
+      u.searchParams.set('autoplay', '1');
+      if (videoId) u.searchParams.set('enablejsapi', '1');
+      if (seekSeconds !== null && seekSeconds > 0) {
+        u.searchParams.set('start', String(Math.floor(seekSeconds)));
+      }
+      finalEmbedSrc = u.toString();
+    } catch {}
+
+    const iframe = document.createElement('iframe');
+    iframe.id = `sp-yt-player-${idx}`;
+    if (videoId) iframe.dataset.ytVideoId = videoId;
+    iframe.src = finalEmbedSrc;
+    iframe.title = title;
+    iframe.className = 'w-full h-full border-0';
+    iframe.allow =
+      'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share';
+    iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+    iframe.allowFullscreen = true;
+
+    containerEl.replaceChildren(iframe);
+    if (idx === '0' && videoId) {
+      initYouTubeTracking(iframe);
+    }
+    return iframe;
+  };
+
+  document.querySelectorAll('.sp-yt-facade-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      mountYouTubeFacade(btn, null);
+    });
+  });
+
+  const existingYtIframe = document.querySelector('iframe[id^="sp-yt-player-"][data-yt-video-id]');
+  if (existingYtIframe) {
+    initYouTubeTracking(existingYtIframe);
   }
 
   const seekAndPlay = (seconds) => {
@@ -1242,11 +1423,19 @@ function attachVideoWatchTracking({ contentId, savedProgress, isLoggedIn }) {
       } catch {}
       return;
     }
+    const primaryFacade = document.getElementById('sp-yt-facade-0');
+    if (primaryFacade) {
+      pendingSeekSec = target;
+      mountYouTubeFacade(primaryFacade, target);
+      return;
+    }
     if (ytPlayer && typeof ytPlayer.seekTo === 'function') {
       try {
         ytPlayer.seekTo(target, true);
         ytPlayer.playVideo?.();
       } catch {}
+    } else {
+      pendingSeekSec = target;
     }
   };
 
@@ -1416,7 +1605,7 @@ async function loadReaderRecommendations(contentId, fallbackRelated = []) {
   }
 }
 
-function renderCommentsTree(comments) {
+function renderCommentsTree(comments, allowReplies = true) {
   if (!comments.length) {
     return `<p class="text-sm text-slate-500">No comments yet. Start a thoughtful discussion.</p>`;
   }
@@ -1438,7 +1627,7 @@ function renderCommentsTree(comments) {
           <div class="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 mb-1.5">
             <span><strong class="text-slate-900 dark:text-white">${esc(c.userName)}</strong> · ${formatDate(c.createdAt)}</span>
             ${
-              store.user
+              store.user && allowReplies
                 ? `<button type="button" data-comment-id="${c.id}" class="reply-trigger-btn font-semibold text-[#1B3B6F] dark:text-sky-400 hover:underline">Reply</button>`
                 : ''
             }
