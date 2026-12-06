@@ -40,8 +40,10 @@ import {
 import {
   computeFileSha256,
   createPresignedObjectUrl,
+  deleteObjectFromStorage,
   enqueueThumbnailGeneration,
   getChunksRoot,
+  headObjectInStorage,
   isObjectStorageConfigured,
   optimizeEditorImageBuffer,
   resolvePublicAvatarUrl,
@@ -388,6 +390,30 @@ async function recordCreatorHistory(params: {
   }
 }
 
+async function deleteS3ObjectIfUnreferenced(
+  objectKey: string,
+  excludeCondition: ReturnType<typeof sql>
+): Promise<{ deleted: boolean; skipped?: boolean; error?: string }> {
+  const refRows = await db
+    .select({ value: count() })
+    .from(contentFiles)
+    .where(
+      and(
+        eq(contentFiles.storageProvider, 's3'),
+        eq(contentFiles.storageKey, objectKey),
+        excludeCondition
+      )
+    );
+  if (Number(refRows[0]?.value || 0) > 0) {
+    return { deleted: true, skipped: true };
+  }
+  const result = await deleteObjectFromStorage(objectKey);
+  if (!result.deleted) {
+    return { deleted: false, error: result.error || `Object deletion failed (${result.status})` };
+  }
+  return { deleted: true };
+}
+
 export async function purgeExpiredDeletedContents(): Promise<number> {
   try {
     const now = new Date();
@@ -431,6 +457,27 @@ export async function purgeExpiredDeletedContents(): Promise<number> {
       }
 
       const files = filesByContentId.get(item.id) || [];
+      const uniqueS3Keys = Array.from(
+        new Set(
+          files
+            .filter((f) => f.storageProvider === 's3' && Boolean(f.storageKey))
+            .map((f) => f.storageKey as string)
+        )
+      );
+
+      let s3DeleteFailed = false;
+      for (const objectKey of uniqueS3Keys) {
+        const s3Res = await deleteS3ObjectIfUnreferenced(objectKey, sql`${contentFiles.contentId} <> ${item.id}`);
+        if (!s3Res.deleted) {
+          console.warn(`Auto-purge skipped content ${item.id}; S3 cleanup failed:`, s3Res.error);
+          s3DeleteFailed = true;
+          break;
+        }
+      }
+      if (s3DeleteFailed) {
+        continue;
+      }
+
       for (const f of files) {
         if (f.storageProvider === 'local' && f.storagePath && f.storagePath !== 'external') {
           const refRows = await db
@@ -4103,6 +4150,22 @@ router.delete('/contents/:id/permanent', requireAuth, requireCreator, async (req
     }
 
     const files = await db.select().from(contentFiles).where(eq(contentFiles.contentId, id));
+    const uniqueS3Keys = Array.from(
+      new Set(
+        files
+          .filter((f) => f.storageProvider === 's3' && Boolean(f.storageKey))
+          .map((f) => f.storageKey as string)
+      )
+    );
+    for (const objectKey of uniqueS3Keys) {
+      const s3Res = await deleteS3ObjectIfUnreferenced(objectKey, sql`${contentFiles.contentId} <> ${id}`);
+      if (!s3Res.deleted) {
+        return res.status(502).json({
+          error: 'Unable to delete one or more cloud storage files. Please try again.',
+        });
+      }
+    }
+
     for (const f of files) {
       if (f.storageProvider === 'local' && f.storagePath && f.storagePath !== 'external') {
         const refRows = await db
@@ -4265,6 +4328,43 @@ router.post('/uploads/complete', requireAuth, requireCreator, async (req: AuthRe
       return res.status(403).json({ error: 'Cannot modify files while submission is Under Review.' });
     }
 
+    if (!isObjectStorageConfigured()) {
+      return res.status(503).json({ error: 'Object storage is not configured.' });
+    }
+
+    const [existingKeyRow] = await db
+      .select()
+      .from(contentFiles)
+      .where(and(eq(contentFiles.contentId, contentId), eq(contentFiles.storageKey, objectKey)))
+      .limit(1);
+    if (existingKeyRow) {
+      if (req.body?.setAsCover) {
+        await db
+          .update(contents)
+          .set({ coverImageUrl: `/api/catalog/files/${existingKeyRow.id}`, updatedAt: new Date() })
+          .where(eq(contents.id, contentId));
+        invalidateCatalogCache();
+      }
+      return res.status(200).json({
+        duplicate: true,
+        file: withCreatorFileAccessUrl(existingKeyRow, req.user!.id),
+      });
+    }
+
+    const head = await headObjectInStorage(objectKey);
+    if (!head.exists) {
+      return res.status(400).json({
+        error: 'Uploaded file could not be verified in object storage. Please retry the upload.',
+      });
+    }
+    if (head.contentLength !== null && (head.contentLength <= 0 || head.contentLength > rule.maxBytes)) {
+      await deleteObjectFromStorage(objectKey).catch(() => {});
+      return res.status(400).json({
+        error: `Uploaded file size exceeds allowed limit for ${mimeType}.`,
+      });
+    }
+
+    const verifiedSizeBytes = head.contentLength !== null ? head.contentLength : sizeBytes;
     const setAsCover = Boolean(req.body?.setAsCover);
     const isPreview = Boolean(req.body?.isPreview) || setAsCover || rule.fileType === 'cover';
 
@@ -4279,10 +4379,10 @@ router.post('/uploads/complete', requireAuth, requireCreator, async (req: AuthRe
         storageKey: objectKey,
         sha256Hash,
         mimeType,
-        sizeBytes,
+        sizeBytes: verifiedSizeBytes,
         isPreview,
         scanStatus: 'clean',
-        scanDetails: 'Verified presigned upload',
+        scanDetails: 'Verified presigned Tigris/S3 object upload',
       })
       .returning();
 
@@ -4811,7 +4911,14 @@ router.delete('/files/:fileId', requireAuth, requireCreator, async (req: AuthReq
       return res.status(403).json({ error: 'Cannot modify files while submission is Under Review.' });
     }
 
-    if (file.storageProvider === 'local' && file.storagePath && file.storagePath !== 'external') {
+    if (file.storageProvider === 's3' && file.storageKey) {
+      const s3Res = await deleteS3ObjectIfUnreferenced(file.storageKey, sql`${contentFiles.id} <> ${fileId}`);
+      if (!s3Res.deleted) {
+        return res.status(502).json({
+          error: 'Unable to remove file from cloud storage. Please try again.',
+        });
+      }
+    } else if (file.storageProvider === 'local' && file.storagePath && file.storagePath !== 'external') {
       const refRows = await db
         .select({ value: count() })
         .from(contentFiles)

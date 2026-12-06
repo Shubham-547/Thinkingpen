@@ -50,8 +50,26 @@ import {
   type AuthRequest,
 } from '../middleware/auth.ts';
 import { invalidateUserSignalsCache } from '../lib/search-engine.ts';
+import { invalidateCatalogCache } from '../lib/cache.ts';
 
 const router = Router();
+
+function formatEmailDeliveryFailureMessage(fallbackMsg: string): string {
+  const code = getMailStatus().lastDeliveryErrorCode;
+  if (code === 'SMTP_AUTH_535') {
+    return 'Email service authentication failed (SMTP credentials rejected). Update SMTP_USER/SMTP_PASS with a valid App Password or configure BREVO_API_KEY / RESEND_API_KEY.';
+  }
+  if (code === 'SMTP_TIMEOUT' || code === 'SMTP_CONN_REFUSED') {
+    return 'Email server connection timed out. Outbound SMTP may be blocked or unreachable — configure BREVO_API_KEY or RESEND_API_KEY (HTTPS API) or check SMTP settings.';
+  }
+  if (code === 'BREVO_WRONG_KEY_TYPE_XSMTPSIB') {
+    return 'BREVO_API_KEY appears to be an SMTP password instead of a Brevo REST API key. Generate a REST API key under Brevo SMTP & API settings.';
+  }
+  if (code && code.startsWith('BREVO_HTTP_')) {
+    return `Brevo email API rejected the request (${code}). Verify BREVO_API_KEY and sender verification settings.`;
+  }
+  return fallbackMsg;
+}
 
 async function buildUserEnvelope(userId: number) {
   const [userRows, profileRows, creatorProfileRows, walletRows, unreadRows, purchaseRows] = await Promise.all([
@@ -443,9 +461,11 @@ router.post('/signup/initiate', async (req, res) => {
     if (!emailResult.sent) {
       await db.delete(pendingSignups).where(eq(pendingSignups.id, createdPending.id));
       return res.status(503).json({
-        error:
-          'Unable to send verification OTP email right now. Please check your email server configuration and try again.',
+        error: formatEmailDeliveryFailureMessage(
+          'Unable to send verification OTP email right now. Please check your email server configuration and try again.'
+        ),
         emailDeliveryError: true,
+        deliveryErrorCode: getMailStatus().lastDeliveryErrorCode,
       });
     }
 
@@ -889,8 +909,11 @@ router.post('/otp/resend', async (req, res) => {
 
     if (!emailResult.sent) {
       return res.status(503).json({
-        error: 'Unable to deliver new OTP email right now. Please try again shortly.',
+        error: formatEmailDeliveryFailureMessage(
+          'Unable to deliver new OTP email right now. Please try again shortly.'
+        ),
         emailDeliveryError: true,
+        deliveryErrorCode: getMailStatus().lastDeliveryErrorCode,
       });
     }
 
@@ -1151,8 +1174,11 @@ router.post('/forgot-password', async (req, res) => {
       console.error('Forgot password email send failed:', emailResult.provider, emailResult.note);
       await db.delete(passwordResetTokens).where(eq(passwordResetTokens.id, createdRow.id));
       return res.status(503).json({
-        error: 'Unable to send the password reset email right now. Please try again shortly.',
+        error: formatEmailDeliveryFailureMessage(
+          'Unable to send the password reset email right now. Please try again shortly.'
+        ),
         emailDeliveryError: true,
+        deliveryErrorCode: getMailStatus().lastDeliveryErrorCode,
       });
     }
 
@@ -1552,6 +1578,7 @@ router.post('/become-creator', requireAuth, async (req: AuthRequest, res) => {
       link: '#/creator',
     });
 
+    invalidateCatalogCache();
     const envelope = await buildUserEnvelope(req.user!.id);
     return res.json({ user: envelope, message: 'Creator account activated.' });
   } catch (error) {
@@ -1599,6 +1626,8 @@ router.post('/bootstrap-admin', requireAuth, async (req: AuthRequest, res) => {
       ipAddress: req.ip || null,
     });
 
+    invalidateUserAuthCache(req.user!.id, req.user!.email);
+    invalidateCatalogCache();
     const envelope = await buildUserEnvelope(req.user!.id);
     return res.json({ user: envelope, message: 'Administrator access configured.' });
   } catch (error) {
@@ -1709,6 +1738,7 @@ router.put('/profile', requireAuth, async (req: AuthRequest, res) => {
         .where(eq(creatorProfiles.userId, req.user!.id));
     }
 
+    invalidateCatalogCache();
     const envelope = await buildUserEnvelope(req.user!.id);
     return res.json({ user: envelope, message: 'Profile saved successfully.' });
   } catch (error) {

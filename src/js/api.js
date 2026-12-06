@@ -180,7 +180,11 @@ export async function apiFetch(url, options = {}) {
     }
 
     if (!res.ok) {
-      const err = new Error(data.error || `Request failed (${res.status})`);
+      const fallbackMsg =
+        res.status === 403
+          ? 'Request blocked (403). Please refresh the page or check your account status.'
+          : `Request failed (${res.status})`;
+      const err = new Error(data.error || fallbackMsg);
       err.status = res.status;
       err.data = data;
       throw err;
@@ -370,6 +374,21 @@ export function closeModal() {
  * Resolves responsive AVIF/WebP thumbnail sources for static assets and uploaded `/api/catalog/files/:id` media.
  * Feed cards download compact 480w WebP/AVIF previews (~8–35 KB); full-resolution loads only in the Full-Screen Viewer.
  */
+const VARIANTED_SRC_IMAGE_STEMS = new Set([
+  '/src/assets/images/cover_computer_science_1794993004538',
+  '/src/assets/images/cover_literature_poetry_1794993004790',
+  '/src/assets/images/cover_mathematics_1794993003788',
+  '/src/assets/images/cover_science_physics_1794993004178',
+  '/src/assets/images/hero_scholar_library_1794993004508',
+]);
+
+const VARIANTED_AISTUDIO_IMAGE_STEMS = new Set([
+  '/assets/aistudio/file_0000000039888211bc0631b7dc250881_32b8afcb',
+  '/assets/aistudio/file_000000006c348211a5cb6734d4d8168b_c1c4739d',
+  '/assets/aistudio/file_00000000716082118351cc1c36261b31_9e247c2e',
+  '/assets/aistudio/file_00000000e70c82119d34732233aebda4_28236e72',
+]);
+
 export function getResponsiveImageSources(url, preferredWidth = 480) {
   if (!url || typeof url !== 'string') return null;
   const trimmed = url.trim();
@@ -377,9 +396,9 @@ export function getResponsiveImageSources(url, preferredWidth = 480) {
     return { fallbackSrc: trimmed, fullSrc: trimmed, avifSrcSet: '', webpSrcSet: '' };
   }
 
-  // 1) Local preset covers under /src/assets/images/*.jpg (pre-generated 480w & 960w AVIF/WebP)
-  const srcMatch = trimmed.match(/^(\/src\/assets\/images\/.+)\.(jpe?g|png)$/i);
-  if (srcMatch) {
+  // 1) Local preset covers under /src/assets/images/* (only stems with pre-generated 480w & 960w AVIF/WebP)
+  const srcMatch = trimmed.match(/^(\/src\/assets\/images\/[^?#]+)\.(jpe?g|png)$/i);
+  if (srcMatch && VARIANTED_SRC_IMAGE_STEMS.has(srcMatch[1])) {
     const stem = srcMatch[1];
     const w = preferredWidth > 640 ? 960 : 480;
     return {
@@ -390,9 +409,9 @@ export function getResponsiveImageSources(url, preferredWidth = 480) {
     };
   }
 
-  // 2) Public hero/artwork assets under /assets/aistudio/*.png (pre-generated 768w & 1280w AVIF/WebP)
-  const pubMatch = trimmed.match(/^(\/assets\/aistudio\/.+)\.(png|jpe?g)$/i);
-  if (pubMatch) {
+  // 2) Public hero/artwork assets under /assets/aistudio/* (only stems with pre-generated 768w & 1280w AVIF/WebP)
+  const pubMatch = trimmed.match(/^(\/assets\/aistudio\/[^?#]+)\.(png|jpe?g)$/i);
+  if (pubMatch && VARIANTED_AISTUDIO_IMAGE_STEMS.has(pubMatch[1])) {
     const stem = pubMatch[1];
     const w = preferredWidth > 800 ? 1280 : 768;
     return {

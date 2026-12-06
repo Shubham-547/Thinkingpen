@@ -67,13 +67,15 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
     const authToken = await getAuthToken();
     if (isStale() || !container.isConnected) return;
 
-    loadTrackerMod()
-      .then((m) => {
-        if (!isStale() && container.isConnected) {
-          m.setTrackedContent(c.id, c.title);
-        }
-      })
-      .catch(() => {});
+    if (store.user && !store.user.isSuperAdmin) {
+      loadTrackerMod()
+        .then((m) => {
+          if (!isStale() && container.isConnected) {
+            m.setTrackedContent(c.id, c.title);
+          }
+        })
+        .catch(() => {});
+    }
     updatePageSeo({
       title: `${c.title} | ScholarPress`,
       description: (c.shortDescription || '').slice(0, 160),
@@ -412,15 +414,16 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
                               </div>
                             </div>
                             ${pdfFiles
-                              .map((pf) => {
+                              .map((pf, idx) => {
                                 const pdfFullUrl = `${withAuthParam(pf.accessUrl)}${isPaidContent ? '#toolbar=0&navpanes=0' : '#toolbar=1'}`;
                                 const deferPdfAttr =
                                   videoFiles.length === 0
                                     ? `data-pdf-src="${esc(pdfFullUrl)}"`
                                     : `src="${esc(pdfFullUrl)}" loading="lazy"`;
+                                const frameId = idx === 0 ? 'pdf-viewer-frame' : `pdf-viewer-frame-${idx}`;
                                 return `<div class="space-y-3">
                                   <div class="relative overflow-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 h-[380px] sm:h-[520px] lg:h-[600px]">
-                                    <iframe id="pdf-viewer-frame" ${deferPdfAttr} class="w-full h-full transition-transform origin-top-left" title="${esc(pf.originalName)}"></iframe>
+                                    <iframe id="${frameId}" ${deferPdfAttr} class="sp-pdf-viewer-frame w-full h-full transition-transform origin-top-left" title="${esc(pf.originalName)}"></iframe>
                                   </div>
                                   <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                                     <span class="truncate">${esc(pf.originalName)} · ${formatBytes(pf.sizeBytes)}</span>
@@ -726,7 +729,7 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
                       ${tocItems
                         .map(
                           (item) =>
-                            `<a href="javascript:void(0)" data-scroll-target="${item.id}" class="toc-link block text-slate-600 dark:text-slate-300 hover:text-[#0F2547] dark:hover:text-sky-400 ${item.level === 'h3' ? 'pl-4 text-xs' : 'font-medium'}">${esc(item.text)}</a>`
+                            `<button type="button" data-scroll-target="${esc(item.id)}" class="toc-link block w-full text-left text-slate-600 dark:text-slate-300 hover:text-[#0F2547] dark:hover:text-sky-400 ${item.level === 'h3' ? 'pl-4 text-xs' : 'font-medium'}">${esc(item.text)}</button>`
                         )
                         .join('')}
                     </nav>
@@ -844,12 +847,14 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
     // Wire PDF zoom controls
     let pdfZoom = 100;
     const applyZoom = () => {
-      const frame = document.getElementById('pdf-viewer-frame');
+      const frames = document.querySelectorAll('.sp-pdf-viewer-frame');
       const label = document.getElementById('pdf-zoom-label');
-      if (frame && label) {
-        frame.style.transform = `scale(${pdfZoom / 100})`;
-        frame.style.width = `${10000 / pdfZoom}%`;
-        frame.style.height = `${10000 / pdfZoom}%`;
+      if (frames.length && label) {
+        frames.forEach((frame) => {
+          frame.style.transform = `scale(${pdfZoom / 100})`;
+          frame.style.width = `${10000 / pdfZoom}%`;
+          frame.style.height = `${10000 / pdfZoom}%`;
+        });
         label.textContent = `${pdfZoom}%`;
       }
     };
@@ -1181,7 +1186,15 @@ function ensureYouTubeIframeApi() {
   if (ytApiLoadPromise) return ytApiLoadPromise;
   ytApiLoadPromise = new Promise((resolve) => {
     const prevReady = window.onYouTubeIframeAPIReady;
-    const timeoutId = setTimeout(() => resolve(window.YT || null), 6000);
+    const finish = (yt) => {
+      if (!yt || typeof yt.Player !== 'function') {
+        ytApiLoadPromise = null;
+        resolve(null);
+      } else {
+        resolve(yt);
+      }
+    };
+    const timeoutId = setTimeout(() => finish(window.YT || null), 6000);
     window.onYouTubeIframeAPIReady = () => {
       clearTimeout(timeoutId);
       if (typeof prevReady === 'function') {
@@ -1189,7 +1202,7 @@ function ensureYouTubeIframeApi() {
           prevReady();
         } catch {}
       }
-      resolve(window.YT || null);
+      finish(window.YT || null);
     };
     if (!document.querySelector('script[src*="youtube.com/iframe_api"]')) {
       const tag = document.createElement('script');
@@ -1197,7 +1210,8 @@ function ensureYouTubeIframeApi() {
       tag.async = true;
       tag.onerror = () => {
         clearTimeout(timeoutId);
-        resolve(null);
+        tag.remove();
+        finish(null);
       };
       document.head.appendChild(tag);
     }
@@ -1373,7 +1387,12 @@ function attachVideoWatchTracking({ contentId, savedProgress, isLoggedIn }) {
     try {
       const u = new URL(rawEmbed);
       u.searchParams.set('autoplay', '1');
-      if (videoId) u.searchParams.set('enablejsapi', '1');
+      if (videoId) {
+        u.searchParams.set('enablejsapi', '1');
+        if (window.location?.origin && window.location.origin !== 'null') {
+          u.searchParams.set('origin', window.location.origin);
+        }
+      }
       if (seekSeconds !== null && seekSeconds > 0) {
         u.searchParams.set('start', String(Math.floor(seekSeconds)));
       }

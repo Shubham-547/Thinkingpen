@@ -333,11 +333,19 @@ async function syncCurriculumTaxonomy(): Promise<void> {
  */
 export async function ensureBaselineCatalog(): Promise<void> {
   try {
-    try {
-      await db.execute(sql`
-        ALTER TABLE contents
-        ADD COLUMN IF NOT EXISTS downloads_count INTEGER NOT NULL DEFAULT 0
-      `);
+    const ddlMigrationKey = 'baseline_ddl_v2';
+    const [ddlAlreadyApplied] = await db
+      .select({ key: adminSettings.key })
+      .from(adminSettings)
+      .where(eq(adminSettings.key, ddlMigrationKey))
+      .limit(1);
+
+    if (!ddlAlreadyApplied) {
+      try {
+        await db.execute(sql`
+          ALTER TABLE contents
+          ADD COLUMN IF NOT EXISTS downloads_count INTEGER NOT NULL DEFAULT 0
+        `);
       await db.execute(sql`
         CREATE TABLE IF NOT EXISTS content_downloads (
           id SERIAL PRIMARY KEY,
@@ -448,13 +456,18 @@ export async function ensureBaselineCatalog(): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_copyright_decl_creator
         ON copyright_declarations(creator_id)
       `);
-      await db.execute(sql`
-        CREATE INDEX IF NOT EXISTS idx_contents_approved_latest
-        ON contents(published_at DESC NULLS LAST, created_at DESC, id DESC)
-        WHERE status = 'approved' AND deleted_at IS NULL
-      `);
-    } catch {
-      // Managed Cloud SQL environments apply schema changes via Drizzle UpdateSchema (admin role)
+        await db.execute(sql`
+          CREATE INDEX IF NOT EXISTS idx_contents_approved_latest
+          ON contents(published_at DESC NULLS LAST, created_at DESC, id DESC)
+          WHERE status = 'approved' AND deleted_at IS NULL
+        `);
+        await db
+          .insert(adminSettings)
+          .values({ key: ddlMigrationKey, value: new Date().toISOString() })
+          .onConflictDoNothing();
+      } catch {
+        // Managed Cloud SQL environments apply schema changes via Drizzle UpdateSchema (admin role)
+      }
     }
 
     await db.insert(adminSettings).values(DEFAULT_SETTINGS).onConflictDoNothing();

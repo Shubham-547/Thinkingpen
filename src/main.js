@@ -183,9 +183,9 @@ function toggleTheme() {
   renderHeaderAndFooter();
 }
 
-function renderBrandSvg(sizeCls = 'w-9 h-8 sm:w-11 sm:h-9') {
+function renderBrandSvg(sizeCls = 'w-9 h-8 sm:w-11 sm:h-9', widthAttr = 36, heightAttr = 32) {
   return `
-    <svg class="${sizeCls} shrink-0" viewBox="0 0 76 62" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <svg class="${sizeCls} shrink-0" width="${widthAttr}" height="${heightAttr}" viewBox="0 0 76 62" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
       <defs>
         <linearGradient id="spCapGrad" x1="8" y1="6" x2="66" y2="30" gradientUnits="userSpaceOnUse">
           <stop stop-color="#3563E9"/>
@@ -277,15 +277,15 @@ function renderHeaderHtml() {
   ];
 
   const themeIcon = isDark
-    ? `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`
-    : `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg>`;
+    ? `<svg class="w-4 h-4" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`
+    : `<svg class="w-4 h-4" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg>`;
 
   const rightAction = user
     ? `
       <div class="relative flex items-center gap-1.5 sm:gap-2 shrink-0">
         <button type="button" id="mobile-search-trigger" aria-label="Search resources"
           class="xl:hidden w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-white/90 dark:bg-slate-800 border border-indigo-100 dark:border-slate-700 text-[#0f0f4d] dark:text-slate-200 flex items-center justify-center shrink-0">
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+          <svg class="w-4 h-4" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
         </button>
         <button type="button" id="theme-toggle-btn" aria-label="Toggle light and dark theme" title="${isDark ? 'Switch to light mode' : 'Switch to dark mode'}"
           class="hidden sm:flex min-w-[40px] min-h-[40px] items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors shrink-0">
@@ -322,7 +322,7 @@ function renderHeaderHtml() {
       <div class="flex items-center gap-1 sm:gap-2 shrink-0">
         <button type="button" id="mobile-search-trigger" aria-label="Search resources"
           class="xl:hidden w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-white/90 dark:bg-slate-800 border border-indigo-100 dark:border-slate-700 text-[#0f0f4d] dark:text-slate-200 flex items-center justify-center shrink-0">
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+          <svg class="w-4 h-4" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
         </button>
         <button type="button" id="theme-toggle-btn" aria-label="Toggle light and dark theme" title="${isDark ? 'Switch to light mode' : 'Switch to dark mode'}"
           class="hidden sm:flex min-w-[40px] min-h-[40px] items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors shrink-0">
@@ -345,10 +345,10 @@ function renderHeaderHtml() {
         <!-- Left Zone: Mobile Hamburger + Brand Logo & Wordmark -->
         <div class="flex items-center gap-1 sm:gap-2.5 min-w-0">
           <button type="button" id="mobile-nav-btn" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="mobile-nav-drawer" class="lg:hidden w-8 h-8 sm:w-10 sm:h-10 flex items-center justify-center rounded-lg text-[#0f0f4d] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-slate-800 shrink-0">
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
+            <svg class="w-5 h-5" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
           </button>
           <a href="#/" class="flex items-center gap-1.5 sm:gap-2.5 whitespace-nowrap min-w-0">
-            ${renderBrandSvg('w-7 h-6 sm:w-11 sm:h-9')}
+            ${renderBrandSvg('w-7 h-6 sm:w-11 sm:h-9', 28, 24)}
             <div class="leading-none min-w-0">
               <div class="text-[15px] sm:text-[24px] font-extrabold tracking-tight leading-none truncate">
                 <span class="text-[#0f0f4d] dark:text-white lg:bg-gradient-to-r lg:from-[#3a1fc7] lg:to-[#7a2be2] lg:bg-clip-text lg:text-transparent dark:lg:from-sky-300 dark:lg:to-violet-400">Scholar</span><span class="text-[#5a1fd8] dark:text-violet-400 lg:bg-gradient-to-r lg:from-[#5a1fd8] lg:to-[#8b35e8] lg:bg-clip-text lg:text-transparent dark:lg:from-violet-400 dark:lg:to-fuchsia-400">Press</span>
@@ -368,7 +368,7 @@ function renderHeaderHtml() {
                 ? 'bg-[#5a1fd8] text-white font-semibold shadow-[0_6px_14px_rgba(90,31,216,0.3)]'
                 : 'text-[#1b1b3a] dark:text-slate-200 hover:bg-white/75 dark:hover:bg-slate-800/80'
             }"${l.active ? ' aria-current="page"' : ''}>
-              <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">${l.icon}</svg>
+              <svg class="w-3.5 h-3.5 shrink-0" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">${l.icon}</svg>
               <span>${esc(l.label)}</span>
             </a>
           `
@@ -381,7 +381,7 @@ function renderHeaderHtml() {
           <form id="header-search-form" role="search" class="hidden xl:flex items-center bg-white dark:bg-[#111A2E] rounded-full h-11 w-56 2xl:w-64 pl-4 pr-3 border border-indigo-100 dark:border-slate-700 shadow-[0_3px_10px_rgba(80,80,160,0.08)] dark:shadow-none">
             <input type="search" id="header-search-input" aria-label="Search notes, lectures, and resources" placeholder="Search notes, lectures..." class="flex-1 min-w-0 bg-transparent border-0 outline-none text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-600 dark:placeholder:text-slate-400" />
             <button type="submit" aria-label="Search" class="min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-700 dark:text-slate-300 hover:text-[#5a1fd8]">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+              <svg class="w-4 h-4" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
             </button>
           </form>
           ${rightAction}
@@ -398,7 +398,7 @@ function renderHeaderHtml() {
                   ? 'bg-[#efe8ff] dark:bg-violet-950/60 text-[#5a1fd8] dark:text-violet-300 font-semibold'
                   : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
               }">
-                <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">${l.icon}</svg>
+                <svg class="w-4 h-4 shrink-0" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">${l.icon}</svg>
                 <span>${esc(l.label)}</span>
               </a>`
           )
@@ -472,7 +472,7 @@ function renderMobileBottomNavHtml() {
             ? 'text-[#5a1fd8] dark:text-violet-400'
             : 'text-slate-600 dark:text-slate-400 hover:text-[#0f0f4d] dark:hover:text-white'
         }">
-          <svg class="w-5 h-5" fill="${item.active && item.label === 'Home' ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="${item.active ? '2.2' : '1.9'}" viewBox="0 0 24 24">${item.icon}</svg>
+          <svg class="w-5 h-5" width="20" height="20" fill="${item.active && item.label === 'Home' ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="${item.active ? '2.2' : '1.9'}" viewBox="0 0 24 24">${item.icon}</svg>
           <span class="leading-none">${item.label}</span>
           ${item.active ? `<span class="absolute bottom-0 left-1/2 -translate-x-1/2 w-12 h-[3px] rounded-t-full bg-[#5a1fd8] dark:bg-violet-400"></span>` : ''}
         </a>
@@ -1219,7 +1219,13 @@ async function routeCurrentView() {
       const savedY = routeScrollPositions.get(nextHashKey);
       routeScrollPositions.delete(nextHashKey);
       if (savedY > 0) {
-        requestAnimationFrame(() => window.scrollTo({ top: savedY, behavior: 'instant' }));
+        requestAnimationFrame(() => {
+          try {
+            window.scrollTo({ top: savedY, behavior: 'instant' });
+          } catch {
+            window.scrollTo(0, savedY);
+          }
+        });
       }
     }
   } catch (err) {
@@ -1346,7 +1352,7 @@ async function bootstrap() {
           store.user = res.user;
           notifyStore();
         } catch (err) {
-          if (err?.data?.accountBlocked) {
+          if (err?.data?.accountBlocked || err?.data?.accountDeleted) {
             try {
               sessionStorage.setItem('sp_last_block_notice', JSON.stringify(err.data));
             } catch {}
@@ -1354,6 +1360,8 @@ async function bootstrap() {
             store.user = null;
             notifyStore();
             window.location.hash = '#/login';
+          } else if (err?.status === 401) {
+            await signOutFirebase();
           }
         }
       }

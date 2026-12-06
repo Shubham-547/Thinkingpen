@@ -1370,7 +1370,7 @@ export async function renderAdminDashboardPage(container, activeTab = 'overview'
             <form id="adm-add-subj-form" class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
               <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Create Subject / Topic</h2>
               <select name="categoryId" required class="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]">
-                ${catData.categories.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}
+                ${(Array.isArray(catData?.categories) ? catData.categories : []).map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}
               </select>
               <input name="name" required placeholder="Subject name (e.g. Macroeconomics)" class="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
               <button type="submit" class="px-4 py-2 text-xs font-semibold rounded-lg bg-[#0F2547] dark:bg-sky-500 text-white dark:text-slate-950">Create Subject</button>
@@ -1378,7 +1378,7 @@ export async function renderAdminDashboardPage(container, activeTab = 'overview'
           </div>
 
           <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800">
-            ${catData.categories
+            ${(Array.isArray(catData?.categories) ? catData.categories : [])
               .map(
                 (c) => `
               <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

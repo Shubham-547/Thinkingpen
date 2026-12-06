@@ -162,6 +162,7 @@ router.post('/follow/:creatorId', requireAuth, async (req: AuthRequest, res) => 
     });
 
     if (!result.found) return res.status(404).json({ error: 'Creator not found.' });
+    invalidateCatalogCache();
 
     if (result.notify) {
       await db.insert(notifications).values({
@@ -214,6 +215,8 @@ router.post('/comments/:contentId', requireAuth, async (req: AuthRequest, res) =
         body,
       })
       .returning();
+
+    invalidateCatalogCache();
 
     // Notify creator
     if (content.creatorId !== req.user!.id) {

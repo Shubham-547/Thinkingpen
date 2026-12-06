@@ -347,6 +347,9 @@ export function attachSmartSearch({
   formEl.addEventListener('submit', onSubmitClose);
   document.addEventListener('click', onDocClick);
   updateClearVisibility();
+  if (typeof document !== 'undefined' && document.activeElement === inputEl) {
+    onFocus();
+  }
 
   return () => {
     clearTimeout(debounceTimer);

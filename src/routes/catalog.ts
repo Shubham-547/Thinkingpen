@@ -336,7 +336,7 @@ router.get('/contents', optionalAuth, async (req: AuthRequest, res) => {
 
     // Cache non-search feed pages briefly with single-flight deduplication (segmented by auth visibility tier)
     const authTier = req.user ? 'auth' : 'guest';
-    const cacheKey = `catalog:feed:${authTier}:${categorySlug}:${subjectSlug}:${contentType}:${language}:${pricing}:${sort}:${limit}:${cursorRaw || 'first'}`;
+    const cacheKey = `catalog:feed:${authTier}:${categorySlug}:${subjectSlug}:${contentType}:${language}:${pricing}:${sort}:${limit}:${cursorRaw || 'first'}:${includeTotal ? '1' : '0'}`;
 
     const computeFeed = async () => {
       const conditions = [
@@ -932,6 +932,7 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
     const customAuthor = (item.authorName || '').trim();
     const effectiveAuthorName = customAuthor || creatorProfile?.displayName || row.creatorName;
 
+    res.setHeader('Vary', 'Authorization');
     if (!isAuthenticated) {
       res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
     } else {
@@ -1120,23 +1121,29 @@ router.get('/files/:fileId', optionalAuth, async (req: AuthRequest, res) => {
       });
     };
 
-    // Direct object storage redirect (S3 / R2 / GCS) with short-lived presigned GET URL
+    // Direct object storage redirect (Tigris / S3) with short-lived presigned GET URL
     if (file.storageProvider === 's3' && file.storageKey) {
+      const safeName = file.originalName.replace(/[^a-zA-Z0-9._-]/g, '_') || 'download';
       const signed = createPresignedObjectUrl({
         method: 'GET',
         objectKey: file.storageKey,
-        expiresInSeconds: 600,
+        responseContentDisposition: `${isDownload ? 'attachment' : 'inline'}; filename="${safeName}"`,
+        responseContentType: file.mimeType,
+        expiresInSeconds: isDownload ? 120 : 300,
       });
-      if (signed) {
-        trackDownload();
-        res.setHeader('Cache-Control', 'private, max-age=300');
-        return res.redirect(302, signed.publicUrl && (isCoverFile || content.isFree) ? signed.publicUrl : signed.url);
+      if (!signed) {
+        return res.status(503).json({ error: 'Object storage is temporarily unavailable.' });
       }
+      trackDownload();
+      res.setHeader('Cache-Control', isCoverFile ? 'private, max-age=120' : 'private, no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      return res.redirect(302, signed.url);
     }
 
     const storageRoot = getStorageRoot();
     const resolvedPath = path.resolve(storageRoot, path.basename(file.storagePath));
-    if (!resolvedPath.startsWith(storageRoot)) {
+    if (!resolvedPath.startsWith(storageRoot + path.sep)) {
       return res.status(404).json({ error: 'Stored file asset is unavailable.' });
     }
     try {

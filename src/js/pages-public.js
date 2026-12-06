@@ -1065,6 +1065,11 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
     sort: hashQuery.get('sort') || (initialQ ? 'relevant' : 'latest'),
   };
 
+  const pageTitle = preset.title || 'Explore Educational Catalog';
+  const pageSubtitle =
+    preset.subtitle ||
+    'Smart educational search across notes, PDFs, articles, e-books, research papers, video lectures, poems, and stories.';
+
   const isVideoFeed = state.contentType === 'Video Lectures';
   const cardAspectClass = isVideoFeed ? 'aspect-video' : 'aspect-[4/3]';
   const renderExploreCard = (item, idx = 0) =>
@@ -1157,7 +1162,7 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
               <label for="ex-category" class="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">Category</label>
               <select id="ex-category" class="w-full min-h-[38px] px-3 py-1.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-white">
                 <option value="">All Categories</option>
-                ${store.categories
+                ${(Array.isArray(store.categories) ? store.categories : [])
                   .map(
                     (c) => `<option value="${esc(c.slug)}" ${state.category === c.slug ? 'selected' : ''}>${esc(c.name)}</option>`
                   )
@@ -1168,7 +1173,7 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
               <label for="ex-subject" class="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">Subject</label>
               <select id="ex-subject" class="w-full min-h-[38px] px-3 py-1.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-white">
                 <option value="">All Subjects</option>
-                ${(store.subjects || [])
+                ${(Array.isArray(store.subjects) ? store.subjects : [])
                   .map(
                     (s) => `<option value="${esc(s.slug)}" ${state.subject === s.slug ? 'selected' : ''}>${esc(s.name)}</option>`
                   )
@@ -1276,17 +1281,10 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
         </div>
       </form>
 
-      ${
-        preset.title
-          ? `<div class="mb-3">
-               <h1 class="font-display text-xl sm:text-2xl font-semibold text-slate-900 dark:text-white">${esc(pageTitle)}</h1>
-               <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">${esc(pageSubtitle)}</p>
-             </div>`
-          : `<div class="mb-3">
-               <h1 class="font-display text-xl sm:text-2xl font-semibold text-slate-900 dark:text-white">${esc(pageTitle)}</h1>
-               <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">${esc(pageSubtitle)}</p>
-             </div>`
-      }
+      <div class="mb-3">
+        <h1 class="font-display text-xl sm:text-2xl font-semibold text-slate-900 dark:text-white">${esc(pageTitle)}</h1>
+        <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">${esc(pageSubtitle)}</p>
+      </div>
 
       <div id="explore-results-meta" class="min-h-[1.25rem] text-xs text-slate-600 dark:text-slate-400 mb-4 tabular-nums">Loading publications...</div>
       <div id="explore-virtual-top" aria-hidden="true"></div>
@@ -1711,15 +1709,18 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
     loadNextBatch(true);
   }
 
-  const observer = new IntersectionObserver(
-    (entries) => {
-      if (entries.some((e) => e.isIntersecting) && hasMore && !isFetching && loadedItems.length > 0) {
-        loadNextBatch(false);
-      }
-    },
-    { root: null, rootMargin: '0px 0px 700px 0px', threshold: 0 }
-  );
-  observer.observe(sentinel);
+  const observer =
+    typeof IntersectionObserver === 'function'
+      ? new IntersectionObserver(
+          (entries) => {
+            if (entries.some((e) => e.isIntersecting) && hasMore && !isFetching && loadedItems.length > 0) {
+              loadNextBatch(false);
+            }
+          },
+          { root: null, rootMargin: '0px 0px 700px 0px', threshold: 0 }
+        )
+      : null;
+  observer?.observe(sentinel);
 
   const exFilterForm = document.getElementById('explore-filter-form');
   const exQInput = document.getElementById('ex-q');
@@ -1821,7 +1822,7 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
       persistTimer = null;
     }
     persistCurrentState();
-    observer.disconnect();
+    observer?.disconnect();
     window.removeEventListener('scroll', onWindowScrollOrResize);
     window.removeEventListener('resize', onWindowScrollOrResize);
     document.removeEventListener('click', onExploreDocClick);
@@ -2029,7 +2030,13 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
     renderVirtualizedWindow(true);
     renderFeedFooter('');
     if (cachedFeed.scrollY > 0) {
-      requestAnimationFrame(() => window.scrollTo({ top: cachedFeed.scrollY, behavior: 'instant' }));
+      requestAnimationFrame(() => {
+        try {
+          window.scrollTo({ top: cachedFeed.scrollY, behavior: 'instant' });
+        } catch {
+          window.scrollTo(0, cachedFeed.scrollY);
+        }
+      });
     }
     return;
   }
@@ -2041,7 +2048,8 @@ export async function renderCategoriesPage(container, { isStale = () => false } 
   container.innerHTML = `<div class="max-w-7xl mx-auto px-4 py-12 text-sm text-slate-600 dark:text-slate-400">Loading categories...</div>`;
   try {
     const data = await apiFetch('/api/catalog/categories');
-    store.categories = data.categories || [];
+    const categoryList = Array.isArray(data?.categories) ? data.categories : [];
+    store.categories = categoryList;
     if (isStale() || !container.isConnected) return;
     container.innerHTML = `
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
@@ -2052,7 +2060,7 @@ export async function renderCategoriesPage(container, { isStale = () => false } 
           </p>
         </div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
-          ${data.categories
+          ${categoryList
             .map(
               (cat) => `
             <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-col justify-between">
@@ -2156,6 +2164,7 @@ export async function renderCreatorPublicProfilePage(container, creatorId, { isS
     const data = await apiFetch(`/api/catalog/creators/${creatorId}`);
     if (isStale() || !container.isConnected) return;
     const cr = data.creator;
+    const creatorContents = Array.isArray(data?.contents) ? data.contents : [];
     let isFollowing = Boolean(data.isFollowing);
     let followers = Number(cr.followerCount || 0);
 
@@ -2187,7 +2196,7 @@ export async function renderCreatorPublicProfilePage(container, creatorId, { isS
                 ${isFollowing ? 'Following' : 'Follow Creator'}
               </button>
               <div class="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-                <span id="profile-follower-count">${followers}</span> followers · ${data.contents.length} publications
+                <span id="profile-follower-count">${followers}</span> followers · ${creatorContents.length} publications
               </div>
             </div>
           </div>
@@ -2195,7 +2204,7 @@ export async function renderCreatorPublicProfilePage(container, creatorId, { isS
 
         <h2 class="font-display text-2xl font-semibold text-slate-900 dark:text-white mb-6">Published Works</h2>
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          ${data.contents.length ? data.contents.map(renderContentCard).join('') : '<p class="text-sm text-slate-600 dark:text-slate-400">No published resources yet.</p>'}
+          ${creatorContents.length ? creatorContents.map(renderContentCard).join('') : '<p class="text-sm text-slate-600 dark:text-slate-400">No published resources yet.</p>'}
         </div>
       </div>
     `;
@@ -2212,7 +2221,7 @@ export async function renderCreatorPublicProfilePage(container, creatorId, { isS
         followers = Math.max(0, followers + (isFollowing ? 1 : -1));
         const btn = document.getElementById('profile-follow-btn');
         btn.textContent = isFollowing ? 'Following' : 'Follow Creator';
-        btn.className = `px-5 py-2.5 text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+        btn.className = `w-full sm:w-auto min-h-[42px] px-5 py-2.5 text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
           isFollowing
             ? 'border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100'
             : 'bg-[#0F2547] hover:bg-[#1B3B6F] dark:bg-sky-500 text-white dark:text-slate-950'

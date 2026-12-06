@@ -13,6 +13,7 @@ import {
   transactions,
 } from '../db/schema.ts';
 import { getCachedAdminSettingsMap } from '../db/bootstrap.ts';
+import { invalidateCatalogCache } from './cache.ts';
 
 export interface GatewayConfig {
   provider: 'razorpay';
@@ -296,7 +297,7 @@ export async function settleVerifiedPayment(params: {
   providerPaymentId: string;
   providerSignature: string;
 }) {
-  return await db.transaction(async (tx) => {
+  const settlement = await db.transaction(async (tx) => {
     const [payment] = await tx
       .select()
       .from(payments)
@@ -503,6 +504,10 @@ export async function settleVerifiedPayment(params: {
       commissionRate: rate,
     };
   });
+  if (!settlement.alreadySettled) {
+    invalidateCatalogCache();
+  }
+  return settlement;
 }
 
 /**
@@ -535,7 +540,7 @@ export async function refundCapturedPayment(
     });
   }
 
-  return await db.transaction(async (tx) => {
+  const refundRes = await db.transaction(async (tx) => {
     const [payment] = await tx
       .select()
       .from(payments)
@@ -629,4 +634,6 @@ export async function refundCapturedPayment(
 
     return { refunded: true, paymentId: payment.id, gatewayRefundId };
   });
+  invalidateCatalogCache();
+  return refundRes;
 }

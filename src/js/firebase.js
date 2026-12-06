@@ -74,6 +74,9 @@ async function ensureFirebaseLoaded() {
         twitterAuthProvider,
       };
       return loadedFirebase;
+    }).catch((err) => {
+      firebasePromise = null;
+      throw err;
     });
   }
   return firebasePromise;
@@ -106,7 +109,8 @@ async function runPopupSignIn(providerKey, providerLabel = 'Social') {
     const idToken = await result.user.getIdToken(true);
     return { firebaseUser: result.user, idToken, redirected: false };
   } catch (err) {
-    if (isPopupFallbackError(err)) {
+    const inIframe = typeof window !== 'undefined' && window.self !== window.top;
+    if (isPopupFallbackError(err) && !inIframe) {
       setPendingRedirectProvider(providerLabel);
       setFirebaseHint(true);
       await loaded.authMod.signInWithRedirect(loaded.auth, provider);
@@ -192,7 +196,11 @@ export async function signOutFirebase() {
 export async function subscribeFirebaseAuth(callback) {
   const { auth, authMod } = await ensureFirebaseLoaded();
   return authMod.onAuthStateChanged(auth, (user) => {
-    if (user) setFirebaseHint(true);
+    if (user) {
+      setFirebaseHint(true);
+    } else if (!hasPendingFirebaseRedirect()) {
+      setFirebaseHint(false);
+    }
     callback(user);
   });
 }
@@ -200,7 +208,12 @@ export async function subscribeFirebaseAuth(callback) {
 export async function getActiveFirebaseIdToken() {
   if (!loadedFirebase) {
     if (!hasStoredFirebaseHint()) return null;
-    await ensureFirebaseLoaded();
+    try {
+      await ensureFirebaseLoaded();
+    } catch {
+      setFirebaseHint(false);
+      return null;
+    }
   }
   const current = loadedFirebase?.auth?.currentUser;
   if (!current) return null;

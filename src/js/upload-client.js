@@ -13,7 +13,7 @@ async function computeClientSha256(file) {
   }
 }
 
-function xhrSend({ method, url, body, headers = {}, onProgress }) {
+function xhrSend({ method, url, body, headers = {}, timeoutMs = 120_000, onProgress }) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open(method, url, true);
@@ -29,7 +29,8 @@ function xhrSend({ method, url, body, headers = {}, onProgress }) {
       try {
         data = text ? JSON.parse(text) : {};
       } catch {
-        data = { raw: text };
+        const xmlMatch = text.match(/<Message>([^<]{1,240})<\/Message>/i);
+        data = xmlMatch ? { error: xmlMatch[1].trim() } : { raw: text };
       }
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve(data);
@@ -41,7 +42,7 @@ function xhrSend({ method, url, body, headers = {}, onProgress }) {
     };
     xhr.onerror = () => reject(new Error('Network error during file upload.'));
     xhr.ontimeout = () => reject(new Error('Upload timed out.'));
-    xhr.timeout = 120_000;
+    xhr.timeout = timeoutMs;
     xhr.send(body);
   });
 }
@@ -118,6 +119,7 @@ export async function uploadFileResilient({
         url: init.uploadUrl,
         body: file,
         headers: { 'Content-Type': init.contentType || mimeType },
+        timeoutMs: 600_000,
         onProgress: (loaded, total) => {
           onProgress?.(Math.min(96, Math.round((loaded / Math.max(1, total)) * 96)));
         },

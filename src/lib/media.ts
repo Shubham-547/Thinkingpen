@@ -600,21 +600,29 @@ function sha256Hex(data: string): string {
   return crypto.createHash('sha256').update(data, 'utf8').digest('hex');
 }
 
+function awsEncodeUriComponent(value: string): string {
+  return encodeURIComponent(value).replace(/[!'()*]/g, (c) =>
+    `%${c.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+}
+
 function encodeS3Path(key: string): string {
   return key
     .split('/')
-    .map((seg) => encodeURIComponent(seg))
+    .map((seg) => awsEncodeUriComponent(seg))
     .join('/');
 }
 
 /**
- * Generates an AWS Signature Version 4 presigned URL (PUT for direct browser upload, GET for download)
- * compatible with AWS S3, Cloudflare R2, Backblaze B2, and Google Cloud Storage S3-compatible XML API.
+ * Generates an AWS Signature Version 4 presigned URL (PUT, GET, HEAD, DELETE)
+ * compatible with Tigris Object Storage, AWS S3, Cloudflare R2, Backblaze B2, and GCS XML API.
  */
 export function createPresignedObjectUrl(params: {
-  method: 'PUT' | 'GET';
+  method: 'PUT' | 'GET' | 'HEAD' | 'DELETE';
   objectKey: string;
   contentType?: string;
+  responseContentDisposition?: string;
+  responseContentType?: string;
   expiresInSeconds?: number;
 }): { url: string; publicUrl: string | null; expiresAt: string } | null {
   const cfg = getObjectStorageConfig();
@@ -627,7 +635,7 @@ export function createPresignedObjectUrl(params: {
   const credentialScope = `${dateStamp}/${cfg.region}/s3/aws4_request`;
 
   const baseUrl = new URL(cfg.endpoint);
-  const canonicalUri = `/${encodeURIComponent(cfg.bucket)}/${encodeS3Path(params.objectKey)}`;
+  const canonicalUri = `/${awsEncodeUriComponent(cfg.bucket)}/${encodeS3Path(params.objectKey)}`;
 
   const signedHeaders = params.method === 'PUT' && params.contentType ? 'content-type;host' : 'host';
   const queryParams: Array<[string, string]> = [
@@ -637,11 +645,18 @@ export function createPresignedObjectUrl(params: {
     ['X-Amz-Expires', String(expires)],
     ['X-Amz-SignedHeaders', signedHeaders],
   ];
-  queryParams.sort((a, b) => a[0].localeCompare(b[0]));
+  if (params.method === 'GET' && params.responseContentDisposition) {
+    queryParams.push(['response-content-disposition', params.responseContentDisposition]);
+  }
+  if (params.method === 'GET' && params.responseContentType) {
+    queryParams.push(['response-content-type', params.responseContentType]);
+  }
 
-  const canonicalQuery = queryParams
-    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
-    .join('&');
+  const encodedParams = queryParams
+    .map(([k, v]): [string, string] => [awsEncodeUriComponent(k), awsEncodeUriComponent(v)])
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+
+  const canonicalQuery = encodedParams.map(([k, v]) => `${k}=${v}`).join('&');
 
   const canonicalHeaders =
     params.method === 'PUT' && params.contentType
@@ -678,4 +693,87 @@ export function createPresignedObjectUrl(params: {
     publicUrl,
     expiresAt: new Date(now.getTime() + expires * 1000).toISOString(),
   };
+}
+
+/**
+ * Verifies an uploaded object exists in S3/Tigris storage and returns its size & content type.
+ */
+export async function headObjectInStorage(objectKey: string): Promise<{
+  configured: boolean;
+  exists: boolean;
+  status: number;
+  contentLength: number | null;
+  contentType: string | null;
+}> {
+  const signed = createPresignedObjectUrl({
+    method: 'HEAD',
+    objectKey,
+    expiresInSeconds: 60,
+  });
+  if (!signed) {
+    return { configured: false, exists: false, status: 0, contentLength: null, contentType: null };
+  }
+
+  try {
+    const resp = await fetch(signed.url, {
+      method: 'HEAD',
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!resp.ok) {
+      return { configured: true, exists: false, status: resp.status, contentLength: null, contentType: null };
+    }
+    const rawLen = resp.headers.get('content-length');
+    const parsedLen = rawLen !== null ? Number(rawLen) : NaN;
+    return {
+      configured: true,
+      exists: true,
+      status: resp.status,
+      contentLength: Number.isFinite(parsedLen) && parsedLen >= 0 ? parsedLen : null,
+      contentType: resp.headers.get('content-type'),
+    };
+  } catch {
+    return { configured: true, exists: false, status: 0, contentLength: null, contentType: null };
+  }
+}
+
+/**
+ * Safely deletes an object from S3/Tigris storage.
+ * Treats 200/202/204 and 404 (already removed) as cleaned up.
+ */
+export async function deleteObjectFromStorage(objectKey: string): Promise<{
+  deleted: boolean;
+  notFound?: boolean;
+  status: number;
+  error?: string;
+}> {
+  const signed = createPresignedObjectUrl({
+    method: 'DELETE',
+    objectKey,
+    expiresInSeconds: 60,
+  });
+  if (!signed) {
+    return { deleted: false, status: 0, error: 'Object storage is not configured.' };
+  }
+
+  try {
+    const resp = await fetch(signed.url, {
+      method: 'DELETE',
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (resp.status === 200 || resp.status === 202 || resp.status === 204 || resp.status === 404) {
+      return { deleted: true, notFound: resp.status === 404, status: resp.status };
+    }
+    const errText = await resp.text().catch(() => '');
+    return {
+      deleted: false,
+      status: resp.status,
+      error: errText.slice(0, 200) || `Object deletion failed (${resp.status})`,
+    };
+  } catch (err) {
+    return {
+      deleted: false,
+      status: 0,
+      error: err instanceof Error ? err.message : 'Object storage request failed',
+    };
+  }
 }
