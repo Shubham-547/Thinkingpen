@@ -628,7 +628,42 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
     const loadBaseDetail = async () => {
       const [row] = await db
         .select({
-          content: contents,
+          content: {
+            id: contents.id,
+            creatorId: contents.creatorId,
+            title: contents.title,
+            slug: contents.slug,
+            authorName: contents.authorName,
+            publisherName: contents.publisherName,
+            shortDescription: contents.shortDescription,
+            coverImageUrl: contents.coverImageUrl,
+            categoryId: contents.categoryId,
+            subjectId: contents.subjectId,
+            language: contents.language,
+            contentType: contents.contentType,
+            classLevel: contents.classLevel,
+            chapter: contents.chapter,
+            topic: contents.topic,
+            chapterOrder: contents.chapterOrder,
+            durationSeconds: contents.durationSeconds,
+            studyLabel: contents.studyLabel,
+            priceInr: contents.priceInr,
+            isFree: contents.isFree,
+            status: contents.status,
+            deletedAt: contents.deletedAt,
+            visibility: contents.visibility,
+            viewsCount: contents.viewsCount,
+            likesCount: contents.likesCount,
+            purchasesCount: contents.purchasesCount,
+            avgRating: contents.avgRating,
+            reviewsCount: contents.reviewsCount,
+            readingTimeMins: contents.readingTimeMins,
+            publishedAt: contents.publishedAt,
+            createdAt: contents.createdAt,
+            allowDownload: contents.allowDownload,
+            allowComments: contents.allowComments,
+            allowReviews: contents.allowReviews,
+          },
           categoryName: categories.name,
           categorySlug: categories.slug,
           subjectName: subjects.name,
@@ -646,18 +681,203 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
       if (!row) return null;
       const item = row.content;
 
-      const [creatorProfileRows, tagsRows, fileRows, commentRows, reviewRows, related] =
-        await Promise.all([
-          db
-            .select()
-            .from(creatorProfiles)
-            .where(eq(creatorProfiles.userId, item.creatorId))
-            .limit(1),
-          db
-            .select({ tag: contentTags.tag })
-            .from(contentTags)
-            .where(eq(contentTags.contentId, item.id)),
-          db.select().from(contentFiles).where(eq(contentFiles.contentId, item.id)),
+      const [creatorProfileRows, tagsRows, fileRows] = await Promise.all([
+        db
+          .select()
+          .from(creatorProfiles)
+          .where(eq(creatorProfiles.userId, item.creatorId))
+          .limit(1),
+        db
+          .select({ tag: contentTags.tag })
+          .from(contentTags)
+          .where(eq(contentTags.contentId, item.id)),
+        db.select().from(contentFiles).where(eq(contentFiles.contentId, item.id)),
+      ]);
+
+      return {
+        row,
+        creatorProfile: creatorProfileRows[0] || null,
+        tagsRows,
+        fileRows,
+      };
+    };
+
+    const detail = await getOrCompute(`catalog:detail_meta:${param}`, 20_000, loadBaseDetail);
+    if (!detail) {
+      return res.status(404).json({ error: 'Publication not found.' });
+    }
+
+    const { row, creatorProfile, tagsRows, fileRows } = detail;
+    const item = row.content;
+    const isOwner = req.user?.id === item.creatorId;
+    const isAdmin = req.user?.role === 'admin';
+
+    if ((item.status !== 'approved' || item.deletedAt) && !isOwner && !isAdmin) {
+      return res.status(404).json({ error: 'Publication is not currently available.' });
+    }
+    if (item.visibility === 'private' && !isOwner && !isAdmin) {
+      return res.status(404).json({ error: 'Publication not found.' });
+    }
+    if (item.visibility === 'members' && !req.user && !isOwner && !isAdmin) {
+      return res.status(401).json({
+        error: 'This publication is exclusive to registered ScholarPress members. Please sign in to view.',
+        membersOnly: true,
+      });
+    }
+
+    // Non-blocking batched view increment + timestamped telemetry (flushed in bulk every 5s; zero write lock on GET)
+    const rawSrc = String(req.query.src || '').trim().slice(0, 160);
+    const normSrc = rawSrc.startsWith('#/') ? rawSrc.slice(1) : rawSrc === '#' ? '/' : rawSrc;
+    const rawReferer = String(req.get('referer') || '').trim().slice(0, 300);
+    const reqHost = String(req.get('host') || '').toLowerCase();
+
+    let referrerSource: string = 'direct';
+    let referrerLabel: string = 'Direct';
+
+    if (normSrc.startsWith('/')) {
+      if (normSrc.includes('q=')) {
+        referrerSource = 'search';
+        referrerLabel = 'ScholarPress Search';
+      } else if (
+        normSrc.startsWith('/explore') ||
+        normSrc.startsWith('/notes') ||
+        normSrc.startsWith('/study-materials') ||
+        normSrc.startsWith('/pdf-library') ||
+        normSrc.startsWith('/articles') ||
+        normSrc.startsWith('/videos') ||
+        normSrc.startsWith('/poems-stories') ||
+        normSrc.startsWith('/categories')
+      ) {
+        referrerSource = 'explore';
+        referrerLabel = 'Explore Catalog';
+      } else if (normSrc.startsWith('/creator-profile') || normSrc.startsWith('/creators')) {
+        referrerSource = 'profile';
+        referrerLabel = 'Creator Profile';
+      } else if (normSrc.startsWith('/dashboard')) {
+        referrerSource = 'internal';
+        referrerLabel = 'Reader Library';
+      } else if (normSrc === '/') {
+        referrerSource = 'internal';
+        referrerLabel = 'ScholarPress Home';
+      }
+    } else if (rawReferer) {
+      try {
+        const refUrl = new URL(rawReferer);
+        const refHost = refUrl.hostname.toLowerCase().replace(/^www\./, '');
+        const cleanReqHost = reqHost.split(':')[0].replace(/^www\./, '');
+        if (refHost && refHost !== cleanReqHost) {
+          if (refHost.includes('google.')) {
+            referrerSource = 'search';
+            referrerLabel = 'Google Search';
+          } else if (refHost.includes('bing.') || refHost.includes('duckduckgo.') || refHost.includes('yahoo.')) {
+            referrerSource = 'search';
+            referrerLabel = 'Web Search';
+          } else if (refHost.includes('youtube.') || refHost === 'youtu.be') {
+            referrerSource = 'social';
+            referrerLabel = 'YouTube';
+          } else if (refHost.includes('whatsapp.') || refHost === 'wa.me' || refHost === 't.me' || refHost.includes('telegram.')) {
+            referrerSource = 'social';
+            referrerLabel = 'Messaging / Share';
+          } else if (
+            refHost.includes('instagram.') ||
+            refHost.includes('facebook.') ||
+            refHost === 'fb.com' ||
+            refHost.includes('linkedin.') ||
+            refHost === 'x.com' ||
+            refHost.includes('twitter.') ||
+            refHost.includes('reddit.')
+          ) {
+            referrerSource = 'social';
+            referrerLabel = 'Social Media';
+          } else {
+            referrerSource = 'external';
+            referrerLabel = refHost.slice(0, 60);
+          }
+        }
+      } catch {
+        // Ignore malformed referer
+      }
+    }
+
+    const visitorIdentity = req.user?.id
+      ? `u:${req.user.id}`
+      : `anon:${req.ip || '0.0.0.0'}:${String(req.headers['user-agent'] || '').slice(0, 120)}`;
+    const visitorHash = crypto.createHash('sha256').update(visitorIdentity).digest('hex').slice(0, 24);
+
+    if (item.status === 'approved' && !item.deletedAt) {
+      queueContentView(item.id, {
+        userId: req.user?.id ?? null,
+        visitorHash,
+        referrerSource,
+        referrerLabel,
+      });
+    } else {
+      queueContentView(item.id);
+    }
+
+    // Consolidate all 4 per-user state lookups + discussion/related + authorized body loading
+    let hasPurchased = false;
+    let isBookmarked = false;
+    let isLiked = false;
+    let isFollowingCreator = false;
+    let commentRows: Array<{
+      id: number;
+      parentId: number | null;
+      body: string;
+      createdAt: Date;
+      userId: number;
+      userName: string;
+      userRole: string;
+    }> = [];
+    let reviewRows: Array<{
+      id: number;
+      rating: number;
+      title: string | null;
+      body: string;
+      isVerifiedPurchase: boolean;
+      createdAt: Date;
+      userId: number;
+      userName: string;
+    }> = [];
+    let related: Array<{
+      id: number;
+      title: string;
+      slug: string;
+      authorName: string | null;
+      publisherName: string | null;
+      coverImageUrl: string | null;
+      contentType: string;
+      priceInr: string;
+      isFree: boolean;
+      avgRating: string;
+      creatorName: string;
+    }> = [];
+    let bodyContent: { bodyHtml: string | null; detailedDescriptionHtml: string | null } | null = null;
+
+    let watchProgress: {
+      watchedSeconds: number;
+      durationSeconds: number;
+      lastPositionSeconds: number;
+      progressPercent: number;
+      completed: boolean;
+    } | null = null;
+
+    const loadUnlockedBody = () =>
+      getOrCompute(`catalog:detail_body:${item.id}`, 20_000, async () => {
+        const [b] = await db
+          .select({
+            bodyHtml: contents.bodyHtml,
+            detailedDescriptionHtml: contents.detailedDescriptionHtml,
+          })
+          .from(contents)
+          .where(eq(contents.id, item.id))
+          .limit(1);
+        return b || { bodyHtml: null, detailedDescriptionHtml: null };
+      });
+
+    const loadDiscussionAndRelated = () =>
+      getOrCompute(`catalog:detail_disc:${item.id}`, 20_000, async () => {
+        const [cRows, rRows, relRows] = await Promise.all([
           db
             .select({
               id: comments.id,
@@ -717,146 +937,12 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
             .orderBy(desc(contents.viewsCount))
             .limit(4),
         ]);
-
-      return {
-        row,
-        creatorProfile: creatorProfileRows[0] || null,
-        tagsRows,
-        fileRows,
-        commentRows,
-        reviewRows,
-        related,
-      };
-    };
-
-    const detail = await getOrCompute(`catalog:detail:${param}`, 20_000, loadBaseDetail);
-    if (!detail) {
-      return res.status(404).json({ error: 'Publication not found.' });
-    }
-
-    const { row, creatorProfile, tagsRows, fileRows, commentRows, reviewRows, related } = detail;
-    const item = row.content;
-    const isOwner = req.user?.id === item.creatorId;
-    const isAdmin = req.user?.role === 'admin';
-
-    if ((item.status !== 'approved' || item.deletedAt) && !isOwner && !isAdmin) {
-      return res.status(404).json({ error: 'Publication is not currently available.' });
-    }
-    if (item.visibility === 'private' && !isOwner && !isAdmin) {
-      return res.status(404).json({ error: 'Publication not found.' });
-    }
-    if (item.visibility === 'members' && !req.user && !isOwner && !isAdmin) {
-      return res.status(401).json({
-        error: 'This publication is exclusive to registered ScholarPress members. Please sign in to view.',
-        membersOnly: true,
+        return { commentRows: cRows, reviewRows: rRows, related: relRows };
       });
-    }
-
-    // Non-blocking batched view increment + timestamped telemetry (flushed in bulk every 5s; zero write lock on GET)
-    const rawSrc = String(req.query.src || '').trim().slice(0, 160);
-    const rawReferer = String(req.get('referer') || '').trim().slice(0, 300);
-    const reqHost = String(req.get('host') || '').toLowerCase();
-
-    let referrerSource: string = 'direct';
-    let referrerLabel: string = 'Direct';
-
-    if (rawSrc.startsWith('#/')) {
-      if (rawSrc.includes('q=')) {
-        referrerSource = 'search';
-        referrerLabel = 'ScholarPress Search';
-      } else if (
-        rawSrc.startsWith('#/explore') ||
-        rawSrc.startsWith('#/notes') ||
-        rawSrc.startsWith('#/study-materials') ||
-        rawSrc.startsWith('#/pdf-library') ||
-        rawSrc.startsWith('#/articles') ||
-        rawSrc.startsWith('#/videos') ||
-        rawSrc.startsWith('#/poems-stories') ||
-        rawSrc.startsWith('#/categories')
-      ) {
-        referrerSource = 'explore';
-        referrerLabel = 'Explore Catalog';
-      } else if (rawSrc.startsWith('#/creator-profile') || rawSrc.startsWith('#/creators')) {
-        referrerSource = 'profile';
-        referrerLabel = 'Creator Profile';
-      } else if (rawSrc.startsWith('#/dashboard')) {
-        referrerSource = 'internal';
-        referrerLabel = 'Reader Library';
-      } else if (rawSrc === '#/' || rawSrc === '#') {
-        referrerSource = 'internal';
-        referrerLabel = 'ScholarPress Home';
-      }
-    } else if (rawReferer) {
-      try {
-        const refUrl = new URL(rawReferer);
-        const refHost = refUrl.hostname.toLowerCase().replace(/^www\./, '');
-        const cleanReqHost = reqHost.split(':')[0].replace(/^www\./, '');
-        if (refHost && refHost !== cleanReqHost) {
-          if (refHost.includes('google.')) {
-            referrerSource = 'search';
-            referrerLabel = 'Google Search';
-          } else if (refHost.includes('bing.') || refHost.includes('duckduckgo.') || refHost.includes('yahoo.')) {
-            referrerSource = 'search';
-            referrerLabel = 'Web Search';
-          } else if (refHost.includes('youtube.') || refHost === 'youtu.be') {
-            referrerSource = 'social';
-            referrerLabel = 'YouTube';
-          } else if (refHost.includes('whatsapp.') || refHost === 'wa.me' || refHost === 't.me' || refHost.includes('telegram.')) {
-            referrerSource = 'social';
-            referrerLabel = 'Messaging / Share';
-          } else if (
-            refHost.includes('instagram.') ||
-            refHost.includes('facebook.') ||
-            refHost === 'fb.com' ||
-            refHost.includes('linkedin.') ||
-            refHost === 'x.com' ||
-            refHost.includes('twitter.') ||
-            refHost.includes('reddit.')
-          ) {
-            referrerSource = 'social';
-            referrerLabel = 'Social Media';
-          } else {
-            referrerSource = 'external';
-            referrerLabel = refHost.slice(0, 60);
-          }
-        }
-      } catch {
-        // Ignore malformed referer
-      }
-    }
-
-    const visitorIdentity = req.user?.id
-      ? `u:${req.user.id}`
-      : `anon:${req.ip || '0.0.0.0'}:${String(req.headers['user-agent'] || '').slice(0, 120)}`;
-    const visitorHash = crypto.createHash('sha256').update(visitorIdentity).digest('hex').slice(0, 24);
-
-    if (item.status === 'approved' && !item.deletedAt) {
-      queueContentView(item.id, {
-        userId: req.user?.id ?? null,
-        visitorHash,
-        referrerSource,
-        referrerLabel,
-      });
-    } else {
-      queueContentView(item.id);
-    }
-
-    // Consolidate all 4 per-user state lookups (purchase, bookmark, like, follow) into 1 SQL query
-    let hasPurchased = false;
-    let isBookmarked = false;
-    let isLiked = false;
-    let isFollowingCreator = false;
-
-    let watchProgress: {
-      watchedSeconds: number;
-      durationSeconds: number;
-      lastPositionSeconds: number;
-      progressPercent: number;
-      completed: boolean;
-    } | null = null;
 
     if (req.user) {
-      const [stateResult, wpRows] = await Promise.all([
+      const guaranteedAccess = Boolean(item.isFree || isOwner || isAdmin);
+      const [stateResult, wpRows, discRes, preloadedBody] = await Promise.all([
         db.execute(sql`
           SELECT
             EXISTS (
@@ -892,6 +978,8 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
             )
           )
           .limit(1),
+        loadDiscussionAndRelated(),
+        guaranteedAccess ? loadUnlockedBody() : Promise.resolve(null),
       ]);
       const st = (stateResult.rows?.[0] || {}) as Record<string, unknown>;
       hasPurchased = Boolean(st.has_purchased);
@@ -899,6 +987,13 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
       isLiked = Boolean(st.is_liked);
       isFollowingCreator = Boolean(st.is_following);
       watchProgress = wpRows[0] || null;
+      commentRows = discRes.commentRows;
+      reviewRows = discRes.reviewRows;
+      related = discRes.related;
+      bodyContent = preloadedBody;
+      if (!guaranteedAccess && hasPurchased) {
+        bodyContent = await loadUnlockedBody();
+      }
     }
 
     const isAuthenticated = Boolean(req.user);
@@ -947,8 +1042,8 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
         authorName: customAuthor || null,
         publisherName: (item.publisherName || '').trim() || null,
         shortDescription: item.shortDescription,
-        detailedDescriptionHtml: hasAccess ? item.detailedDescriptionHtml : null,
-        bodyHtml: hasAccess ? item.bodyHtml : null,
+        detailedDescriptionHtml: hasAccess ? (bodyContent?.detailedDescriptionHtml ?? null) : null,
+        bodyHtml: hasAccess ? (bodyContent?.bodyHtml ?? null) : null,
         previewHtml: null,
         coverImageUrl: resolvePublicCoverUrl(item.id, item.coverImageUrl),
         categoryId: item.categoryId,

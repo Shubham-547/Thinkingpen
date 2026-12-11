@@ -137,6 +137,166 @@ export function invalidateClientCache() {
   } catch {}
 }
 
+export function getRouteQueryString() {
+  if (typeof window === 'undefined') return '';
+  const hash = window.location.hash || '';
+  if (hash.startsWith('#/')) {
+    const idx = hash.indexOf('?');
+    return idx !== -1 ? hash.slice(idx + 1) : '';
+  }
+  return (window.location.search || '').replace(/^\?/, '');
+}
+
+export function getCurrentUrlKey() {
+  if (typeof window === 'undefined') return '/';
+  const hash = window.location.hash || '';
+  if (hash.startsWith('#/')) return hash;
+  return `${window.location.pathname || '/'}${window.location.search || ''}`;
+}
+
+export function navigateTo(to, { replace = false } = {}) {
+  if (typeof window === 'undefined') return;
+  const target = String(to || '/').trim() || '/';
+  if (target.startsWith('#/')) {
+    if (replace) {
+      try {
+        window.history.replaceState(null, '', `/${target}`);
+        window.dispatchEvent(new Event('sp:navigate'));
+        return;
+      } catch {}
+    }
+    if (window.location.hash === target) {
+      window.dispatchEvent(new Event('sp:navigate'));
+    } else {
+      window.location.hash = target;
+    }
+    return;
+  }
+
+  const normalized = target.startsWith('/') ? target : `/${target}`;
+  const current = `${window.location.pathname || '/'}${window.location.search || ''}`;
+  const hadHash = Boolean(window.location.hash);
+  if (replace) {
+    window.history.replaceState(null, '', normalized);
+  } else if (current !== normalized || hadHash) {
+    window.history.pushState(null, '', normalized);
+  }
+  window.dispatchEvent(new Event('sp:navigate'));
+}
+
+export function renderRecoveryCardHtml({
+  title = 'Unable to load content',
+  message = 'The server encountered a temporary issue. Please try again or return home.',
+  retryId = 'sp-recovery-retry',
+  showRetry = true,
+  backId = 'sp-recovery-back',
+  showBack = true,
+  catalogHref = '/explore',
+  catalogLabel = 'Browse Catalog',
+  homeHref = '/',
+  extraHtml = '',
+} = {}) {
+  return `
+    <div class="max-w-2xl mx-auto px-4 py-12 sm:py-16">
+      <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 text-center shadow-sm">
+        <div class="w-12 h-12 rounded-2xl mx-auto mb-4 flex items-center justify-center bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200/80 dark:border-amber-900/60">
+          <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m0 3.75h.008v.008H12v-.008zM10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+          </svg>
+        </div>
+        <h2 class="font-display text-xl sm:text-2xl font-semibold text-slate-900 dark:text-white mb-2">${esc(title)}</h2>
+        <p class="text-sm text-slate-600 dark:text-slate-400 mb-6 max-w-md mx-auto leading-relaxed">${esc(message)}</p>
+        <div class="flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
+          ${extraHtml || ''}
+          ${
+            showRetry
+              ? `<button type="button" id="${esc(retryId)}" class="min-h-[42px] inline-flex items-center justify-center px-5 py-2 text-xs sm:text-sm font-semibold rounded-lg bg-[#5a1fd8] hover:bg-[#4c1d95] text-white transition-colors">Retry</button>`
+              : ''
+          }
+          ${
+            showBack
+              ? `<button type="button" id="${esc(backId)}" data-sp-action="go-back" class="min-h-[42px] inline-flex items-center justify-center px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1120] text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">Go Back</button>`
+              : ''
+          }
+          ${
+            catalogHref
+              ? `<a href="${esc(catalogHref)}" class="min-h-[42px] inline-flex items-center justify-center px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1120] text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">${esc(catalogLabel)}</a>`
+              : ''
+          }
+          <a href="${esc(homeHref)}" class="min-h-[42px] inline-flex items-center justify-center px-5 py-2 text-xs sm:text-sm font-semibold rounded-lg bg-[#0F2547] hover:bg-[#1B3B6F] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 transition-colors">Return to Home</a>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+const DEFAULT_API_TIMEOUT_MS = 12_000;
+const RETRYABLE_GET_STATUSES = new Set([502, 503, 504]);
+
+function waitWithSignal(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason || new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason || new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function fetchWithTimeout(url, fetchOpts, timeoutMs) {
+  const outerSignal = fetchOpts.signal;
+  if (outerSignal?.aborted) {
+    throw outerSignal.reason || new DOMException('Aborted', 'AbortError');
+  }
+  const hasAbortCtrl = typeof AbortController !== 'undefined';
+  const controller = hasAbortCtrl ? new AbortController() : null;
+  let timedOut = false;
+  let onOuterAbort = null;
+  let timer = null;
+
+  if (controller) {
+    if (outerSignal) {
+      onOuterAbort = () => controller.abort(outerSignal.reason || new DOMException('Aborted', 'AbortError'));
+      outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+    }
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs);
+    }
+  }
+
+  try {
+    return await fetch(url, {
+      ...fetchOpts,
+      signal: controller ? controller.signal : outerSignal,
+    });
+  } catch (err) {
+    if (timedOut) {
+      const timeoutErr = new Error('Request timed out while contacting ScholarPress. Please retry.');
+      timeoutErr.name = 'TimeoutError';
+      timeoutErr.status = 504;
+      timeoutErr.isTransientNetwork = true;
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (outerSignal && onOuterAbort) {
+      outerSignal.removeEventListener('abort', onOuterAbort);
+    }
+  }
+}
+
 export async function apiFetch(url, options = {}) {
   const method = String(options.method || 'GET').toUpperCase();
   const ttlMs = method === 'GET' && !options.noCache ? getClientCacheTtlMs(url) : 0;
@@ -151,7 +311,11 @@ export async function apiFetch(url, options = {}) {
     }
   }
 
-  const runFetch = async () => {
+  const timeoutMs = typeof options.timeoutMs === 'number' ? options.timeoutMs : DEFAULT_API_TIMEOUT_MS;
+  const allowGetRetry = method === 'GET' && options.retry !== false;
+  const maxRetries = allowGetRetry ? (typeof options.retries === 'number' ? Math.max(0, options.retries) : 2) : 0;
+
+  const executeAttempt = async () => {
     const token = await getAuthToken();
     const headers = new Headers(options.headers || {});
     if (token && !headers.has('Authorization')) {
@@ -162,27 +326,45 @@ export async function apiFetch(url, options = {}) {
       headers.set('Content-Type', 'application/json');
     }
 
-    const res = await fetch(url, {
-      ...options,
-      headers,
-      body:
-        !isFormData && options.body && typeof options.body !== 'string'
-          ? JSON.stringify(options.body)
-          : options.body,
-    });
+    const res = await fetchWithTimeout(
+      url,
+      {
+        ...options,
+        method,
+        headers,
+        body:
+          !isFormData && options.body && typeof options.body !== 'string'
+            ? JSON.stringify(options.body)
+            : options.body,
+      },
+      timeoutMs
+    );
 
+    const contentType = String(res.headers.get('content-type') || '').toLowerCase();
     const text = await res.text();
     let data = {};
+    let parsedJson = true;
     try {
       data = text ? JSON.parse(text) : {};
     } catch {
+      parsedJson = false;
       data = { raw: text };
+    }
+
+    if (res.ok && !parsedJson && url.startsWith('/api/') && contentType.includes('text/html')) {
+      const warmupErr = new Error('ScholarPress is warming up. Please retry in a moment.');
+      warmupErr.status = 503;
+      warmupErr.data = data;
+      warmupErr.isTransientNetwork = true;
+      throw warmupErr;
     }
 
     if (!res.ok) {
       const fallbackMsg =
         res.status === 403
           ? 'Request blocked (403). Please refresh the page or check your account status.'
+          : RETRYABLE_GET_STATUSES.has(res.status)
+          ? 'ScholarPress is temporarily unavailable. Please retry in a moment.'
           : `Request failed (${res.status})`;
       const err = new Error(data.error || fallbackMsg);
       err.status = res.status;
@@ -198,12 +380,36 @@ export async function apiFetch(url, options = {}) {
     return data;
   };
 
+  const runFetchWithRetries = async () => {
+    let lastError = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      try {
+        return await executeAttempt();
+      } catch (err) {
+        lastError = err;
+        const callerAborted = Boolean(options.signal?.aborted) || (err?.name === 'AbortError' && !err?.isTransientNetwork);
+        if (callerAborted) throw err;
+
+        const isRetryable =
+          allowGetRetry &&
+          attempt < maxRetries &&
+          (RETRYABLE_GET_STATUSES.has(err?.status) || err?.name === 'TimeoutError' || err?.name === 'TypeError' || err?.isTransientNetwork);
+
+        if (!isRetryable) throw err;
+        const baseDelay = attempt === 0 ? 350 : 850;
+        const jitter = Math.floor(Math.random() * 140);
+        await waitWithSignal(baseDelay + jitter, options.signal);
+      }
+    }
+    throw lastError;
+  };
+
   if (ttlMs > 0) {
-    const promise = runFetch().finally(() => inflightGetRequests.delete(url));
+    const promise = runFetchWithRetries().finally(() => inflightGetRequests.delete(url));
     inflightGetRequests.set(url, promise);
     return promise;
   }
-  return runFetch();
+  return runFetchWithRetries();
 }
 
 export async function refreshCurrentUser() {
@@ -214,15 +420,22 @@ export async function refreshCurrentUser() {
       notifyStore();
       return null;
     }
-    const data = await apiFetch('/api/auth/me');
+    const data = await apiFetch('/api/auth/me', { timeoutMs: 10_000, retries: 1 });
     store.user = data.user || null;
     notifyStore();
     return store.user;
-  } catch {
-    store.user = null;
-    setSessionToken(null);
-    notifyStore();
-    return null;
+  } catch (err) {
+    const isConfirmedRejection =
+      err?.status === 401 ||
+      err?.status === 403 ||
+      Boolean(err?.data?.accountBlocked) ||
+      Boolean(err?.data?.accountDeleted);
+    if (isConfirmedRejection) {
+      store.user = null;
+      setSessionToken(null);
+      notifyStore();
+    }
+    return store.user;
   }
 }
 
@@ -559,7 +772,7 @@ export function renderContentCard(item, indexOrOpts = {}) {
 
   return `
     <article data-content-id="${esc(item.id)}" style="content-visibility:auto;contain-intrinsic-size:0 370px;" class="group bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col transition-colors hover:border-slate-300 dark:hover:border-slate-700">
-      <a href="#/content/${esc(item.slug)}" class="block relative overflow-hidden">
+      <a href="/content/${esc(item.slug)}" class="block relative overflow-hidden">
         ${renderCoverImage(item.coverImageUrl, item.title, aspectClass, {
           priority: isPriority,
           width: 480,
@@ -586,7 +799,7 @@ export function renderContentCard(item, indexOrOpts = {}) {
         <div class="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-xs text-slate-600 dark:text-slate-400 mb-2">
           ${metaParts.map((m) => `<span>${esc(m)}</span>`).join('<span aria-hidden="true">·</span>')}
         </div>
-        <a href="#/content/${esc(item.slug)}" class="font-display text-lg font-semibold text-slate-900 dark:text-slate-100 leading-snug hover:text-[#1B3B6F] dark:hover:text-sky-300 transition-colors line-clamp-2 mb-2">
+        <a href="/content/${esc(item.slug)}" class="font-display text-lg font-semibold text-slate-900 dark:text-slate-100 leading-snug hover:text-[#1B3B6F] dark:hover:text-sky-300 transition-colors line-clamp-2 mb-2">
           ${esc(item.title)}
         </a>
         <p class="text-sm text-slate-600 dark:text-slate-400 line-clamp-2 mb-4 flex-1">
@@ -601,7 +814,7 @@ export function renderContentCard(item, indexOrOpts = {}) {
         }
         <div class="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 text-xs">
           <div class="min-w-0 truncate text-slate-600 dark:text-slate-400">
-            <a href="#/creator-profile/${esc(item.creatorId)}" class="hover:text-slate-900 dark:hover:text-white font-medium">${esc(item.creatorName)}</a>
+            <a href="/creator-profile/${esc(item.creatorId)}" class="hover:text-slate-900 dark:hover:text-white font-medium">${esc(item.creatorName)}</a>
             <span class="mx-1.5 text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
             <span class="tabular-nums">${ratingText}</span>
           </div>

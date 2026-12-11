@@ -20,7 +20,7 @@ export function renderVerifyEmailPage(container) {
   const prefillToken = qs.get('token') || '';
 
   container.innerHTML = `
-    <section aria-labelledby="verify-email-heading" class="max-w-md mx-auto px-4 py-8 sm:py-16">
+    <section aria-labelledby="verify-email-heading" class="w-full max-w-md mx-auto px-4 py-8 sm:py-16">
       <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-700 rounded-xl p-5 sm:p-8 shadow-sm">
         <h1 id="verify-email-heading" class="font-display text-2xl font-semibold text-slate-900 dark:text-white mb-2">Verify Email Address</h1>
         <p class="text-sm text-slate-700 dark:text-slate-300 mb-6">Confirm your email verification token below to mark your account verified.</p>
@@ -51,7 +51,7 @@ export function renderVerifyEmailPage(container) {
 
 export function renderLoginPage(container) {
   container.innerHTML = `
-    <section aria-labelledby="login-page-heading" class="max-w-md mx-auto px-4 py-8 sm:py-12">
+    <section aria-labelledby="login-page-heading" class="w-full max-w-md mx-auto px-4 py-8 sm:py-12">
       <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-700 rounded-xl p-5 sm:p-8 shadow-sm">
         <h1 id="login-page-heading" class="font-display text-2xl font-semibold text-slate-900 dark:text-white mb-1.5">
           Sign in to ScholarPress

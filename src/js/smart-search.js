@@ -1,4 +1,4 @@
-import { apiFetch, esc, formatInr } from './api.js';
+import { apiFetch, esc, formatInr, navigateTo } from './api.js';
 
 function highlightMatchHtml(text, rawQuery) {
   const safeText = esc(text || '');
@@ -80,7 +80,7 @@ export function attachSmartSearch({
     if (typeof onSelectQuery === 'function') {
       onSelectQuery(clean);
     } else {
-      window.location.hash = clean ? `#/explore?q=${encodeURIComponent(clean)}` : '#/explore';
+      navigateTo(clean ? `/explore?q=${encodeURIComponent(clean)}` : '/explore');
     }
   };
 
@@ -146,7 +146,7 @@ export function attachSmartSearch({
           ${data.matchingVideos
             .map((mv) => {
               const idx = itemIdx++;
-              const href = `#/content/${encodeURIComponent(mv.slug)}`;
+              const href = `/content/${encodeURIComponent(mv.slug)}`;
               flatOptions.push({ type: 'href', value: href });
               const subMeta = [mv.classLevel, mv.subjectName || mv.categoryName, mv.contentType, mv.creatorName]
                 .filter(Boolean)
@@ -178,8 +178,8 @@ export function attachSmartSearch({
               const idx = itemIdx++;
               const href =
                 sb.kind === 'category'
-                  ? `#/explore?category=${encodeURIComponent(sb.slug)}`
-                  : `#/explore?subject=${encodeURIComponent(sb.slug)}`;
+                  ? `/explore?category=${encodeURIComponent(sb.slug)}`
+                  : `/explore?subject=${encodeURIComponent(sb.slug)}`;
               flatOptions.push({ type: 'href', value: href });
               return `
                 <a href="${href}" data-ss-idx="${idx}" class="w-full px-3.5 py-2 flex items-center justify-between gap-2 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-indigo-50/70 dark:hover:bg-slate-800/70 transition-colors">
@@ -317,7 +317,7 @@ export function attachSmartSearch({
         triggerQuerySelect(opt.value);
       } else {
         closeDropdown();
-        window.location.hash = opt.value;
+        navigateTo(opt.value);
       }
     }
   };

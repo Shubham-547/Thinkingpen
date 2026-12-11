@@ -6,9 +6,9 @@ import compression from 'compression';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import dotenv from 'dotenv';
-import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { db } from './src/db/index.ts';
-import { categories, contents, subjects, users } from './src/db/schema.ts';
+import { categories, contentTags, contents, creatorProfiles, subjects, users } from './src/db/schema.ts';
 import authRoutes, { purgeExpiredPasswordResetTokens, purgeExpiredPendingSignups } from './src/routes/auth.ts';
 import catalogRoutes, { warmHomeCache } from './src/routes/catalog.ts';
 import communityRoutes from './src/routes/community.ts';
@@ -20,7 +20,7 @@ import { ensureBaselineCatalog } from './src/db/bootstrap.ts';
 import { getOrCompute } from './src/lib/cache.ts';
 import { backfillMissingEmbeddings } from './src/lib/embeddings.ts';
 import { flushPendingViews } from './src/lib/jobs.ts';
-import { resolvePublicCoverUrl } from './src/lib/media.ts';
+import { resolvePublicAvatarUrl, resolvePublicCoverUrl } from './src/lib/media.ts';
 import { getTrustedAppBaseUrl } from './src/lib/security.ts';
 
 dotenv.config();
@@ -32,6 +32,9 @@ interface RouteSeoMeta {
   canonicalPath: string;
   ogType: string;
   ogImage?: string;
+  statusCode: number;
+  ssrHtml?: string;
+  jsonLd?: Record<string, unknown>;
 }
 
 const DEFAULT_OG_IMAGE_PATH = '/scholarpress-app-icon.png';
@@ -177,6 +180,20 @@ function escapeHtmlText(value: string): string {
     .replace(/>/g, '&gt;');
 }
 
+function serializeJsonLd(data: Record<string, unknown>): string {
+  return JSON.stringify(data)
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+function toAbsoluteUrl(baseUrl: string, relOrAbs?: string | null): string | undefined {
+  const val = String(relOrAbs || '').trim();
+  if (!val) return undefined;
+  if (/^https?:\/\//i.test(val)) return val;
+  return `${baseUrl}${val.startsWith('/') ? val : `/${val}`}`;
+}
+
 function stripBetweenMarkers(html: string, startMarker: string, endMarker: string): string {
   const startIdx = html.indexOf(startMarker);
   const endIdx = html.indexOf(endMarker);
@@ -196,51 +213,55 @@ const EXPLORE_SSR_ROUTES = new Set([
 
 const BASE_CRITICAL_CSS = `
   @font-face{font-family:"Inter Fallback";src:local("Arial"),local("Helvetica Neue"),local("Liberation Sans"),local("DejaVu Sans");size-adjust:107.4%;ascent-override:90.2%;descent-override:22.48%;line-gap-override:0%}
-  html,body{margin:0;font-family:"Inter","Inter Fallback",system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;background:#F8FAFC;color:#0F172A;overflow-x:clip}
-  html.dark,html.dark body{background:#0B1120;color:#F1F5F9}
-  *,::before,::after{box-sizing:border-box}
-  #app-shell{min-height:100vh;display:flex;flex-direction:column}
-  .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
-  .hidden{display:none}
-  #sp-header-spacer,#sp-ssr-header-spacer{height:56px;width:100%;flex-shrink:0;background:#eaf1ff;border-bottom:1px solid rgba(224,231,255,.9)}
-  html.dark #sp-header-spacer,html.dark #sp-ssr-header-spacer{background:#0B1120;border-bottom-color:#1e293b}
-  #site-header-slot header{position:fixed;top:0;left:0;right:0;z-index:40;max-width:100%;background:rgba(234,241,255,.95);border-bottom:1px solid rgba(224,231,255,.9)}
-  html.dark #site-header-slot header{background:rgba(11,17,32,.95);border-bottom-color:#1e293b}
-  #site-header-slot header>div:first-child{max-width:1440px;margin:0 auto;padding:0 .625rem;height:56px;display:flex;align-items:center;justify-content:space-between;gap:.375rem}
-  #site-header-slot header>div:first-child>div{display:flex;align-items:center;gap:.25rem;min-width:0}
-  #site-header-slot header a{text-decoration:none}
-  #site-header-slot header a.whitespace-nowrap{display:flex;align-items:center;gap:.375rem;white-space:nowrap;min-width:0}
-  #site-header-slot header svg{flex-shrink:0;width:1rem;height:1rem}
-  #site-header-slot header #mobile-nav-btn svg{width:1.25rem;height:1.25rem}
-  #site-header-slot header a.whitespace-nowrap svg{width:1.75rem;height:1.5rem}
-  #site-header-slot header .text-\\[15px\\]{font-size:15px;font-weight:800;line-height:1}
-  #site-header-slot header .text-\\[8\\.5px\\]{display:block;font-size:8.5px;font-weight:600;margin-top:2px;color:#1b1b3a}
-  html.dark #site-header-slot header .text-\\[8\\.5px\\]{color:#cbd5e1}
-  #mobile-nav-btn,#mobile-search-trigger,#theme-toggle-btn{background:transparent;border:0;padding:0;display:inline-flex;align-items:center;justify-content:center;width:2rem;height:2rem;border-radius:9999px;color:#0f0f4d;flex-shrink:0}
-  #mobile-search-trigger{background:rgba(255,255,255,.9);border:1px solid #e0e7ff}
-  #site-header-slot header a[href="#/login"],#site-header-slot header a[href="#/signup"]{display:inline-flex;align-items:center;justify-content:center;min-height:34px;padding:.375rem .625rem;border-radius:9999px;font-size:11px;font-weight:600;white-space:nowrap}
-  #site-header-slot header a[href="#/login"]{background:#5a1fd8;color:#fff}
-  #site-header-slot header a[href="#/signup"]{background:#fff;color:#0f0f4d;border:1px solid #5a1fd8}
-  #site-header-slot header nav a{display:inline-flex;align-items:center;gap:.375rem;padding:.5rem .875rem;min-height:40px;border-radius:9999px;font-size:13px;font-weight:500;white-space:nowrap;color:#1b1b3a}
-  html.dark #site-header-slot header nav a{color:#e2e8f0}
-  #site-header-slot header nav a[aria-current="page"]{background:#5a1fd8;color:#fff;font-weight:600}
-  #header-search-form{align-items:center;background:#fff;border:1px solid #e0e7ff;border-radius:9999px;height:44px;width:14rem;padding:0 .75rem 0 1rem}
-  #header-search-form input{flex:1;min-width:0;border:0;background:transparent;font-size:.75rem;outline:none}
-  #header-search-form button{border:0;background:transparent;display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px}
-  #mobile-bottom-nav-slot nav{position:fixed;bottom:0;left:0;right:0;z-index:40;height:56px;background:rgba(255,255,255,.95);border-top:1px solid #e0e7ff;display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
-  html.dark #mobile-bottom-nav-slot nav{background:rgba(11,17,32,.95);border-top-color:#1e293b}
-  #mobile-bottom-nav-slot nav a{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;font-weight:600;text-decoration:none;color:#475569}
-  #mobile-bottom-nav-slot nav svg{width:20px;height:20px;flex-shrink:0}
-  #page-root{flex:1 1 0%;min-height:calc(100dvh - 3.5rem)}
-  #theme-toggle-btn.hidden,#site-header-slot nav.hidden,#header-search-form.hidden{display:none}
-  @media(min-width:640px){#sp-header-spacer,#sp-ssr-header-spacer{height:68px}#site-header-slot header>div:first-child{padding:0 1.5rem;height:68px;gap:1rem}#site-header-slot header>div:first-child>div{gap:.625rem}#site-header-slot header a.whitespace-nowrap svg{width:2.75rem;height:2.25rem}#site-header-slot header .text-\\[15px\\]{font-size:24px}#site-header-slot header .text-\\[8\\.5px\\]{font-size:11px}#site-header-slot header a[href="#/login"],#site-header-slot header a[href="#/signup"]{min-height:40px;padding:.375rem 1.125rem;font-size:.75rem}#theme-toggle-btn.sm\\:flex{display:inline-flex;width:40px;height:40px}#mobile-search-trigger{width:40px;height:40px}.sm\\:inline{display:inline}.sm\\:hidden{display:none}#page-root{min-height:calc(100dvh - 68px)}}
-  @media(min-width:768px){#mobile-bottom-nav-slot nav.md\\:hidden,.md\\:hidden{display:none}}
-  @media(min-width:1024px){#site-header-slot header>div:first-child{padding:0 2rem}#site-header-slot header a[href="#/login"]{background:#fff;color:#5a1fd8;border:1px solid #5a1fd8}#site-header-slot header a[href="#/signup"]{background:#5a1fd8;color:#fff;border-color:transparent}#site-header-slot nav.lg\\:flex,.lg\\:flex{display:flex}#mobile-nav-btn.lg\\:hidden,.lg\\:hidden{display:none}}
-  @media(min-width:1280px){#header-search-form.xl\\:flex,.xl\\:flex{display:flex}#mobile-search-trigger.xl\\:hidden,.xl\\:hidden{display:none}}
+  @layer sp_critical{
+    html,body{margin:0;font-family:"Inter","Inter Fallback",system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;background:#F8FAFC;color:#0F172A;overflow-x:clip}
+    html.dark,html.dark body{background:#0B1120;color:#F1F5F9}
+    *,::before,::after{box-sizing:border-box}
+    #app-shell{min-height:100vh;display:flex;flex-direction:column}
+    .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+    .hidden{display:none}
+    #sp-header-spacer,#sp-ssr-header-spacer{height:56px;width:100%;flex-shrink:0;background:#eaf1ff;border-bottom:1px solid rgba(224,231,255,.9)}
+    html.dark #sp-header-spacer,html.dark #sp-ssr-header-spacer{background:#0B1120;border-bottom-color:#1e293b}
+    #site-header-slot header{position:fixed;top:0;left:0;right:0;z-index:40;width:100%;max-width:100%;background:rgba(234,241,255,.95);border-bottom:1px solid rgba(224,231,255,.9)}
+    html.dark #site-header-slot header{background:rgba(11,17,32,.95);border-bottom-color:#1e293b}
+    #site-header-slot header>div:first-child{width:100%;max-width:1440px;margin:0 auto;padding:0 .625rem;height:56px;display:flex;align-items:center;justify-content:space-between;gap:.375rem}
+    #site-header-slot header>div:first-child>div{display:flex;align-items:center;gap:.25rem;min-width:0}
+    #site-header-slot header a{text-decoration:none}
+    #site-header-slot header a.whitespace-nowrap{display:flex;align-items:center;gap:.375rem;white-space:nowrap;min-width:0}
+    #site-header-slot header svg{flex-shrink:0;width:1rem;height:1rem}
+    #site-header-slot header #mobile-nav-btn svg{width:1.25rem;height:1.25rem}
+    #site-header-slot header a.whitespace-nowrap svg{width:1.75rem;height:1.5rem}
+    #site-header-slot header .text-\\[15px\\]{font-size:15px;font-weight:800;line-height:1}
+    #site-header-slot header .text-\\[8\\.5px\\]{display:block;font-size:8.5px;font-weight:600;margin-top:2px;color:#1b1b3a}
+    html.dark #site-header-slot header .text-\\[8\\.5px\\]{color:#cbd5e1}
+    #mobile-nav-btn,#mobile-search-trigger,#theme-toggle-btn{background:transparent;border:0;padding:0;display:inline-flex;align-items:center;justify-content:center;width:2rem;height:2rem;border-radius:9999px;color:#0f0f4d;flex-shrink:0}
+    #mobile-search-trigger{background:rgba(255,255,255,.9);border:1px solid #e0e7ff}
+    #site-header-slot header a[href="#/login"],#site-header-slot header a[href="#/signup"]{display:inline-flex;align-items:center;justify-content:center;min-height:34px;padding:.375rem .625rem;border-radius:9999px;font-size:11px;font-weight:600;white-space:nowrap}
+    #site-header-slot header a[href="#/login"]{background:#5a1fd8;color:#fff}
+    #site-header-slot header a[href="#/signup"]{background:#fff;color:#0f0f4d;border:1px solid #5a1fd8}
+    #site-header-slot header nav a{display:inline-flex;align-items:center;gap:.25rem;padding:.375rem .625rem;min-height:38px;border-radius:9999px;font-size:12.5px;font-weight:500;white-space:nowrap;color:#1b1b3a}
+    html.dark #site-header-slot header nav a{color:#e2e8f0}
+    #site-header-slot header nav a[aria-current="page"]{background:#5a1fd8;color:#fff;font-weight:600}
+    #header-search-form{align-items:center;background:#fff;border:1px solid #e0e7ff;border-radius:9999px;height:40px;width:11rem;padding:0 .5rem 0 .875rem}
+    #header-search-form input{flex:1;min-width:0;border:0;background:transparent;font-size:.75rem;outline:none}
+    #header-search-form button{border:0;background:transparent;display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px}
+    #mobile-bottom-nav-slot nav{position:fixed;bottom:0;left:0;right:0;z-index:40;height:56px;background:rgba(255,255,255,.95);border-top:1px solid #e0e7ff;display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+    html.dark #mobile-bottom-nav-slot nav{background:rgba(11,17,32,.95);border-top-color:#1e293b}
+    #mobile-bottom-nav-slot nav a{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;font-weight:600;text-decoration:none;color:#475569}
+    #mobile-bottom-nav-slot nav svg{width:20px;height:20px;flex-shrink:0}
+    #page-root{width:100%;min-width:0;flex:1 1 0%;min-height:calc(100dvh - 3.5rem)}
+    #theme-toggle-btn.hidden,#site-header-slot nav.hidden,#header-search-form.hidden{display:none}
+    @media(min-width:640px){#sp-header-spacer,#sp-ssr-header-spacer{height:68px}#site-header-slot header>div:first-child{padding:0 1.25rem;height:68px;gap:.75rem}#site-header-slot header>div:first-child>div{gap:.5rem}#site-header-slot header a.whitespace-nowrap svg{width:2.5rem;height:2rem}#site-header-slot header .text-\\[15px\\]{font-size:22px}#site-header-slot header .text-\\[8\\.5px\\]{font-size:10.5px}#site-header-slot header a[href="#/login"]{min-height:38px;padding:.375rem .875rem;font-size:.75rem}#site-header-slot header a[href="#/signup"]{min-height:38px;padding:.375rem 1rem;font-size:.75rem}#theme-toggle-btn.sm\\:flex{display:inline-flex;width:38px;height:38px}#mobile-search-trigger{width:36px;height:36px}.sm\\:inline{display:inline}.sm\\:hidden{display:none}#page-root{min-height:calc(100dvh - 68px)}}
+    @media(min-width:768px){#mobile-bottom-nav-slot nav.md\\:hidden,.md\\:hidden{display:none}}
+    @media(min-width:1024px){#site-header-slot header>div:first-child{padding:0 1.5rem}#site-header-slot header>div:first-child>div:first-child{flex-shrink:0}#site-header-slot header a.whitespace-nowrap svg{width:2.25rem;height:1.75rem}#site-header-slot header .text-\\[15px\\]{font-size:19px}#site-header-slot header .text-\\[8\\.5px\\]{font-size:9.5px}#site-header-slot header a[href="#/login"]{background:#fff;color:#5a1fd8;border:1px solid #5a1fd8}#site-header-slot header a[href="#/signup"]{background:#5a1fd8;color:#fff;border-color:transparent}#site-header-slot nav.lg\\:flex,.lg\\:flex{display:flex}#mobile-nav-btn.lg\\:hidden,.lg\\:hidden{display:none}}
+    @media(min-width:1280px){#site-header-slot header>div:first-child{padding:0 2rem;gap:1rem}#site-header-slot header a.whitespace-nowrap svg{width:2.5rem;height:2rem}#site-header-slot header .text-\\[15px\\]{font-size:21px}#site-header-slot header .text-\\[8\\.5px\\]{font-size:10.5px}#header-search-form.xl\\:flex,.xl\\:flex{display:flex}#mobile-search-trigger.xl\\:hidden,.xl\\:hidden{display:none}}
+    @media(min-width:1536px){#site-header-slot header a.whitespace-nowrap svg{width:2.75rem;height:2.25rem}#site-header-slot header .text-\\[15px\\]{font-size:23px}#site-header-slot header nav a{padding:.375rem .875rem;min-height:40px;font-size:13px}#header-search-form{height:44px;width:14rem;padding:0 .75rem 0 1rem}}
+  }
 `;
 
 const HOME_CRITICAL_CSS = `
   ${BASE_CRITICAL_CSS}
+  @layer sp_critical{
   :is(#sp-ssr-boot,#sp-home-root) svg{flex-shrink:0}
   :is(#sp-ssr-boot,#sp-home-root) svg.w-3\\.5{width:.875rem;height:.875rem}
   :is(#sp-ssr-boot,#sp-home-root) svg.w-4{width:1rem;height:1rem}
@@ -273,7 +294,7 @@ const HOME_CRITICAL_CSS = `
   :is(#sp-ssr-boot,#sp-home-root) .grid.max-w-md{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.625rem;margin-top:.75rem;max-width:28rem}
   :is(#sp-ssr-boot,#sp-home-root) .grid.max-w-md a{display:inline-flex;align-items:center;justify-content:center;gap:.375rem;min-height:40px;padding:.5rem .75rem;border-radius:9999px;font-size:.75rem;font-weight:700;text-decoration:none;white-space:nowrap}
   :is(#sp-ssr-boot,#sp-home-root) #home-hero-upload-btn{background:linear-gradient(to right,#5a1fd8,#7429e8);color:#fff}
-  :is(#sp-ssr-boot,#sp-home-root) .grid.max-w-md a[href="#/explore"]{background:rgba(255,255,255,.95);color:#0f0f4d;border:1px solid rgba(90,31,216,.55)}
+  :is(#sp-ssr-boot,#sp-home-root) .grid.max-w-md a[href="/explore"],:is(#sp-ssr-boot,#sp-home-root) .grid.max-w-md a[href="#/explore"]{background:rgba(255,255,255,.95);color:#0f0f4d;border:1px solid rgba(90,31,216,.55)}
   :is(#sp-ssr-boot,#sp-home-root) section[aria-label="Quick Categories"] .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.625rem}
   :is(#sp-ssr-boot,#sp-home-root) section[aria-label="Quick Categories"] a{display:flex;align-items:center;gap:.625rem;padding:.625rem;border-radius:1rem;text-decoration:none;border:1px solid #dbeafe;background:#eef5ff;color:#14143c}
   html.dark :is(#sp-ssr-boot,#sp-home-root) section[aria-label="Quick Categories"] a{background:rgba(15,23,42,.6);border-color:#1e293b;color:#f1f5f9}
@@ -341,10 +362,12 @@ const HOME_CRITICAL_CSS = `
     :is(#sp-ssr-boot,#sp-home-root) .xl\\:col-span-9{grid-column:span 9 / span 9}
     :is(#sp-ssr-boot,#sp-home-root) .xl\\:col-span-3{grid-column:span 3 / span 3}
   }
+  }
 `;
 
 const EXPLORE_CRITICAL_CSS = `
   ${BASE_CRITICAL_CSS}
+  @layer sp_critical{
   #sp-ssr-explore-boot{max-width:80rem;margin:0 auto;padding:.25rem .875rem 1.5rem}
   #sp-ssr-explore-boot svg{width:1.25rem;height:1.25rem;flex-shrink:0}
   @media(min-width:640px){#sp-ssr-explore-boot{padding:.5rem 1.5rem 2rem}}
@@ -375,104 +398,214 @@ const EXPLORE_CRITICAL_CSS = `
   #sp-ssr-explore-boot .sp-ex-body{padding:1.25rem;display:flex;flex-direction:column;gap:.75rem}
   #sp-ssr-explore-boot .sp-ex-line{height:.75rem;border-radius:.25rem;background:#e2e8f0}
   html.dark #sp-ssr-explore-boot .sp-ex-line{background:#1e293b}
+  }
 `;
 
-function renderExploreSsrBootHtml(normPath: string): string {
-  const headings: Record<string, { title: string; subtitle: string; isVideo?: boolean }> = {
-    '/explore': {
-      title: 'Explore Educational Catalog',
-      subtitle: 'Smart educational search across notes, PDFs, articles, e-books, research papers, video lectures, poems, and stories.',
-    },
-    '/notes': {
-      title: 'Educational Notes',
-      subtitle: 'Annotated lecture notes, exam revision booklets, and chapter summaries.',
-    },
-    '/study-materials': {
-      title: 'Study Materials',
-      subtitle: 'Notes, PDF documents, e-books, tutorials, and research papers.',
-    },
-    '/pdf-library': {
-      title: 'PDF Document Library',
-      subtitle: 'Downloadable monographs, solved question sets, and academic handbooks.',
-    },
-    '/articles': {
-      title: 'Articles & Essays',
-      subtitle: 'Deep-dive explanatory articles and scholarly commentary.',
-    },
-    '/videos': {
-      title: 'Video Lectures & Recorded Classes',
-      subtitle: 'Recorded courses, conceptual walkthroughs, and tutorial sessions.',
-      isVideo: true,
-    },
-    '/poems-stories': {
-      title: 'Poems & Short Stories',
-      subtitle: 'Original verse anthologies, short fiction, and literary craft essays.',
-    },
-  };
-  const h = headings[normPath] || headings['/explore'];
+interface ExploreSsrCard {
+  id: number;
+  title: string;
+  slug: string;
+  shortDescription: string;
+  coverImageUrl: string | null;
+  contentType: string;
+  language: string;
+  isFree: boolean;
+  priceInr: string;
+  creatorId: number;
+  creatorName: string;
+  categoryName: string | null;
+}
+
+const EXPLORE_SSR_HEADINGS: Record<string, { title: string; subtitle: string; types?: string[]; isVideo?: boolean }> = {
+  '/explore': {
+    title: 'Explore Educational Catalog',
+    subtitle: 'Smart educational search across notes, PDFs, articles, e-books, research papers, video lectures, poems, and stories.',
+  },
+  '/notes': {
+    title: 'Educational Notes',
+    subtitle: 'Annotated lecture notes, exam revision booklets, and chapter summaries.',
+    types: ['Notes', 'Educational Notes', 'Study Material'],
+  },
+  '/study-materials': {
+    title: 'Study Materials',
+    subtitle: 'Notes, PDF documents, e-books, tutorials, and research papers.',
+    types: [
+      'Notes',
+      'Educational Notes',
+      'Study Material',
+      'PDF / Documents',
+      'PDF Document',
+      'E-books',
+      'E-book',
+      'Online Tutorials',
+      'Online Course',
+      'Tutorial',
+      'Research Papers',
+      'Research Paper',
+    ],
+  },
+  '/pdf-library': {
+    title: 'PDF Document Library',
+    subtitle: 'Downloadable monographs, solved question sets, and academic handbooks.',
+    types: ['PDF / Documents', 'PDF Document'],
+  },
+  '/articles': {
+    title: 'Articles & Essays',
+    subtitle: 'Deep-dive explanatory articles and scholarly commentary.',
+    types: ['Articles', 'Article'],
+  },
+  '/videos': {
+    title: 'Video Lectures & Recorded Classes',
+    subtitle: 'Recorded courses, conceptual walkthroughs, and tutorial sessions.',
+    types: ['Video Lectures', 'Video Lecture', 'YouTube Video', 'YouTube Playlist', 'Recorded Class'],
+    isVideo: true,
+  },
+  '/poems-stories': {
+    title: 'Poems & Short Stories',
+    subtitle: 'Original verse anthologies, short fiction, and literary craft essays.',
+    types: ['Poems', 'Poem', 'Stories', 'Story'],
+  },
+};
+
+function renderExploreSsrBootHtml(normPath: string, items: ExploreSsrCard[] = []): string {
+  const h = EXPLORE_SSR_HEADINGS[normPath] || EXPLORE_SSR_HEADINGS['/explore'];
   const mediaCls = h.isVideo
-    ? 'sp-ex-media sp-ex-media-video aspect-video w-full bg-slate-200/80 dark:bg-slate-800'
-    : 'sp-ex-media aspect-[4/3] w-full bg-slate-200/80 dark:bg-slate-800';
-  const cards = Array.from({ length: 6 })
-    .map(
-      () => `<div class="sp-ex-card bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col">
-        <div class="${mediaCls}"></div>
-        <div class="sp-ex-body p-5 space-y-3 flex-1">
-          <div class="sp-ex-line h-3 w-2/3 bg-slate-200 dark:bg-slate-800 rounded"></div>
-          <div class="sp-ex-line h-5 w-11/12 bg-slate-200 dark:bg-slate-800 rounded"></div>
-          <div class="sp-ex-line h-3 w-full bg-slate-100 dark:bg-slate-800/80 rounded"></div>
-          <div class="sp-ex-line h-3 w-4/5 bg-slate-100 dark:bg-slate-800/80 rounded"></div>
+    ? 'sp-ex-media sp-ex-media-video aspect-video w-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden'
+    : 'sp-ex-media aspect-[4/3] w-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden';
+
+  const cards = items.length > 0
+    ? items
+        .map((item) => {
+          const itemHref = `/content/${encodeURIComponent(item.slug)}`;
+          const priceLabel = item.isFree ? 'Free' : `INR ${Number(item.priceInr || 0)}`;
+          const desc = String(item.shortDescription || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+          return `<article class="sp-ex-card bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col">
+            <a href="${escapeHtmlAttr(itemHref)}" class="block ${mediaCls}">
+              ${
+                item.coverImageUrl
+                  ? `<img src="${escapeHtmlAttr(item.coverImageUrl)}" alt="${escapeHtmlAttr(item.title)}" class="w-full h-full object-cover" loading="lazy" />`
+                  : `<div class="w-full h-full flex items-center justify-center text-xs font-semibold text-slate-600 dark:text-slate-300 px-4 text-center">${escapeHtmlText(item.contentType)}</div>`
+              }
+            </a>
+            <div class="sp-ex-body p-5 flex-1 flex flex-col justify-between gap-3">
+              <div>
+                <div class="text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">${escapeHtmlText([item.contentType, item.categoryName, item.language].filter(Boolean).join(' · '))}</div>
+                <h2 class="font-display text-base font-semibold text-slate-900 dark:text-white leading-snug mb-1.5">
+                  <a href="${escapeHtmlAttr(itemHref)}" class="hover:underline">${escapeHtmlText(item.title)}</a>
+                </h2>
+                <p class="text-xs text-slate-600 dark:text-slate-400 line-clamp-2">${escapeHtmlText(desc)}</p>
+              </div>
+              <div class="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
+                <a href="/creator-profile/${item.creatorId}" class="text-slate-700 dark:text-slate-300 hover:underline truncate">${escapeHtmlText(item.creatorName)}</a>
+                <span class="font-semibold text-slate-900 dark:text-white shrink-0">${escapeHtmlText(priceLabel)}</span>
+              </div>
+            </div>
+          </article>`;
+        })
+        .join('')
+    : `<div class="col-span-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111A2E] p-8 text-center">
+        <p class="text-sm text-slate-600 dark:text-slate-400 mb-4">Browse all verified study resources in our educational library.</p>
+        <div class="flex flex-wrap items-center justify-center gap-3 text-xs font-semibold">
+          <a href="/explore" class="px-4 py-2 rounded-lg bg-[#0F2547] text-white">Explore Catalog</a>
+          <a href="/categories" class="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700">Browse Categories</a>
+          <a href="/" class="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700">Return to Home</a>
         </div>
-      </div>`
-    )
-    .join('');
+      </div>`;
+
+  const metaText =
+    items.length > 0
+      ? `Showing ${items.length} published ${items.length === 1 ? 'publication' : 'publications'}`
+      : 'Educational publications directory';
 
   return `<div id="sp-ssr-explore-boot" class="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 pb-6 sm:pb-8 pt-1 sm:pt-2">
     <div class="sp-ex-bar py-2.5 mb-4 sm:mb-5 border-b border-slate-200/80 dark:border-slate-800/80 flex items-center gap-2">
-      <div class="sp-ex-btn w-11 h-11 rounded-full shrink-0" aria-hidden="true"></div>
+      <a href="/" class="sp-ex-btn w-11 h-11 rounded-full shrink-0 text-xs font-semibold" aria-label="Home">Home</a>
       <div class="sp-ex-pill flex-1 h-11 rounded-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#111A2E] px-4 flex items-center text-sm text-slate-500 dark:text-slate-400">Search notes, lectures, chapters, topics...</div>
-      <div class="sp-ex-btn w-11 h-11 rounded-full shrink-0" aria-hidden="true"></div>
+      <a href="/categories" class="sp-ex-btn w-11 h-11 rounded-full shrink-0 text-xs font-semibold" aria-label="Categories">All</a>
     </div>
     <div class="sp-ex-head mb-3">
       <h1 class="sp-ex-h1 font-display text-xl sm:text-2xl font-semibold text-slate-900 dark:text-white">${escapeHtmlText(h.title)}</h1>
       <p class="sp-ex-sub text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">${escapeHtmlText(h.subtitle)}</p>
     </div>
-    <div class="sp-ex-meta min-h-[1.25rem] text-xs text-slate-600 dark:text-slate-400 mb-4">Loading publications...</div>
+    <div class="sp-ex-meta min-h-[1.25rem] text-xs text-slate-600 dark:text-slate-400 mb-4">${escapeHtmlText(metaText)}</div>
     <div class="sp-ex-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">${cards}</div>
   </div>`;
 }
 
+function renderNotFoundSsrHtml(heading: string, message: string): string {
+  return `<section class="max-w-3xl mx-auto px-4 sm:px-6 py-14 sm:py-20 text-center">
+    <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-10 shadow-sm">
+      <h1 class="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mb-3">${escapeHtmlText(heading)}</h1>
+      <p class="text-sm sm:text-base text-slate-600 dark:text-slate-400 max-w-xl mx-auto mb-6">${escapeHtmlText(message)}</p>
+      <nav aria-label="Recovery links" class="flex flex-wrap items-center justify-center gap-3">
+        <a href="/" class="inline-flex items-center justify-center min-h-[42px] px-5 py-2.5 rounded-lg bg-[#0F2547] text-white text-sm font-semibold">Return to Home</a>
+        <a href="/explore" class="inline-flex items-center justify-center min-h-[42px] px-5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-sm font-semibold text-slate-800 dark:text-slate-200">Browse Catalog</a>
+        <a href="/categories" class="inline-flex items-center justify-center min-h-[42px] px-5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-sm font-semibold text-slate-800 dark:text-slate-200">View Categories</a>
+      </nav>
+    </div>
+  </section>`;
+}
+
+function renderStaticPageSsrHtml(normPath: string, title: string, description: string): string {
+  const headings: Record<string, string> = {
+    '/about': 'About ScholarPress',
+    '/contact': 'Contact ScholarPress Editorial Desk',
+    '/privacy': 'Privacy Policy',
+    '/terms': 'Terms & Creator Agreement',
+    '/copyright': 'Copyright, DMCA & Refund Policy',
+  };
+  const h1 = headings[normPath] || title;
+  return `<article class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
+    <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-sm">
+      <nav aria-label="Breadcrumb" class="text-xs text-slate-600 dark:text-slate-400 mb-3">
+        <a href="/" class="hover:underline">Home</a> / <span>${escapeHtmlText(h1)}</span>
+      </nav>
+      <h1 class="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mb-3">${escapeHtmlText(h1)}</h1>
+      <p class="text-sm sm:text-base text-slate-700 dark:text-slate-300 leading-relaxed mb-6">${escapeHtmlText(description)}</p>
+      <div class="flex flex-wrap gap-3 text-xs font-semibold">
+        <a href="/explore" class="px-4 py-2 rounded-lg bg-[#0F2547] text-white">Explore Study Library</a>
+        <a href="/categories" class="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700">Browse Categories</a>
+        <a href="/" class="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700">Return to Home</a>
+      </div>
+    </div>
+  </article>`;
+}
+
 const LOGIN_CRITICAL_CSS = `
-  html,body{margin:0;font-family:"Inter",system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;background:#F8FAFC;color:#0F172A}
-  html.dark,html.dark body{background:#0B1120;color:#F1F5F9}
-  #sp-ssr-header-spacer{height:56px;width:100%;background:#eaf1ff;border-bottom:1px solid rgba(224,231,255,.9)}
-  @media(min-width:640px){#sp-ssr-header-spacer{height:68px}}
-  html.dark #sp-ssr-header-spacer{background:#0B1120;border-bottom-color:#1e293b}
-  #sp-ssr-login-boot :where(.sp-l-wrap){max-width:28rem;margin:0 auto;padding:2rem 1rem}
-  @media(min-width:640px){#sp-ssr-login-boot :where(.sp-l-wrap){padding:3rem 1rem}}
-  #sp-ssr-login-boot :where(.sp-l-card){background:#fff;border:1px solid #e2e8f0;border-radius:.75rem;padding:1.25rem;box-shadow:0 1px 2px rgba(15,23,42,.05)}
-  @media(min-width:640px){#sp-ssr-login-boot :where(.sp-l-card){padding:2rem}}
-  html.dark #sp-ssr-login-boot :where(.sp-l-card){background:#111A2E;border-color:#334155}
-  #sp-ssr-login-boot :where(.sp-l-h1){font-size:1.5rem;line-height:2rem;font-weight:600;color:#0f172a;margin:0 0 .375rem;letter-spacing:-.015em}
-  html.dark #sp-ssr-login-boot :where(.sp-l-h1){color:#fff}
-  #sp-ssr-login-boot :where(.sp-l-sub){font-size:.875rem;line-height:1.25rem;color:#334155;margin:0 0 1.5rem}
-  html.dark #sp-ssr-login-boot :where(.sp-l-sub){color:#cbd5e1}
-  #sp-ssr-login-boot :where(.sp-l-btns){display:flex;flex-direction:column;gap:.625rem;margin-bottom:1.25rem}
-  #sp-ssr-login-boot :where(.sp-l-sbtn){width:100%;min-height:44px;padding:.625rem 1rem;font-size:.875rem;font-weight:600;border-radius:.5rem;border:1px solid #cbd5e1;background:#fff;color:#0f172a;display:flex;align-items:center;justify-content:center;gap:.625rem;box-sizing:border-box}
-  html.dark #sp-ssr-login-boot :where(.sp-l-sbtn){background:#0B1120;border-color:#475569;color:#fff}
-  #sp-ssr-login-boot :where(.sp-l-div){display:flex;align-items:center;gap:.75rem;margin:1.25rem 0;font-size:.75rem;font-weight:500;color:#334155}
-  html.dark #sp-ssr-login-boot :where(.sp-l-div){color:#cbd5e1}
-  #sp-ssr-login-boot :where(.sp-l-div)::before,#sp-ssr-login-boot :where(.sp-l-div)::after{content:"";flex:1;height:1px;background:#e2e8f0}
-  html.dark #sp-ssr-login-boot :where(.sp-l-div)::before,html.dark #sp-ssr-login-boot :where(.sp-l-div)::after{background:#334155}
-  #sp-ssr-login-boot :where(.sp-l-field){margin-bottom:1rem}
-  #sp-ssr-login-boot :where(.sp-l-lbl){display:block;font-size:.75rem;font-weight:600;color:#1e293b;margin-bottom:.375rem}
-  html.dark #sp-ssr-login-boot :where(.sp-l-lbl){color:#e2e8f0}
-  #sp-ssr-login-boot :where(.sp-l-inp){width:100%;min-height:44px;padding:.625rem .875rem;font-size:.875rem;border-radius:.5rem;border:1px solid #cbd5e1;background:#f8fafc;color:#0f172a;box-sizing:border-box}
-  html.dark #sp-ssr-login-boot :where(.sp-l-inp){background:#0B1120;border-color:#475569;color:#f1f5f9}
-  #sp-ssr-login-boot :where(.sp-l-subbtn){width:100%;min-height:44px;padding:.625rem 1rem;font-size:.875rem;font-weight:600;border-radius:.5rem;border:0;background:#0F2547;color:#fff}
-  html.dark #sp-ssr-login-boot :where(.sp-l-subbtn){background:#38bdf8;color:#020617}
-  #sp-ssr-login-boot :where(.sp-l-foot){font-size:.75rem;color:#334155;margin-top:1.5rem;text-align:center}
-  html.dark #sp-ssr-login-boot :where(.sp-l-foot){color:#cbd5e1}
+  @layer sp_critical{
+    html,body{margin:0;font-family:"Inter",system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;background:#F8FAFC;color:#0F172A;overflow-x:clip}
+    html.dark,html.dark body{background:#0B1120;color:#F1F5F9}
+    #app-shell{min-height:100vh;display:flex;flex-direction:column}
+    #page-root{width:100%;min-width:0;flex:1 1 0%}
+    #sp-ssr-header-spacer{height:56px;width:100%;background:#eaf1ff;border-bottom:1px solid rgba(224,231,255,.9)}
+    @media(min-width:640px){#sp-ssr-header-spacer{height:68px}}
+    html.dark #sp-ssr-header-spacer{background:#0B1120;border-bottom-color:#1e293b}
+    #sp-ssr-login-boot :where(.sp-l-wrap){max-width:28rem;margin:0 auto;padding:2rem 1rem}
+    @media(min-width:640px){#sp-ssr-login-boot :where(.sp-l-wrap){padding:3rem 1rem}}
+    #sp-ssr-login-boot :where(.sp-l-card){background:#fff;border:1px solid #e2e8f0;border-radius:.75rem;padding:1.25rem;box-shadow:0 1px 2px rgba(15,23,42,.05)}
+    @media(min-width:640px){#sp-ssr-login-boot :where(.sp-l-card){padding:2rem}}
+    html.dark #sp-ssr-login-boot :where(.sp-l-card){background:#111A2E;border-color:#334155}
+    #sp-ssr-login-boot :where(.sp-l-h1){font-size:1.5rem;line-height:2rem;font-weight:600;color:#0f172a;margin:0 0 .375rem;letter-spacing:-.015em}
+    html.dark #sp-ssr-login-boot :where(.sp-l-h1){color:#fff}
+    #sp-ssr-login-boot :where(.sp-l-sub){font-size:.875rem;line-height:1.25rem;color:#334155;margin:0 0 1.5rem}
+    html.dark #sp-ssr-login-boot :where(.sp-l-sub){color:#cbd5e1}
+    #sp-ssr-login-boot :where(.sp-l-btns){display:flex;flex-direction:column;gap:.625rem;margin-bottom:1.25rem}
+    #sp-ssr-login-boot :where(.sp-l-sbtn){width:100%;min-height:44px;padding:.625rem 1rem;font-size:.875rem;font-weight:600;border-radius:.5rem;border:1px solid #cbd5e1;background:#fff;color:#0f172a;display:flex;align-items:center;justify-content:center;gap:.625rem;box-sizing:border-box}
+    html.dark #sp-ssr-login-boot :where(.sp-l-sbtn){background:#0B1120;border-color:#475569;color:#fff}
+    #sp-ssr-login-boot :where(.sp-l-div){display:flex;align-items:center;gap:.75rem;margin:1.25rem 0;font-size:.75rem;font-weight:500;color:#334155}
+    html.dark #sp-ssr-login-boot :where(.sp-l-div){color:#cbd5e1}
+    #sp-ssr-login-boot :where(.sp-l-div)::before,#sp-ssr-login-boot :where(.sp-l-div)::after{content:"";flex:1;height:1px;background:#e2e8f0}
+    html.dark #sp-ssr-login-boot :where(.sp-l-div)::before,html.dark #sp-ssr-login-boot :where(.sp-l-div)::after{background:#334155}
+    #sp-ssr-login-boot :where(.sp-l-field){margin-bottom:1rem}
+    #sp-ssr-login-boot :where(.sp-l-lbl){display:block;font-size:.75rem;font-weight:600;color:#1e293b;margin-bottom:.375rem}
+    html.dark #sp-ssr-login-boot :where(.sp-l-lbl){color:#e2e8f0}
+    #sp-ssr-login-boot :where(.sp-l-inp){width:100%;min-height:44px;padding:.625rem .875rem;font-size:.875rem;border-radius:.5rem;border:1px solid #cbd5e1;background:#f8fafc;color:#0f172a;box-sizing:border-box}
+    html.dark #sp-ssr-login-boot :where(.sp-l-inp){background:#0B1120;border-color:#475569;color:#f1f5f9}
+    #sp-ssr-login-boot :where(.sp-l-subbtn){width:100%;min-height:44px;padding:.625rem 1rem;font-size:.875rem;font-weight:600;border-radius:.5rem;border:0;background:#0F2547;color:#fff}
+    html.dark #sp-ssr-login-boot :where(.sp-l-subbtn){background:#38bdf8;color:#020617}
+    #sp-ssr-login-boot :where(.sp-l-foot){font-size:.75rem;color:#334155;margin-top:1.5rem;text-align:center}
+    html.dark #sp-ssr-login-boot :where(.sp-l-foot){color:#cbd5e1}
+  }
 `;
 
 const LOGIN_SSR_BOOT_HTML = `<div id="sp-ssr-login-boot">
@@ -507,6 +640,319 @@ const LOGIN_SSR_BOOT_HTML = `<div id="sp-ssr-login-boot">
 
 async function resolveRouteSeoMeta(reqPath: string, baseUrl: string): Promise<RouteSeoMeta> {
   const normPath = (reqPath || '/').replace(/\/+$/, '') || '/';
+
+  if (normPath === '/') {
+    const pubMeta = PUBLIC_ROUTE_SEO_MAP['/'];
+    return {
+      ...pubMeta,
+      robots: 'index, follow',
+      canonicalPath: '/',
+      ogType: 'website',
+      statusCode: 200,
+    };
+  }
+
+  if (EXPLORE_SSR_ROUTES.has(normPath)) {
+    const pubMeta = PUBLIC_ROUTE_SEO_MAP[normPath] || PUBLIC_ROUTE_SEO_MAP['/explore'];
+    const presetCfg = EXPLORE_SSR_HEADINGS[normPath] || EXPLORE_SSR_HEADINGS['/explore'];
+    const items = await getOrCompute<ExploreSsrCard[]>(`catalog:ssr_explore_v1:${normPath}`, 90_000, async () => {
+      try {
+        const conds = [
+          eq(contents.status, 'approved'),
+          isNull(contents.deletedAt),
+          eq(contents.visibility, 'public'),
+        ];
+        if (presetCfg.types && presetCfg.types.length > 0) {
+          conds.push(inArray(contents.contentType, presetCfg.types));
+        }
+        const rows = await db
+          .select({
+            id: contents.id,
+            title: contents.title,
+            slug: contents.slug,
+            shortDescription: contents.shortDescription,
+            coverImageUrl: contents.coverImageUrl,
+            contentType: contents.contentType,
+            language: contents.language,
+            isFree: contents.isFree,
+            priceInr: contents.priceInr,
+            creatorId: contents.creatorId,
+            creatorName: sql<string>`COALESCE(NULLIF(TRIM(${contents.authorName}), ''), ${creatorProfiles.displayName}, ${users.name})`,
+            categoryName: categories.name,
+          })
+          .from(contents)
+          .innerJoin(users, eq(contents.creatorId, users.id))
+          .leftJoin(creatorProfiles, eq(creatorProfiles.userId, users.id))
+          .leftJoin(categories, eq(contents.categoryId, categories.id))
+          .where(and(...conds))
+          .orderBy(desc(contents.isFeatured), desc(contents.publishedAt), desc(contents.id))
+          .limit(12);
+        return rows.map((r) => ({
+          ...r,
+          coverImageUrl: resolvePublicCoverUrl(r.id, r.coverImageUrl),
+        }));
+      } catch {
+        return [];
+      }
+    });
+
+    const jsonLd = {
+      '@context': 'https://schema.org',
+      '@graph': [
+        {
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseUrl}/` },
+            { '@type': 'ListItem', position: 2, name: presetCfg.title, item: `${baseUrl}${normPath}` },
+          ],
+        },
+        {
+          '@type': 'CollectionPage',
+          name: presetCfg.title,
+          description: pubMeta.description,
+          url: `${baseUrl}${normPath}`,
+          mainEntity: {
+            '@type': 'ItemList',
+            numberOfItems: items.length,
+            itemListElement: items.map((item, idx) => ({
+              '@type': 'ListItem',
+              position: idx + 1,
+              name: item.title,
+              url: `${baseUrl}/content/${encodeURIComponent(item.slug)}`,
+            })),
+          },
+        },
+      ],
+    };
+
+    return {
+      ...pubMeta,
+      robots: 'index, follow',
+      canonicalPath: normPath,
+      ogType: 'website',
+      statusCode: 200,
+      ssrHtml: renderExploreSsrBootHtml(normPath, items),
+      jsonLd,
+    };
+  }
+
+  if (normPath === '/categories') {
+    const pubMeta = PUBLIC_ROUTE_SEO_MAP['/categories'];
+    const catData = await getOrCompute<{
+      categories: Array<{
+        id: number;
+        name: string;
+        slug: string;
+        description: string | null;
+        contentCount: number;
+        subjects: Array<{ name: string; slug: string }>;
+      }>;
+    }>('catalog:ssr_categories_v1', 120_000, async () => {
+      try {
+        const [cats, subjs, counts] = await Promise.all([
+          db.select().from(categories).orderBy(asc(categories.displayOrder), asc(categories.name)),
+          db.select({ id: subjects.id, categoryId: subjects.categoryId, name: subjects.name, slug: subjects.slug }).from(subjects).orderBy(asc(subjects.id)),
+          db
+            .select({ categoryId: contents.categoryId, total: count() })
+            .from(contents)
+            .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt), eq(contents.visibility, 'public')))
+            .groupBy(contents.categoryId),
+        ]);
+        const countMap = new Map(counts.filter((c) => c.categoryId).map((c) => [c.categoryId as number, Number(c.total)]));
+        return {
+          categories: cats.map((c) => ({
+            id: c.id,
+            name: c.name,
+            slug: c.slug,
+            description: c.description,
+            contentCount: countMap.get(c.id) || 0,
+            subjects: subjs.filter((s) => s.categoryId === c.id).map((s) => ({ name: s.name, slug: s.slug })),
+          })),
+        };
+      } catch {
+        return { categories: [] };
+      }
+    });
+
+    const ssrHtml = `<section class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+      <nav aria-label="Breadcrumb" class="text-xs text-slate-600 dark:text-slate-400 mb-3">
+        <a href="/" class="hover:underline">Home</a> / <span>Categories</span>
+      </nav>
+      <h1 class="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mb-2">Browse Subjects &amp; Academic Categories</h1>
+      <p class="text-sm text-slate-600 dark:text-slate-400 mb-6">${escapeHtmlText(pubMeta.description)}</p>
+      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        ${catData.categories
+          .map(
+            (cat) => `<article class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+              <h2 class="font-display text-lg font-semibold text-slate-900 dark:text-white mb-1">
+                <a href="/explore?category=${encodeURIComponent(cat.slug)}" class="hover:underline">${escapeHtmlText(cat.name)}</a>
+              </h2>
+              <p class="text-xs text-slate-600 dark:text-slate-400 mb-3">${escapeHtmlText(cat.description || `${cat.contentCount} published resources`)}</p>
+              ${
+                cat.subjects.length > 0
+                  ? `<ul class="flex flex-wrap gap-2 text-xs">
+                      ${cat.subjects
+                        .slice(0, 12)
+                        .map(
+                          (s) =>
+                            `<li><a href="/explore?category=${encodeURIComponent(cat.slug)}&subject=${encodeURIComponent(s.slug)}" class="px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:underline">${escapeHtmlText(s.name)}</a></li>`
+                        )
+                        .join('')}
+                    </ul>`
+                  : ''
+              }
+            </article>`
+          )
+          .join('')}
+      </div>
+    </section>`;
+
+    return {
+      ...pubMeta,
+      robots: 'index, follow',
+      canonicalPath: '/categories',
+      ogType: 'website',
+      statusCode: 200,
+      ssrHtml,
+      jsonLd: {
+        '@context': 'https://schema.org',
+        '@graph': [
+          {
+            '@type': 'BreadcrumbList',
+            itemListElement: [
+              { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseUrl}/` },
+              { '@type': 'ListItem', position: 2, name: 'Categories', item: `${baseUrl}/categories` },
+            ],
+          },
+          {
+            '@type': 'CollectionPage',
+            name: pubMeta.title,
+            description: pubMeta.description,
+            url: `${baseUrl}/categories`,
+            mainEntity: {
+              '@type': 'ItemList',
+              numberOfItems: catData.categories.length,
+              itemListElement: catData.categories.map((cat, idx) => ({
+                '@type': 'ListItem',
+                position: idx + 1,
+                name: cat.name,
+                url: `${baseUrl}/explore?category=${encodeURIComponent(cat.slug)}`,
+              })),
+            },
+          },
+        ],
+      },
+    };
+  }
+
+  if (normPath === '/creators') {
+    const pubMeta = PUBLIC_ROUTE_SEO_MAP['/creators'];
+    const creatorsList = await getOrCompute<
+      Array<{
+        id: number;
+        displayName: string;
+        tagline: string | null;
+        expertise: string | null;
+        bio: string | null;
+        publishedCount: number;
+      }>
+    >('catalog:ssr_creators_v1', 120_000, async () => {
+      try {
+        const [rows, counts] = await Promise.all([
+          db
+            .select({
+              id: users.id,
+              name: users.name,
+              bio: users.bio,
+              displayName: creatorProfiles.displayName,
+              tagline: creatorProfiles.tagline,
+              expertise: creatorProfiles.expertise,
+            })
+            .from(creatorProfiles)
+            .innerJoin(users, eq(creatorProfiles.userId, users.id))
+            .where(and(eq(users.status, 'active'), inArray(users.role, ['creator', 'admin'])))
+            .orderBy(desc(creatorProfiles.followerCount), desc(creatorProfiles.totalSales))
+            .limit(48),
+          db
+            .select({ creatorId: contents.creatorId, total: count() })
+            .from(contents)
+            .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt), eq(contents.visibility, 'public')))
+            .groupBy(contents.creatorId),
+        ]);
+        const countMap = new Map(counts.map((c) => [c.creatorId, Number(c.total)]));
+        return rows.map((r) => ({
+          id: r.id,
+          displayName: r.displayName || r.name,
+          tagline: r.tagline,
+          expertise: r.expertise,
+          bio: r.bio,
+          publishedCount: countMap.get(r.id) || 0,
+        }));
+      } catch {
+        return [];
+      }
+    });
+
+    const ssrHtml = `<section class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+      <nav aria-label="Breadcrumb" class="text-xs text-slate-600 dark:text-slate-400 mb-3">
+        <a href="/" class="hover:underline">Home</a> / <span>Creators</span>
+      </nav>
+      <h1 class="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mb-2">Verified Educators &amp; Authors</h1>
+      <p class="text-sm text-slate-600 dark:text-slate-400 mb-6">${escapeHtmlText(pubMeta.description)}</p>
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+        ${creatorsList
+          .map(
+            (cr) => `<article class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+              <h2 class="font-display text-lg font-semibold text-slate-900 dark:text-white mb-1">
+                <a href="/creator-profile/${cr.id}" class="hover:underline">${escapeHtmlText(cr.displayName)}</a>
+              </h2>
+              ${cr.tagline ? `<p class="text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">${escapeHtmlText(cr.tagline)}</p>` : ''}
+              ${cr.expertise ? `<p class="text-xs text-slate-600 dark:text-slate-400 mb-2">${escapeHtmlText(cr.expertise)}</p>` : ''}
+              <div class="text-xs text-slate-600 dark:text-slate-400">${cr.publishedCount} published ${cr.publishedCount === 1 ? 'work' : 'works'}</div>
+            </article>`
+          )
+          .join('')}
+      </div>
+    </section>`;
+
+    return {
+      ...pubMeta,
+      robots: 'index, follow',
+      canonicalPath: '/creators',
+      ogType: 'website',
+      statusCode: 200,
+      ssrHtml,
+      jsonLd: {
+        '@context': 'https://schema.org',
+        '@graph': [
+          {
+            '@type': 'BreadcrumbList',
+            itemListElement: [
+              { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseUrl}/` },
+              { '@type': 'ListItem', position: 2, name: 'Creators', item: `${baseUrl}/creators` },
+            ],
+          },
+          {
+            '@type': 'CollectionPage',
+            name: pubMeta.title,
+            description: pubMeta.description,
+            url: `${baseUrl}/creators`,
+            mainEntity: {
+              '@type': 'ItemList',
+              numberOfItems: creatorsList.length,
+              itemListElement: creatorsList.map((cr, idx) => ({
+                '@type': 'ListItem',
+                position: idx + 1,
+                name: cr.displayName,
+                url: `${baseUrl}/creator-profile/${cr.id}`,
+              })),
+            },
+          },
+        ],
+      },
+    };
+  }
+
   const pubMeta = PUBLIC_ROUTE_SEO_MAP[normPath];
   if (pubMeta) {
     return {
@@ -514,6 +960,26 @@ async function resolveRouteSeoMeta(reqPath: string, baseUrl: string): Promise<Ro
       robots: 'index, follow',
       canonicalPath: normPath,
       ogType: 'website',
+      statusCode: 200,
+      ssrHtml: renderStaticPageSsrHtml(normPath, pubMeta.title, pubMeta.description),
+      jsonLd: {
+        '@context': 'https://schema.org',
+        '@graph': [
+          {
+            '@type': 'BreadcrumbList',
+            itemListElement: [
+              { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseUrl}/` },
+              { '@type': 'ListItem', position: 2, name: pubMeta.title, item: `${baseUrl}${normPath}` },
+            ],
+          },
+          {
+            '@type': 'WebPage',
+            name: pubMeta.title,
+            description: pubMeta.description,
+            url: `${baseUrl}${normPath}`,
+          },
+        ],
+      },
     };
   }
 
@@ -523,6 +989,7 @@ async function resolveRouteSeoMeta(reqPath: string, baseUrl: string): Promise<Ro
       ...privMeta,
       canonicalPath: normPath,
       ogType: 'website',
+      statusCode: 200,
     };
   }
 
@@ -533,13 +1000,48 @@ async function resolveRouteSeoMeta(reqPath: string, baseUrl: string): Promise<Ro
       robots: 'noindex, nofollow',
       canonicalPath: normPath,
       ogType: 'website',
+      statusCode: 200,
     };
   }
 
   if (normPath.startsWith('/content/')) {
-    const slug = decodeURIComponent(normPath.slice('/content/'.length)).split('/')[0];
+    const rawSegment = normPath.slice('/content/'.length).split('/')[0];
+    let slug = '';
+    try {
+      slug = decodeURIComponent(rawSegment).trim();
+    } catch {
+      slug = '';
+    }
+
     if (slug) {
-      const itemMeta = await getOrCompute<RouteSeoMeta | null>(`seo:content_meta_v1:${slug}`, 300_000, async () => {
+      const ssrEntry = await getOrCompute<{
+        kind: 'found' | 'members' | 'missing';
+        data?: {
+          id: number;
+          title: string;
+          slug: string;
+          shortDescription: string;
+          coverImageUrl: string | null;
+          contentType: string;
+          language: string;
+          classLevel: string | null;
+          authorName: string;
+          publisherName: string | null;
+          isFree: boolean;
+          priceInr: string;
+          avgRating: string;
+          reviewsCount: number;
+          readingTimeMins: number;
+          durationSeconds: number | null;
+          publishedAt: string | null;
+          updatedAt: string | null;
+          creatorId: number;
+          categoryName: string | null;
+          categorySlug: string | null;
+          subjectName: string | null;
+          tags: string[];
+        };
+      }>(`catalog:ssr_content_v1:${slug}`, 120_000, async () => {
         try {
           const [row] = await db
             .select({
@@ -549,99 +1051,482 @@ async function resolveRouteSeoMeta(reqPath: string, baseUrl: string): Promise<Ro
               shortDescription: contents.shortDescription,
               coverImageUrl: contents.coverImageUrl,
               contentType: contents.contentType,
+              language: contents.language,
+              classLevel: contents.classLevel,
+              authorName: contents.authorName,
+              publisherName: contents.publisherName,
+              visibility: contents.visibility,
+              isFree: contents.isFree,
+              priceInr: contents.priceInr,
+              avgRating: contents.avgRating,
+              reviewsCount: contents.reviewsCount,
+              readingTimeMins: contents.readingTimeMins,
+              durationSeconds: contents.durationSeconds,
+              publishedAt: contents.publishedAt,
+              updatedAt: contents.updatedAt,
+              creatorId: contents.creatorId,
+              userName: users.name,
+              displayName: creatorProfiles.displayName,
+              categoryName: categories.name,
+              categorySlug: categories.slug,
+              subjectName: subjects.name,
             })
             .from(contents)
+            .innerJoin(users, eq(contents.creatorId, users.id))
+            .leftJoin(creatorProfiles, eq(creatorProfiles.userId, users.id))
+            .leftJoin(categories, eq(contents.categoryId, categories.id))
+            .leftJoin(subjects, eq(contents.subjectId, subjects.id))
             .where(
               and(
                 eq(contents.slug, slug),
                 eq(contents.status, 'approved'),
                 isNull(contents.deletedAt),
-                eq(contents.visibility, 'public')
+                ne(contents.visibility, 'private')
               )
             )
             .limit(1);
-          if (!row) return null;
-          const relCover = resolvePublicCoverUrl(row.id, row.coverImageUrl);
-          const cleanDesc =
-            String(row.shortDescription || '')
-              .replace(/\s+/g, ' ')
-              .trim()
-              .slice(0, 160) ||
-            `${row.title} (${row.contentType || 'Study Resource'}) on ScholarPress.`;
+
+          if (!row) return { kind: 'missing' };
+          if (row.visibility === 'members') return { kind: 'members' };
+
+          const tagRows = await db
+            .select({ tag: contentTags.tag })
+            .from(contentTags)
+            .where(eq(contentTags.contentId, row.id))
+            .limit(20);
+
+          const resolvedAuthor = (row.authorName || '').trim() || (row.displayName || '').trim() || row.userName;
           return {
-            title: `${row.title} | ScholarPress`,
-            description: cleanDesc,
-            robots: 'index, follow',
-            canonicalPath: `/content/${encodeURIComponent(row.slug)}`,
-            ogType: 'article',
-            ogImage: relCover || DEFAULT_OG_IMAGE_PATH,
+            kind: 'found',
+            data: {
+              id: row.id,
+              title: row.title,
+              slug: row.slug,
+              shortDescription: row.shortDescription,
+              coverImageUrl: resolvePublicCoverUrl(row.id, row.coverImageUrl),
+              contentType: row.contentType,
+              language: row.language,
+              classLevel: row.classLevel,
+              authorName: resolvedAuthor,
+              publisherName: row.publisherName,
+              isFree: row.isFree,
+              priceInr: String(row.priceInr || '0'),
+              avgRating: String(row.avgRating || '0'),
+              reviewsCount: Number(row.reviewsCount || 0),
+              readingTimeMins: Number(row.readingTimeMins || 5),
+              durationSeconds: row.durationSeconds ? Number(row.durationSeconds) : null,
+              publishedAt: row.publishedAt ? new Date(row.publishedAt).toISOString() : null,
+              updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : null,
+              creatorId: row.creatorId,
+              categoryName: row.categoryName,
+              categorySlug: row.categorySlug,
+              subjectName: row.subjectName,
+              tags: tagRows.map((t) => t.tag),
+            },
           };
         } catch {
-          return null;
+          return { kind: 'missing' };
         }
       });
-      if (itemMeta) return itemMeta;
+
+      if (ssrEntry.kind === 'members') {
+        return {
+          title: 'Members-Only Publication | ScholarPress',
+          description: 'Sign in to ScholarPress to access this members-only educational publication.',
+          robots: 'noindex, nofollow',
+          canonicalPath: normPath,
+          ogType: 'website',
+          statusCode: 200,
+          ssrHtml: `<section class="max-w-3xl mx-auto px-4 sm:px-6 py-14 text-center">
+            <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-10 shadow-sm">
+              <h1 class="font-display text-2xl font-bold text-slate-900 dark:text-white mb-2">Members-Only Publication</h1>
+              <p class="text-sm text-slate-600 dark:text-slate-400 mb-6">This resource is available exclusively to signed-in ScholarPress members.</p>
+              <nav aria-label="Account and catalog navigation" class="flex flex-wrap justify-center gap-3">
+                <a href="#/login" class="inline-flex items-center min-h-[42px] px-5 py-2 rounded-lg bg-[#0F2547] text-white text-sm font-semibold">Sign In</a>
+                <a href="/explore" class="inline-flex items-center min-h-[42px] px-5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-sm font-semibold">Browse Catalog</a>
+                <a href="/" class="inline-flex items-center min-h-[42px] px-5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-sm font-semibold">Return to Home</a>
+              </nav>
+            </div>
+          </section>`,
+        };
+      }
+
+      if (ssrEntry.kind === 'found' && ssrEntry.data) {
+        const d = ssrEntry.data;
+        const canonicalPath = `/content/${encodeURIComponent(d.slug)}`;
+        const canonicalFullUrl = `${baseUrl}${canonicalPath}`;
+        const ogImageRel = d.coverImageUrl || DEFAULT_OG_IMAGE_PATH;
+        const absImg = toAbsoluteUrl(baseUrl, ogImageRel) || `${baseUrl}${DEFAULT_OG_IMAGE_PATH}`;
+        const cleanDesc =
+          String(d.shortDescription || '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 160) || `${d.title} (${d.contentType || 'Study Resource'}) on ScholarPress.`;
+        const isVideo = /video|lecture|tutorial|recorded class/i.test(d.contentType || '');
+        const isArticle = /article|research|essay|poem|story/i.test(d.contentType || '');
+        const priceNum = d.isFree ? '0' : String(Number(d.priceInr || 0));
+        const priceLabel = d.isFree ? 'Free Access' : `INR ${Number(d.priceInr || 0)}`;
+
+        const breadcrumbItems: Array<Record<string, unknown>> = [
+          { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseUrl}/` },
+          { '@type': 'ListItem', position: 2, name: 'Explore', item: `${baseUrl}/explore` },
+        ];
+        if (d.categoryName && d.categorySlug) {
+          breadcrumbItems.push({
+            '@type': 'ListItem',
+            position: 3,
+            name: d.categoryName,
+            item: `${baseUrl}/explore?category=${encodeURIComponent(d.categorySlug)}`,
+          });
+        }
+        breadcrumbItems.push({
+          '@type': 'ListItem',
+          position: breadcrumbItems.length + 1,
+          name: d.title,
+          item: canonicalFullUrl,
+        });
+
+        const authorObj = {
+          '@type': 'Person',
+          name: d.authorName,
+          url: `${baseUrl}/creator-profile/${d.creatorId}`,
+        };
+        const publisherObj = {
+          '@type': 'Organization',
+          name: d.publisherName || 'ScholarPress',
+          url: `${baseUrl}/`,
+        };
+
+        const primaryEntity: Record<string, unknown> = isVideo
+          ? {
+              '@type': 'VideoObject',
+              name: d.title,
+              description: cleanDesc,
+              thumbnailUrl: [absImg],
+              ...(d.publishedAt ? { uploadDate: d.publishedAt } : {}),
+              inLanguage: d.language || 'English',
+              author: authorObj,
+              publisher: publisherObj,
+              isAccessibleForFree: Boolean(d.isFree),
+              url: canonicalFullUrl,
+            }
+          : isArticle
+          ? {
+              '@type': 'Article',
+              headline: d.title,
+              description: cleanDesc,
+              image: [absImg],
+              ...(d.publishedAt ? { datePublished: d.publishedAt } : {}),
+              ...(d.updatedAt ? { dateModified: d.updatedAt } : {}),
+              inLanguage: d.language || 'English',
+              author: authorObj,
+              publisher: publisherObj,
+              mainEntityOfPage: canonicalFullUrl,
+            }
+          : {
+              '@type': 'LearningResource',
+              name: d.title,
+              description: cleanDesc,
+              image: [absImg],
+              learningResourceType: d.contentType || 'Educational Resource',
+              ...(d.classLevel ? { educationalLevel: d.classLevel } : {}),
+              inLanguage: d.language || 'English',
+              ...(d.publishedAt ? { datePublished: d.publishedAt } : {}),
+              ...(d.updatedAt ? { dateModified: d.updatedAt } : {}),
+              author: authorObj,
+              publisher: publisherObj,
+              isAccessibleForFree: Boolean(d.isFree),
+              offers: {
+                '@type': 'Offer',
+                price: priceNum,
+                priceCurrency: 'INR',
+                availability: 'https://schema.org/InStock',
+                url: canonicalFullUrl,
+              },
+              url: canonicalFullUrl,
+            };
+
+        if (d.reviewsCount > 0 && Number(d.avgRating) > 0) {
+          primaryEntity.aggregateRating = {
+            '@type': 'AggregateRating',
+            ratingValue: Number(d.avgRating).toFixed(1),
+            reviewCount: d.reviewsCount,
+          };
+        }
+
+        const ssrHtml = `<article class="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+          <nav aria-label="Breadcrumb" class="text-xs text-slate-600 dark:text-slate-400 mb-4 flex flex-wrap gap-1.5">
+            <a href="/" class="hover:underline">Home</a><span>/</span>
+            <a href="/explore" class="hover:underline">Explore</a>
+            ${
+              d.categoryName && d.categorySlug
+                ? `<span>/</span><a href="/explore?category=${encodeURIComponent(d.categorySlug)}" class="hover:underline">${escapeHtmlText(d.categoryName)}</a>`
+                : ''
+            }
+          </nav>
+          <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-sm">
+            <div class="text-xs font-medium text-slate-600 dark:text-slate-400 mb-2">
+              ${escapeHtmlText([d.contentType, d.categoryName, d.subjectName, d.classLevel, d.language, priceLabel].filter(Boolean).join(' · '))}
+            </div>
+            <h1 class="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mb-3">${escapeHtmlText(d.title)}</h1>
+            <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mb-4">
+              By <a href="/creator-profile/${d.creatorId}" class="font-semibold text-slate-900 dark:text-white hover:underline">${escapeHtmlText(d.authorName)}</a>
+              ${d.publishedAt ? ` · Published ${escapeHtmlText(d.publishedAt.slice(0, 10))}` : ''}
+              ${d.reviewsCount > 0 ? ` · Rated ${escapeHtmlText(Number(d.avgRating).toFixed(1))} (${d.reviewsCount} reviews)` : ''}
+            </p>
+            ${
+              d.coverImageUrl
+                ? `<div class="mb-5 rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800 max-h-96"><img src="${escapeHtmlAttr(d.coverImageUrl)}" alt="${escapeHtmlAttr(d.title)}" class="w-full h-auto object-cover" loading="eager" /></div>`
+                : ''
+            }
+            <p class="text-sm sm:text-base text-slate-700 dark:text-slate-300 leading-relaxed mb-5">${escapeHtmlText(d.shortDescription)}</p>
+            ${
+              d.tags.length > 0
+                ? `<div class="flex flex-wrap gap-2 mb-5">
+                    ${d.tags
+                      .map(
+                        (tag) =>
+                          `<a href="/explore?q=${encodeURIComponent(tag)}" class="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-xs text-slate-700 dark:text-slate-300 hover:underline">#${escapeHtmlText(tag)}</a>`
+                      )
+                      .join('')}
+                  </div>`
+                : ''
+            }
+            <div class="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap gap-3 text-xs font-semibold">
+              <a href="/explore" class="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700">Browse More Resources</a>
+              <a href="/creator-profile/${d.creatorId}" class="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700">View Creator Profile</a>
+              <a href="/" class="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700">Return to Home</a>
+            </div>
+          </div>
+        </article>`;
+
+        return {
+          title: `${d.title} | ScholarPress`,
+          description: cleanDesc,
+          robots: 'index, follow',
+          canonicalPath,
+          ogType: isVideo ? 'video.other' : 'article',
+          ogImage: ogImageRel,
+          statusCode: 200,
+          ssrHtml,
+          jsonLd: {
+            '@context': 'https://schema.org',
+            '@graph': [
+              {
+                '@type': 'BreadcrumbList',
+                itemListElement: breadcrumbItems,
+              },
+              primaryEntity,
+            ],
+          },
+        };
+      }
     }
+
     return {
       title: 'Publication Not Found | ScholarPress',
-      description: 'Browse verified educational notes, PDFs, lectures, and articles on ScholarPress.',
+      description: 'The requested publication could not be found on ScholarPress.',
       robots: 'noindex, nofollow',
       canonicalPath: normPath,
-      ogType: 'article',
+      ogType: 'website',
+      statusCode: 404,
+      ssrHtml: renderNotFoundSsrHtml(
+        'Publication Not Found',
+        'This study resource may have been unpublished, removed, or moved to a new URL.'
+      ),
     };
   }
 
   if (normPath.startsWith('/creator-profile/')) {
     const rawId = normPath.slice('/creator-profile/'.length).split('/')[0];
-    const idNum = Number.parseInt(rawId, 10);
-    if (Number.isFinite(idNum) && idNum > 0) {
-      const creatorMeta = await getOrCompute<RouteSeoMeta | null>(
-        `seo:creator_meta_v1:${idNum}`,
-        300_000,
-        async () => {
-          try {
-            const [row] = await db
-              .select({ id: users.id, name: users.name, bio: users.bio })
+    const isStrictInt = /^\d+$/.test(rawId);
+    const idNum = isStrictInt ? Number.parseInt(rawId, 10) : 0;
+    if (isStrictInt && Number.isSafeInteger(idNum) && idNum > 0) {
+      const creatorSsr = await getOrCompute<{
+        found: boolean;
+        creator?: {
+          id: number;
+          name: string;
+          bio: string | null;
+          tagline: string | null;
+          expertise: string | null;
+          avatarUrl: string | null;
+        };
+        works: Array<{
+          title: string;
+          slug: string;
+          shortDescription: string;
+          contentType: string;
+          isFree: boolean;
+          priceInr: string;
+        }>;
+      }>(`catalog:ssr_creator_profile_v1:${idNum}`, 120_000, async () => {
+        try {
+          const [[row], workRows] = await Promise.all([
+            db
+              .select({
+                id: users.id,
+                name: users.name,
+                bio: users.bio,
+                avatarUrl: users.avatarUrl,
+                displayName: creatorProfiles.displayName,
+                tagline: creatorProfiles.tagline,
+                expertise: creatorProfiles.expertise,
+              })
               .from(users)
+              .leftJoin(creatorProfiles, eq(creatorProfiles.userId, users.id))
               .where(and(eq(users.id, idNum), eq(users.status, 'active'), inArray(users.role, ['creator', 'admin'])))
-              .limit(1);
-            if (!row) return null;
-            const cleanBio =
-              String(row.bio || '')
-                .replace(/\s+/g, ' ')
-                .trim()
-                .slice(0, 155) || `Explore educational publications and notes by ${row.name} on ScholarPress.`;
-            return {
-              title: `${row.name} — Educator Profile | ScholarPress`,
-              description: cleanBio,
-              robots: 'index, follow',
-              canonicalPath: `/creator-profile/${row.id}`,
-              ogType: 'profile',
-            };
-          } catch {
-            return null;
-          }
+              .limit(1),
+            db
+              .select({
+                title: contents.title,
+                slug: contents.slug,
+                shortDescription: contents.shortDescription,
+                contentType: contents.contentType,
+                isFree: contents.isFree,
+                priceInr: contents.priceInr,
+              })
+              .from(contents)
+              .where(
+                and(
+                  eq(contents.creatorId, idNum),
+                  eq(contents.status, 'approved'),
+                  isNull(contents.deletedAt),
+                  eq(contents.visibility, 'public')
+                )
+              )
+              .orderBy(desc(contents.publishedAt), desc(contents.id))
+              .limit(24),
+          ]);
+          if (!row) return { found: false, works: [] };
+          return {
+            found: true,
+            creator: {
+              id: row.id,
+              name: (row.displayName || '').trim() || row.name,
+              bio: row.bio,
+              tagline: row.tagline,
+              expertise: row.expertise,
+              avatarUrl: resolvePublicAvatarUrl(row.id, row.avatarUrl),
+            },
+            works: workRows.map((w) => ({
+              title: w.title,
+              slug: w.slug,
+              shortDescription: w.shortDescription,
+              contentType: w.contentType,
+              isFree: w.isFree,
+              priceInr: String(w.priceInr || '0'),
+            })),
+          };
+        } catch {
+          return { found: false, works: [] };
         }
-      );
-      if (creatorMeta) return creatorMeta;
+      });
+
+      if (creatorSsr.found && creatorSsr.creator) {
+        const cr = creatorSsr.creator;
+        const canonicalPath = `/creator-profile/${cr.id}`;
+        const canonicalFullUrl = `${baseUrl}${canonicalPath}`;
+        const cleanBio =
+          String(cr.bio || cr.tagline || '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 155) || `Explore educational publications and notes by ${cr.name} on ScholarPress.`;
+        const absAvatar = toAbsoluteUrl(baseUrl, cr.avatarUrl || DEFAULT_OG_IMAGE_PATH);
+
+        const ssrHtml = `<section class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+          <nav aria-label="Breadcrumb" class="text-xs text-slate-600 dark:text-slate-400 mb-4 flex gap-1.5">
+            <a href="/" class="hover:underline">Home</a><span>/</span>
+            <a href="/creators" class="hover:underline">Creators</a><span>/</span>
+            <span>${escapeHtmlText(cr.name)}</span>
+          </nav>
+          <header class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 mb-6 shadow-sm">
+            <h1 class="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mb-1">${escapeHtmlText(cr.name)}</h1>
+            ${cr.tagline ? `<p class="text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">${escapeHtmlText(cr.tagline)}</p>` : ''}
+            ${cr.expertise ? `<p class="text-xs text-slate-600 dark:text-slate-400 mb-2">Expertise: ${escapeHtmlText(cr.expertise)}</p>` : ''}
+            <p class="text-sm text-slate-600 dark:text-slate-400">${escapeHtmlText(cleanBio)}</p>
+          </header>
+          <section>
+            <h2 class="font-display text-lg font-semibold text-slate-900 dark:text-white mb-4">Published Resources (${creatorSsr.works.length})</h2>
+            ${
+              creatorSsr.works.length > 0
+                ? `<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                    ${creatorSsr.works
+                      .map(
+                        (w) => `<article class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+                          <div class="text-xs text-slate-600 dark:text-slate-400 mb-1">${escapeHtmlText(w.contentType)} · ${w.isFree ? 'Free' : `INR ${Number(w.priceInr || 0)}`}</div>
+                          <h3 class="font-display text-base font-semibold text-slate-900 dark:text-white mb-1.5">
+                            <a href="/content/${encodeURIComponent(w.slug)}" class="hover:underline">${escapeHtmlText(w.title)}</a>
+                          </h3>
+                          <p class="text-xs text-slate-600 dark:text-slate-400">${escapeHtmlText(String(w.shortDescription || '').slice(0, 160))}</p>
+                        </article>`
+                      )
+                      .join('')}
+                  </div>`
+                : `<p class="text-sm text-slate-600 dark:text-slate-400">No public works published yet. <a href="/explore" class="underline">Explore other resources</a>.</p>`
+            }
+          </section>
+        </section>`;
+
+        return {
+          title: `${cr.name} — Educator Profile | ScholarPress`,
+          description: cleanBio,
+          robots: 'index, follow',
+          canonicalPath,
+          ogType: 'profile',
+          ogImage: cr.avatarUrl || DEFAULT_OG_IMAGE_PATH,
+          statusCode: 200,
+          ssrHtml,
+          jsonLd: {
+            '@context': 'https://schema.org',
+            '@graph': [
+              {
+                '@type': 'BreadcrumbList',
+                itemListElement: [
+                  { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseUrl}/` },
+                  { '@type': 'ListItem', position: 2, name: 'Creators', item: `${baseUrl}/creators` },
+                  { '@type': 'ListItem', position: 3, name: cr.name, item: canonicalFullUrl },
+                ],
+              },
+              {
+                '@type': 'Person',
+                name: cr.name,
+                description: cleanBio,
+                url: canonicalFullUrl,
+                ...(absAvatar ? { image: absAvatar } : {}),
+                ...(cr.expertise ? { knowsAbout: cr.expertise } : {}),
+              },
+            ],
+          },
+        };
+      }
     }
     return {
-      title: 'Educator Profile | ScholarPress',
-      description: 'Discover verified educators and study resource creators on ScholarPress.',
+      title: 'Educator Profile Not Found | ScholarPress',
+      description: 'The requested educator profile could not be found on ScholarPress.',
       robots: 'noindex, nofollow',
       canonicalPath: normPath,
-      ogType: 'profile',
+      ogType: 'website',
+      statusCode: 404,
+      ssrHtml: renderNotFoundSsrHtml(
+        'Educator Profile Not Found',
+        'This creator profile is unavailable or no longer active.'
+      ),
     };
   }
 
   return {
-    title: 'ScholarPress — Educational Notes, PDFs & Knowledge Platform',
-    description:
-      'Discover and publish educational notes, PDFs, e-books, articles, and video lectures. Learn, share knowledge, and earn transparently on ScholarPress.',
-    robots: 'noindex, follow',
-    canonicalPath: normPath === '/' ? '/' : '/',
+    title: 'Page Not Found | ScholarPress',
+    description: 'The requested ScholarPress page could not be found.',
+    robots: 'noindex, nofollow',
+    canonicalPath: normPath,
     ogType: 'website',
+    statusCode: 404,
     ogImage: `${baseUrl}${DEFAULT_OG_IMAGE_PATH}`,
+    ssrHtml: renderNotFoundSsrHtml(
+      'Page Not Found',
+      'The requested page does not exist or may have been moved.'
+    ),
   };
 }
 
@@ -678,7 +1563,7 @@ async function transformHtmlForRequest(
   res: express.Response,
   rawHtml: string,
   opts: { isProd: boolean; distAssetsDir?: string }
-): Promise<string> {
+): Promise<{ html: string; statusCode: number }> {
   const normPath = (req.path || '/').replace(/\/+$/, '') || '/';
   const originHint = `${req.protocol}://${req.get('host') || ''}`;
   const baseUrl = getTrustedAppBaseUrl(originHint);
@@ -701,6 +1586,7 @@ async function transformHtmlForRequest(
   if (normPath !== '/') {
     html = stripBetweenMarkers(html, '<!-- sp-ssr-hero-preload-start -->', '<!-- sp-ssr-hero-preload-end -->');
     html = stripBetweenMarkers(html, '<!-- sp-ssr-boot-start -->', '<!-- sp-ssr-boot-end -->');
+    html = html.replace(/<script\s+type="application\/ld\+json"[^>]*>[\s\S]*?<\/script>/i, '');
   }
 
   // Update route-specific head metadata server-side
@@ -745,10 +1631,14 @@ async function transformHtmlForRequest(
       `<meta name="twitter:image" content="${escapeHtmlAttr(ogImg)}" />`
     );
 
-  // Critical CSS, SSR boot shell, modulepreload & non-blocking main stylesheet across routes
+  // Critical CSS, route JSON-LD, modulepreload & non-blocking main stylesheet across routes
   const isLoginRoute = normPath === '/login';
   const isExploreRoute = EXPLORE_SSR_ROUTES.has(normPath);
   const headAdditions: string[] = [];
+
+  if (meta.jsonLd) {
+    headAdditions.push(`<script type="application/ld+json">${serializeJsonLd(meta.jsonLd)}</script>`);
+  }
 
   if (isLoginRoute) {
     headAdditions.push(`<style id="sp-login-critical-css">${LOGIN_CRITICAL_CSS}</style>`);
@@ -799,10 +1689,10 @@ async function transformHtmlForRequest(
       /(<main id="page-root"[^>]*>)/i,
       `$1\n        ${LOGIN_SSR_BOOT_HTML}`
     );
-  } else if (isExploreRoute) {
+  } else if (normPath !== '/' && meta.ssrHtml) {
     html = html.replace(
       /(<main id="page-root"[^>]*>)/i,
-      `$1\n        ${renderExploreSsrBootHtml(normPath)}`
+      `$1\n        ${meta.ssrHtml}`
     );
   }
 
@@ -812,7 +1702,7 @@ async function transformHtmlForRequest(
     html = html.replace(/<style\b(?![^>]*\bnonce=)/gi, `<style nonce="${nonce}"`);
   }
 
-  return html;
+  return { html, statusCode: meta.statusCode };
 }
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -1617,7 +2507,7 @@ async function startServer() {
     });
 
     app.use(async (req, res, next) => {
-      if (req.method !== 'GET' || req.path.startsWith('/api/')) return next();
+      if ((req.method !== 'GET' && req.method !== 'HEAD') || req.path.startsWith('/api/')) return next();
       const isViteFirebaseConfigImport =
         req.path === '/firebase-applet-config.json' &&
         Object.prototype.hasOwnProperty.call(req.query, 'import');
@@ -1627,24 +2517,35 @@ async function startServer() {
       if (isMissingMachineFileRequest(req.path)) return res.status(404).end();
 
       const accept = String(req.headers.accept || '');
+      const hasViteModuleQuery =
+        Object.prototype.hasOwnProperty.call(req.query, 'import') ||
+        Object.prototype.hasOwnProperty.call(req.query, 't') ||
+        Object.prototype.hasOwnProperty.call(req.query, 'v') ||
+        Object.prototype.hasOwnProperty.call(req.query, 'raw');
       const looksLikeAssetOrInternal =
+        hasViteModuleQuery ||
         req.path.startsWith('/@') ||
         req.path.startsWith('/src/') ||
         req.path.startsWith('/node_modules/') ||
         /\.[a-z0-9]{1,8}$/i.test(req.path);
+      const wantsDocument =
+        accept.includes('text/html') ||
+        accept.includes('application/xhtml') ||
+        accept === '*/*' ||
+        accept === '';
 
-      if (looksLikeAssetOrInternal || !accept.includes('text/html')) {
+      if (looksLikeAssetOrInternal || !wantsDocument) {
         return next();
       }
 
       try {
         const rawTemplate = await fs.promises.readFile(path.resolve(process.cwd(), 'index.html'), 'utf8');
         const viteHtml = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
-        const finalHtml = await transformHtmlForRequest(req, res, viteHtml, { isProd: false });
-        res.status(200);
+        const { html: finalHtml, statusCode } = await transformHtmlForRequest(req, res, viteHtml, { isProd: false });
+        res.status(statusCode);
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         res.setHeader('Cache-Control', 'no-cache');
-        return res.send(finalHtml);
+        return req.method === 'HEAD' ? res.end() : res.send(finalHtml);
       } catch (err) {
         vite.ssrFixStacktrace(err as Error);
         return next(err);
@@ -1681,11 +2582,11 @@ async function startServer() {
       }
       try {
         const rawHtml = await prodTemplatePromise;
-        const finalHtml = await transformHtmlForRequest(req, res, rawHtml, {
+        const { html: finalHtml, statusCode } = await transformHtmlForRequest(req, res, rawHtml, {
           isProd: true,
           distAssetsDir,
         });
-        res.status(200);
+        res.status(statusCode);
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         res.setHeader('Cache-Control', 'no-cache');
         return res.send(finalHtml);

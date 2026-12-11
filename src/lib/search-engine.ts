@@ -1266,7 +1266,7 @@ export async function getVideoRecommendations(sourceContentId: number, userId?: 
     };
   }
 
-  const userSignals = await getUserPersonalizationSignals(userId);
+  const userSignals = userId ? await getUserPersonalizationSignals(userId) : null;
   const candidates = catalog.filter((item) => item.id !== sourceContentId);
 
   const scoreAgainstSource = (cand: IndexedCatalogItem) => {
@@ -1394,7 +1394,7 @@ export async function getVideoRecommendations(sourceContentId: number, userId?: 
 
   // 6. Recommended for You (personalized when logged-in & enabled)
   let recommendedForYou: Array<ReturnType<typeof serializeCardItem>> = [];
-  if (userId && userSignals.personalizationEnabled) {
+  if (userId && userSignals && userSignals.personalizationEnabled) {
     const recCandidates: Array<{ c: IndexedCatalogItem; pScore: number }> = [];
     for (const c of candidates) {
       if (usedIds.has(c.id) || userSignals.completedContentIds.has(c.id)) continue;

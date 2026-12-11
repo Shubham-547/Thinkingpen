@@ -8,6 +8,7 @@ import {
   userSearchHistory,
   videoWatchProgress,
 } from '../db/schema.ts';
+import { getOrCompute } from '../lib/cache.ts';
 import { isGeminiEmbeddingsConfigured } from '../lib/embeddings.ts';
 import {
   getContinueWatching,
@@ -246,35 +247,54 @@ discoveryRouter.get('/videos/:id/related', optionalAuth, async (req: AuthRequest
     const contentId = parsePosInt(req.params.id);
     if (!contentId) return res.status(400).json({ error: 'Invalid content ID.' });
 
-    const [item] = await db
-      .select({ id: contents.id, title: contents.title, status: contents.status, deletedAt: contents.deletedAt })
-      .from(contents)
-      .where(eq(contents.id, contentId))
-      .limit(1);
-
-    if (!item || item.status !== 'approved' || item.deletedAt) {
-      return res.status(404).json({ error: 'Content not found.' });
-    }
-
     const includeExternal =
       req.query.includeExternal === '1' && isYouTubeDiscoveryConfigured();
 
-    const [recs, externalRes] = await Promise.all([
-      getVideoRecommendations(contentId, req.user?.id),
-      includeExternal
-        ? searchExternalEducationalVideos(item.title, 4)
-        : Promise.resolve({ enabled: isYouTubeDiscoveryConfigured(), items: [] }),
-    ]);
+    const resolveApprovedSource = async () => {
+      // Check indexed bundle cache first via fast metadata check; fallback DB only if not present
+      const [row] = await db
+        .select({ id: contents.id, title: contents.title, status: contents.status, deletedAt: contents.deletedAt })
+        .from(contents)
+        .where(eq(contents.id, contentId))
+        .limit(1);
+      if (!row || row.status !== 'approved' || row.deletedAt) return null;
+      return { id: row.id, title: row.title };
+    };
 
+    const buildPayload = async (userId?: number) => {
+      const item = await getOrCompute(`catalog:related_src:${contentId}`, 45_000, resolveApprovedSource);
+      if (!item) return null;
+      const [recs, externalRes] = await Promise.all([
+        getVideoRecommendations(contentId, userId),
+        includeExternal
+          ? searchExternalEducationalVideos(item.title, 4)
+          : Promise.resolve({ enabled: isYouTubeDiscoveryConfigured(), items: [] }),
+      ]);
+      return {
+        ...recs,
+        externalVideos: externalRes.items,
+        youtubeDiscoveryEnabled: externalRes.enabled,
+      };
+    };
+
+    const payload = !req.user
+      ? await getOrCompute(
+          `catalog:related_public:${contentId}:${includeExternal ? '1' : '0'}`,
+          45_000,
+          () => buildPayload(undefined)
+        )
+      : await buildPayload(req.user.id);
+
+    if (!payload) {
+      return res.status(404).json({ error: 'Content not found.' });
+    }
+
+    res.setHeader('Vary', 'Authorization');
     res.setHeader(
       'Cache-Control',
       req.user ? 'private, max-age=15' : 'public, max-age=30, stale-while-revalidate=60'
     );
-    return res.json({
-      ...recs,
-      externalVideos: externalRes.items,
-      youtubeDiscoveryEnabled: externalRes.enabled,
-    });
+    return res.json(payload);
   } catch (error) {
     console.error('Related videos error:', error);
     return res.status(500).json({ error: 'Unable to load related educational videos.' });

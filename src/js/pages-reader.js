@@ -10,6 +10,7 @@ import {
   openModal,
   renderContentCard,
   renderCoverImage,
+  renderRecoveryCardHtml,
   resolveVideoEmbed,
   showToast,
   store,
@@ -55,9 +56,12 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
   container.innerHTML = `<div class="max-w-6xl mx-auto px-4 py-14 text-sm text-slate-500">Loading publication...</div>`;
 
   try {
-    const prevHash = typeof window !== 'undefined' && window.__spPrevRouteHash ? String(window.__spPrevRouteHash).slice(0, 140) : '';
-    const detailUrl = prevHash
-      ? `/api/catalog/contents/${encodeURIComponent(slug)}?src=${encodeURIComponent(prevHash)}`
+    const prevUrl =
+      typeof window !== 'undefined' && (window.__spPrevRouteUrl || window.__spPrevRouteHash)
+        ? String(window.__spPrevRouteUrl || window.__spPrevRouteHash).slice(0, 140)
+        : '';
+    const detailUrl = prevUrl
+      ? `/api/catalog/contents/${encodeURIComponent(slug)}?src=${encodeURIComponent(prevUrl)}`
       : `/api/catalog/contents/${encodeURIComponent(slug)}`;
     const data = await apiFetch(detailUrl);
     if (isStale() || !container.isConnected) return;
@@ -154,10 +158,10 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10">
         <!-- Breadcrumb -->
         <nav class="text-xs text-slate-500 dark:text-slate-400 mb-5 sm:mb-6 flex items-center gap-2 flex-wrap">
-          <a href="#/" class="hover:text-slate-900 dark:hover:text-white">Home</a>
+          <a href="/" class="hover:text-slate-900 dark:hover:text-white">Home</a>
           <span>/</span>
-          <a href="#/explore" class="hover:text-slate-900 dark:hover:text-white">Explore</a>
-          ${c.categorySlug ? `<span>/</span><a href="#/explore?category=${esc(c.categorySlug)}" class="hover:text-slate-900 dark:hover:text-white">${esc(c.categoryName)}</a>` : ''}
+          <a href="/explore" class="hover:text-slate-900 dark:hover:text-white">Explore</a>
+          ${c.categorySlug ? `<span>/</span><a href="/explore?category=${esc(c.categorySlug)}" class="hover:text-slate-900 dark:hover:text-white">${esc(c.categoryName)}</a>` : ''}
           <span>/</span>
           <span class="text-slate-800 dark:text-slate-200 truncate max-w-[200px] sm:max-w-xs">${esc(c.title)}</span>
         </nav>
@@ -201,7 +205,7 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
 
                 <div class="flex flex-wrap items-center justify-between gap-4 pt-4 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
                   <div class="flex items-center gap-x-4 gap-y-1.5 flex-wrap tabular-nums">
-                    <span>By <a href="#/creator-profile/${creator.id}" class="font-semibold text-slate-900 dark:text-white hover:underline">${esc(displayAuthorName)}</a></span>
+                    <span>By <a href="/creator-profile/${creator.id}" class="font-semibold text-slate-900 dark:text-white hover:underline">${esc(displayAuthorName)}</a></span>
                     ${c.publisherName ? `<span>Published by <strong class="font-semibold text-slate-800 dark:text-slate-200">${esc(c.publisherName)}</strong></span>` : ''}
                     <span>${formatDate(c.publishedAt || c.createdAt)}</span>
                     <span>${c.viewsCount} views</span>
@@ -538,7 +542,7 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
                         c.tags?.length
                           ? `<div class="mt-8 pt-5 border-t border-slate-100 dark:border-slate-800 flex items-center flex-wrap gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                               <span class="font-semibold text-slate-700 dark:text-slate-300">Tags:</span>
-                              ${c.tags.map((t) => `<a href="#/explore?q=${encodeURIComponent(t)}" class="hover:text-[#0F2547] dark:hover:text-sky-400">#${esc(t)}</a>`).join('<span aria-hidden="true">·</span>')}
+                              ${c.tags.map((t) => `<a href="/explore?q=${encodeURIComponent(t)}" class="hover:text-[#0F2547] dark:hover:text-sky-400">#${esc(t)}</a>`).join('<span aria-hidden="true">·</span>')}
                             </div>`
                           : ''
                       }
@@ -587,7 +591,7 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
                       c.tags?.length
                         ? `<div class="pt-2 flex items-center flex-wrap gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                             <span class="font-semibold text-slate-700 dark:text-slate-300">Tags:</span>
-                            ${c.tags.map((t) => `<a href="#/explore?q=${encodeURIComponent(t)}" class="hover:text-[#0F2547] dark:hover:text-sky-400">#${esc(t)}</a>`).join('<span aria-hidden="true">·</span>')}
+                            ${c.tags.map((t) => `<a href="/explore?q=${encodeURIComponent(t)}" class="hover:text-[#0F2547] dark:hover:text-sky-400">#${esc(t)}</a>`).join('<span aria-hidden="true">·</span>')}
                           </div>`
                         : ''
                     }
@@ -744,7 +748,7 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
                   ${esc(creator.name.slice(0, 2).toUpperCase())}
                 </div>
                 <div class="min-w-0">
-                  <a href="#/creator-profile/${creator.id}" class="font-semibold text-sm text-slate-900 dark:text-white hover:underline block truncate">${esc(creator.name)}</a>
+                  <a href="/creator-profile/${creator.id}" class="font-semibold text-sm text-slate-900 dark:text-white hover:underline block truncate">${esc(creator.name)}</a>
                   <p class="text-xs text-slate-500 dark:text-slate-400 truncate">${esc(creator.tagline || 'Published Author')}</p>
                 </div>
               </div>
@@ -757,7 +761,7 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
                 }">
                   ${isFollowing ? 'Following' : 'Follow'}
                 </button>
-                <a href="#/creator-profile/${creator.id}" class="py-2 px-3 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800">
+                <a href="/creator-profile/${creator.id}" class="py-2 px-3 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800">
                   Profile
                 </a>
               </div>
@@ -1156,16 +1160,35 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
   } catch (err) {
     if (isStale() || !container.isConnected) return;
     const isMembersOnly = err?.status === 401 || Boolean(err?.data?.membersOnly);
-    container.innerHTML = `
-      <div class="max-w-3xl mx-auto px-4 py-16 text-center">
-        <h2 class="font-display text-2xl font-semibold mb-2 text-slate-900 dark:text-white">${isMembersOnly ? 'Members-Only Publication' : 'Publication unavailable'}</h2>
-        <p class="text-sm text-slate-500 mb-6">${esc(err.message)}</p>
-        <div class="flex flex-wrap items-center justify-center gap-3">
-          ${isMembersOnly ? `<a href="#/login" class="min-h-[42px] inline-flex items-center px-5 py-2 text-xs font-semibold rounded-lg bg-[#6D28D9] hover:bg-[#5B21B6] text-white">Sign In to View</a>` : ''}
-          <a href="#/explore" class="min-h-[42px] inline-flex items-center px-4 py-2 text-xs font-semibold rounded-lg bg-[#0F2547] text-white">Return to Catalog</a>
-        </div>
-      </div>
-    `;
+    const isNotFound = err?.status === 404;
+    if (isMembersOnly || isNotFound) {
+      updatePageSeo({
+        title: isMembersOnly ? 'Members-Only Publication | ScholarPress' : 'Publication Not Found | ScholarPress',
+        description: err?.message || 'This publication is unavailable.',
+        canonicalPath: `/content/${encodeURIComponent(slug)}`,
+        robots: 'noindex, nofollow',
+      });
+    }
+    container.innerHTML = renderRecoveryCardHtml({
+      title: isMembersOnly
+        ? 'Members-Only Publication'
+        : isNotFound
+        ? 'Publication not found'
+        : 'Unable to load publication',
+      message: err?.message || 'The server encountered a temporary error while loading this publication.',
+      retryId: 'rd-recovery-retry',
+      showRetry: !isMembersOnly && !isNotFound,
+      showBack: true,
+      catalogHref: '/explore',
+      catalogLabel: 'Return to Catalog',
+      homeHref: '/',
+      extraHtml: isMembersOnly
+        ? `<a href="#/login" class="min-h-[42px] inline-flex items-center justify-center px-5 py-2 text-xs sm:text-sm font-semibold rounded-lg bg-[#6D28D9] hover:bg-[#5B21B6] text-white transition-colors">Sign In to View</a>`
+        : '',
+    });
+    document.getElementById('rd-recovery-retry')?.addEventListener('click', () => {
+      renderContentDetailPage(container, slug, { isStale });
+    });
   }
 }
 
@@ -1537,7 +1560,7 @@ async function loadReaderRecommendations(contentId, fallbackRelated = []) {
       nextList.innerHTML = nextItems
         .map(
           (item) => `
-        <a href="#/content/${esc(item.slug)}" data-rec-id="${esc(item.id)}" data-rec-section="postComplete" class="rd-rec-link flex items-center gap-3 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111A2E] hover:border-[#0F2547] dark:hover:border-sky-400 transition-colors">
+        <a href="/content/${esc(item.slug)}" data-rec-id="${esc(item.id)}" data-rec-section="postComplete" class="rd-rec-link flex items-center gap-3 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111A2E] hover:border-[#0F2547] dark:hover:border-sky-400 transition-colors">
           ${item.coverImageUrl ? `<img src="${esc(item.coverImageUrl)}" alt="${esc(item.title)}" class="w-16 h-12 rounded object-cover shrink-0 bg-slate-100" />` : ''}
           <div class="min-w-0">
             <div class="text-xs font-semibold text-slate-900 dark:text-white line-clamp-2">${esc(item.title)}</div>

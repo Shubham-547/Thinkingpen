@@ -106,7 +106,7 @@ function renderScholarPressBookNibLogo(sizeCls = 'w-14 h-12', gid = 'Desk') {
 
 function renderDesktopBooksPenCupSvg() {
   return `
-    <svg class="w-[186px] xl:w-[205px] h-auto select-none pointer-events-none drop-shadow-[0_14px_24px_rgba(3,12,34,0.45)]" viewBox="0 0 220 190" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <svg class="w-[164px] xl:w-[198px] h-auto select-none pointer-events-none drop-shadow-[0_14px_24px_rgba(3,12,34,0.45)]" viewBox="0 0 220 190" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
       <defs>
         <linearGradient id="spCupBody" x1="65" y1="74" x2="150" y2="140" gradientUnits="userSpaceOnUse">
           <stop stop-color="#FFFFFF"/>
@@ -330,7 +330,7 @@ function renderSignupPage(container) {
     '<svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3.98 8.223A10.477 10.477 0 001.934 12C3.226 16.338 7.244 19.5 12 19.5c.993 0 1.953-.138 2.863-.395M6.228 6.228A10.45 10.45 0 0112 4.5c4.756 0 8.773 3.162 10.065 7.498a10.523 10.523 0 01-4.293 5.774M6.228 6.228L3 3m3.228 3.228l3.65 3.65m7.894 7.894L21 21m-3.228-3.228l-3.65-3.65m0 0a3 3 0 10-4.243-4.243m4.242 4.242L9.88 9.88"/></svg>';
 
   container.innerHTML = `
-    <section class="relative min-h-[calc(100vh-4.5rem)] w-full overflow-hidden bg-gradient-to-br from-[#EAF2FF] via-[#F2F7FF] to-[#E6F0FF] text-[#0A1E44] flex flex-col justify-between lg:justify-center lg:py-10 lg:px-6">
+    <section class="relative min-h-[calc(100dvh-3.5rem)] sm:min-h-[calc(100dvh-68px)] w-full overflow-hidden bg-gradient-to-br from-[#EAF2FF] via-[#F2F7FF] to-[#E6F0FF] text-[#0A1E44] flex flex-col justify-between lg:justify-center lg:py-10 lg:px-6">
       <!-- Subtle soft blue sweeping background accents (desktop & tablet) -->
       <div class="pointer-events-none hidden lg:block absolute -top-24 -left-24 w-[420px] h-[420px] rounded-full bg-[#CFE0FF]/45 blur-3xl"></div>
       <div class="pointer-events-none hidden lg:block absolute -bottom-28 -right-20 w-[460px] h-[460px] rounded-full bg-[#C7DCFF]/50 blur-3xl"></div>
@@ -365,7 +365,7 @@ function renderSignupPage(container) {
         <div class="grid grid-cols-1 lg:grid-cols-12 items-stretch bg-white rounded-[24px] border border-[#DCE6F7] shadow-[0_22px_56px_-22px_rgba(10,30,68,0.24)] overflow-hidden">
 
           <!-- DESKTOP LEFT COLUMN: Deep Navy Academic Panel with Library Depth + Books & Pen Cup -->
-          <aside class="hidden lg:flex lg:col-span-6 flex-col justify-between bg-[#06183D] text-white p-9 xl:p-11 relative overflow-hidden">
+          <aside class="hidden lg:flex lg:col-span-6 flex-col justify-between bg-[#06183D] text-white p-8 xl:p-11 relative overflow-hidden min-w-0">
             <!-- Subtle blurred academic library backdrop blended into deep navy -->
             <img
               src="/src/assets/images/hero_scholar_library_1794993004508-960w.webp"
@@ -431,12 +431,12 @@ function renderSignupPage(container) {
             </div>
 
             <!-- Bottom Row: Script Motto (Left) + Stacked Books & Pen Cup Artwork (Right) -->
-            <div class="relative z-10 mt-8 flex items-end justify-between gap-4">
-              <div class="pb-1">
-                <div class="font-script text-[26px] xl:text-[28px] font-bold text-white/95 leading-none tracking-wide">
+            <div class="relative z-10 mt-8 flex items-end justify-between gap-3 xl:gap-4">
+              <div class="pb-1 min-w-0">
+                <div class="font-script text-[22px] xl:text-[27px] font-bold text-white/95 leading-none tracking-wide whitespace-nowrap">
                   Learn &middot; Share &middot; Grow
                 </div>
-                <svg class="w-40 h-4 mt-1" viewBox="0 0 180 16" fill="none" aria-hidden="true">
+                <svg class="w-36 xl:w-40 h-4 mt-1" viewBox="0 0 180 16" fill="none" aria-hidden="true">
                   <path d="M4 12C54 4 118 2 174 7" stroke="url(#spScriptLine)" stroke-width="2.6" stroke-linecap="round"/>
                   <defs>
                     <linearGradient id="spScriptLine" x1="4" y1="12" x2="174" y2="7" gradientUnits="userSpaceOnUse">
@@ -448,14 +448,14 @@ function renderSignupPage(container) {
                 </svg>
               </div>
 
-              <div class="-mr-5 -mb-7 xl:-mr-6 xl:-mb-8 shrink-0">
+              <div class="-mr-4 -mb-6 xl:-mr-6 xl:-mb-8 shrink-0">
                 ${renderDesktopBooksPenCupSvg()}
               </div>
             </div>
           </aside>
 
           <!-- RIGHT COLUMN (Desktop) / MAIN WHITE CARD (Mobile) -->
-          <div class="lg:col-span-6 bg-white p-5 sm:p-8 lg:px-11 lg:py-10 flex flex-col justify-center">
+          <div class="lg:col-span-6 bg-white p-5 sm:p-8 lg:px-9 lg:py-9 xl:px-11 xl:py-10 flex flex-col justify-center min-w-0">
             <div class="w-full max-w-[420px] mx-auto">
 
               <!-- Mobile Card Header (Circular User-Plus Badge + Title, matching mobile reference) -->
@@ -1176,7 +1176,7 @@ export async function renderVerifyOtpPage(container) {
   const maskedEmailText = pending.maskedEmail || pending.email || 'your email';
 
   container.innerHTML = `
-    <section class="relative min-h-[calc(100vh-4.5rem)] w-full overflow-hidden bg-gradient-to-br from-[#F7FAFF] via-[#EBF2FF] to-[#DCEBFF] text-[#0A1647] flex flex-col justify-between lg:justify-center py-6 sm:py-10 px-4 sm:px-6 lg:px-8">
+    <section class="relative min-h-[calc(100dvh-3.5rem)] sm:min-h-[calc(100dvh-68px)] w-full overflow-hidden bg-gradient-to-br from-[#F7FAFF] via-[#EBF2FF] to-[#DCEBFF] text-[#0A1647] flex flex-col justify-between lg:justify-center py-6 sm:py-10 px-4 sm:px-6 lg:px-8">
       <!-- Subtle soft wave & dot-matrix background accents matching Reference 1 & Reference 2 -->
       <div class="pointer-events-none absolute -top-24 -left-24 w-[420px] h-[340px] rounded-full bg-white/70 blur-2xl"></div>
       <div class="pointer-events-none absolute -bottom-24 -right-20 w-[440px] h-[360px] rounded-full bg-[#B9D5FF]/55 blur-2xl"></div>
@@ -1226,8 +1226,8 @@ export async function renderVerifyOtpPage(container) {
         <div class="grid grid-cols-1 lg:grid-cols-12 items-center gap-8 lg:gap-10">
 
           <!-- DESKTOP LEFT COLUMN: Official ScholarPress Illustration & Tagline (Reference Image 2) -->
-          <div class="hidden lg:flex lg:col-span-5 flex-col items-center text-center px-3">
-            <div class="relative w-[320px] h-[230px] flex items-center justify-center mb-3">
+          <div class="hidden lg:flex lg:col-span-5 flex-col items-center text-center px-3 min-w-0">
+            <div class="relative w-[320px] max-w-full h-[230px] flex items-center justify-center mb-3">
               <!-- Soft radial glow + orbital arcs -->
               <div class="absolute inset-6 rounded-full bg-white/75 blur-2xl"></div>
               <svg class="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 320 230" fill="none" aria-hidden="true">
@@ -1747,7 +1747,7 @@ export async function renderVerifyOtpPage(container) {
 
 function renderForgotPasswordPage(container) {
   container.innerHTML = `
-    <section class="relative min-h-[calc(100vh-4.5rem)] w-full overflow-hidden bg-gradient-to-br from-[#F7FAFF] via-[#EBF2FF] to-[#DCEBFF] text-[#0A1647] flex items-center justify-center py-8 sm:py-12 px-4 sm:px-6">
+    <section class="relative min-h-[calc(100dvh-3.5rem)] sm:min-h-[calc(100dvh-68px)] w-full overflow-hidden bg-gradient-to-br from-[#F7FAFF] via-[#EBF2FF] to-[#DCEBFF] text-[#0A1647] flex items-center justify-center py-8 sm:py-12 px-4 sm:px-6">
       <div class="pointer-events-none absolute -top-24 -left-24 w-[380px] h-[320px] rounded-full bg-white/70 blur-2xl"></div>
       <div class="pointer-events-none absolute -bottom-24 -right-20 w-[400px] h-[340px] rounded-full bg-[#B9D5FF]/55 blur-2xl"></div>
 
@@ -1897,7 +1897,7 @@ export async function renderResetPasswordPage(container, resetToken = '', onRese
 
   const renderShellCard = (innerHtml) => {
     container.innerHTML = `
-      <section class="relative min-h-[calc(100vh-4.5rem)] w-full overflow-hidden bg-gradient-to-br from-[#F7FAFF] via-[#EBF2FF] to-[#DCEBFF] text-[#0A1647] flex items-center justify-center py-8 sm:py-12 px-4 sm:px-6">
+      <section class="relative min-h-[calc(100dvh-3.5rem)] sm:min-h-[calc(100dvh-68px)] w-full overflow-hidden bg-gradient-to-br from-[#F7FAFF] via-[#EBF2FF] to-[#DCEBFF] text-[#0A1647] flex items-center justify-center py-8 sm:py-12 px-4 sm:px-6">
         <div class="pointer-events-none absolute -top-24 -left-24 w-[380px] h-[320px] rounded-full bg-white/70 blur-2xl"></div>
         <div class="pointer-events-none absolute -bottom-24 -right-20 w-[400px] h-[340px] rounded-full bg-[#B9D5FF]/55 blur-2xl"></div>
         <div class="relative z-10 w-full max-w-[470px] mx-auto">
@@ -2638,7 +2638,7 @@ export async function renderUserDashboardPage(container, activeTab = 'overview')
                       .slice(0, 4)
                       .map(
                         (p) => `
-                      <a href="#/content/${esc(p.slug)}" class="p-4 rounded-xl bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 hover:border-slate-400 flex items-center justify-between gap-4">
+                      <a href="/content/${esc(p.slug)}" class="p-4 rounded-xl bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 hover:border-slate-400 flex items-center justify-between gap-4">
                         <div class="min-w-0">
                           <div class="text-xs text-slate-500">${esc(p.contentType)} · ${esc(p.creatorName)}</div>
                           <div class="font-display font-semibold text-slate-900 dark:text-white truncate">${esc(p.title)}</div>
@@ -2649,7 +2649,7 @@ export async function renderUserDashboardPage(container, activeTab = 'overview')
                       )
                       .join('')}
                   </div>`
-                : `<p class="text-sm text-slate-500">You have not purchased any paid publications yet. <a href="#/explore" class="underline text-[#0F2547] dark:text-sky-400">Browse the catalog</a>.</p>`
+                : `<p class="text-sm text-slate-500">You have not purchased any paid publications yet. <a href="/explore" class="underline text-[#0F2547] dark:text-sky-400">Browse the catalog</a>.</p>`
             }
           </div>
         </div>
@@ -2668,14 +2668,14 @@ export async function renderUserDashboardPage(container, activeTab = 'overview')
                     <div class="p-5 rounded-xl bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-4">
                       <div>
                         <div class="text-xs text-slate-500 dark:text-slate-400 mb-1">${esc(p.categoryName || 'General')} · ${esc(p.contentType)} · Purchased ${formatDate(p.purchasedAt)}</div>
-                        <a href="#/content/${esc(p.slug)}" class="font-display text-lg font-semibold text-slate-900 dark:text-white hover:underline">${esc(p.title)}</a>
+                        <a href="/content/${esc(p.slug)}" class="font-display text-lg font-semibold text-slate-900 dark:text-white hover:underline">${esc(p.title)}</a>
                         <div class="text-xs text-slate-500 mt-1">By ${esc(p.creatorName)} · Receipt ${esc(p.receiptNumber || '—')}</div>
                       </div>
                       <div class="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-slate-800">
                         <span class="font-mono text-sm font-semibold text-slate-700 dark:text-slate-200">${formatInr(p.pricePaidInr)}</span>
                         <div class="flex items-center gap-3">
                           ${p.paymentId ? `<button type="button" data-receipt-id="${p.paymentId}" class="view-receipt-btn text-xs font-medium text-slate-500 hover:text-slate-900 dark:hover:text-white">Receipt</button>` : ''}
-                          <a href="#/content/${esc(p.slug)}" class="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-[#0F2547] dark:bg-sky-500 text-white dark:text-slate-950">Open Resource</a>
+                          <a href="/content/${esc(p.slug)}" class="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-[#0F2547] dark:bg-sky-500 text-white dark:text-slate-950">Open Resource</a>
                         </div>
                       </div>
                     </div>
@@ -2685,7 +2685,7 @@ export async function renderUserDashboardPage(container, activeTab = 'overview')
                 </div>`
               : `<div class="p-10 rounded-xl bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 text-center">
                   <p class="text-sm text-slate-500 mb-4">Your purchased library is empty.</p>
-                  <a href="#/explore" class="px-4 py-2 text-xs font-semibold rounded-lg bg-[#0F2547] text-white">Explore Catalog</a>
+                  <a href="/explore" class="px-4 py-2 text-xs font-semibold rounded-lg bg-[#0F2547] text-white">Explore Catalog</a>
                 </div>`
           }
         </div>
@@ -3209,7 +3209,7 @@ export async function renderUserDashboardPage(container, activeTab = 'overview')
             .map(
               (row) => `
             <div class="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
-              <a href="#/explore?q=${encodeURIComponent(row.query)}" class="min-w-0 flex-1 truncate font-medium text-slate-800 dark:text-slate-200 hover:text-[#0F2547] dark:hover:text-sky-400">
+              <a href="/explore?q=${encodeURIComponent(row.query)}" class="min-w-0 flex-1 truncate font-medium text-slate-800 dark:text-slate-200 hover:text-[#0F2547] dark:hover:text-sky-400">
                 ${esc(row.query)}
               </a>
               <span class="text-[11px] text-slate-400 whitespace-nowrap shrink-0 tabular-nums">${Number(row.resultsCount || 0)} results</span>

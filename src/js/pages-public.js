@@ -6,12 +6,16 @@ import {
   formatDate,
   formatInr,
   getCachedHomeSnapshot,
+  getCurrentUrlKey,
   getResponsiveImageSources,
+  getRouteQueryString,
   HOME_HERO_BANNER,
   isHomeSnapshotFresh,
   LANGUAGES,
+  navigateTo,
   renderContentCard,
   renderCoverImage,
+  renderRecoveryCardHtml,
   saveHomeSnapshot,
   showToast,
   store,
@@ -131,7 +135,7 @@ function renderHomeTrendingCard(item, idx = 0) {
 
   return `
     <article class="group shrink-0 w-[195px] sm:w-[225px] lg:w-auto snap-start bg-white dark:bg-[#0D1629] border border-indigo-100/90 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col shadow-[0_4px_14px_rgba(70,80,160,0.06)] dark:shadow-none hover:border-indigo-300 dark:hover:border-violet-500/60 hover:shadow-md transition-all">
-      <a href="#/content/${esc(item.slug)}" class="block aspect-[16/10] bg-slate-100 dark:bg-slate-900 overflow-hidden relative">
+      <a href="/content/${esc(item.slug)}" class="block aspect-[16/10] bg-slate-100 dark:bg-slate-900 overflow-hidden relative">
         ${renderCoverImage(item.coverImageUrl, item.title, 'aspect-[16/10]', {
           priority: idx < 2,
           width: 320,
@@ -151,7 +155,7 @@ function renderHomeTrendingCard(item, idx = 0) {
         </span>
       </a>
       <div class="p-2.5 sm:p-3 flex-1 flex flex-col">
-        <a href="#/content/${esc(item.slug)}" class="font-bold text-[13px] sm:text-sm text-[#14143c] dark:text-white leading-snug line-clamp-2 min-h-[2.45rem] sm:min-h-[2.65rem] hover:text-[#5a1fd8] dark:hover:text-violet-300 transition-colors mb-2.5 flex-1">
+        <a href="/content/${esc(item.slug)}" class="font-bold text-[13px] sm:text-sm text-[#14143c] dark:text-white leading-snug line-clamp-2 min-h-[2.45rem] sm:min-h-[2.65rem] hover:text-[#5a1fd8] dark:hover:text-violet-300 transition-colors mb-2.5 flex-1">
           ${esc(item.title)}
         </a>
         <div class="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-1.5 text-[11px] sm:text-xs">
@@ -205,7 +209,7 @@ function renderHomeMarkup(container, data) {
     {
       title: 'Notes',
       sub: 'Study Guides & PDFs',
-      href: '#/notes',
+      href: '/notes',
       surface:
         'bg-[#eef5ff] hover:bg-[#e2eeff] dark:bg-blue-950/35 dark:hover:bg-blue-950/55 border-blue-200/80 dark:border-blue-900/60',
       iconBg: 'bg-gradient-to-br from-[#3b82f6] to-[#1d63eb]',
@@ -215,7 +219,7 @@ function renderHomeMarkup(container, data) {
     {
       title: 'Lectures',
       sub: 'Video Tutorials',
-      href: '#/videos',
+      href: '/videos',
       surface:
         'bg-[#ebf9f1] hover:bg-[#ddf4e7] dark:bg-emerald-950/35 dark:hover:bg-emerald-950/55 border-emerald-200/80 dark:border-emerald-900/60',
       iconBg: 'bg-gradient-to-br from-[#22c55e] to-[#0ea865]',
@@ -225,7 +229,7 @@ function renderHomeMarkup(container, data) {
     {
       title: 'Articles',
       sub: 'Essays & Research',
-      href: '#/articles',
+      href: '/articles',
       surface:
         'bg-[#f3eeff] hover:bg-[#eae0ff] dark:bg-violet-950/35 dark:hover:bg-violet-950/55 border-violet-200/80 dark:border-violet-900/60',
       iconBg: 'bg-gradient-to-br from-[#9353f8] to-[#7432db]',
@@ -235,7 +239,7 @@ function renderHomeMarkup(container, data) {
     {
       title: 'Stories',
       sub: 'Short Stories',
-      href: '#/poems-stories',
+      href: '/poems-stories',
       surface:
         'bg-[#fff6e8] hover:bg-[#ffedd4] dark:bg-amber-950/35 dark:hover:bg-amber-950/55 border-amber-200/80 dark:border-amber-900/60',
       iconBg: 'bg-gradient-to-br from-[#fb923c] to-[#ea7b0c]',
@@ -245,7 +249,7 @@ function renderHomeMarkup(container, data) {
     {
       title: 'Poetry',
       sub: 'Poems & Verse',
-      href: '#/poems-stories',
+      href: '/poems-stories',
       surface:
         'bg-[#ffeff5] hover:bg-[#ffe1ec] dark:bg-rose-950/35 dark:hover:bg-rose-950/55 border-rose-200/80 dark:border-rose-900/60',
       iconBg: 'bg-gradient-to-br from-[#f43f7a] to-[#d92363]',
@@ -255,7 +259,7 @@ function renderHomeMarkup(container, data) {
     {
       title: 'Community',
       sub: 'Join & Discuss',
-      href: '#/creators',
+      href: '/creators',
       surface:
         'bg-[#e9f9f9] hover:bg-[#d8f4f4] dark:bg-teal-950/35 dark:hover:bg-teal-950/55 border-teal-200/80 dark:border-teal-900/60',
       iconBg: 'bg-gradient-to-br from-[#14b8b8] to-[#0d9696]',
@@ -306,7 +310,7 @@ function renderHomeMarkup(container, data) {
         .map(
           (cat, idx) => `
       <li>
-        <a href="#/explore?category=${esc(cat.slug)}" class="group flex items-center justify-between gap-3 py-3 min-h-[44px] hover:text-[#5a1fd8] dark:hover:text-violet-300 transition-colors">
+        <a href="/explore?category=${esc(cat.slug)}" class="group flex items-center justify-between gap-3 py-3 min-h-[44px] hover:text-[#5a1fd8] dark:hover:text-violet-300 transition-colors">
           <div class="flex items-center gap-3 min-w-0">
             <span class="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${CATEGORY_ICON_COLORS[idx % CATEGORY_ICON_COLORS.length]}">
               <svg class="w-4 h-4 sm:w-[18px] sm:h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">${getCategoryIconSvg(idx)}</svg>
@@ -444,7 +448,7 @@ function renderHomeMarkup(container, data) {
                   <span>Upload Content →</span>
                 </a>
                 <a
-                  href="#/explore"
+                  href="/explore"
                   class="min-h-[40px] sm:min-h-[44px] inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-6 py-2 text-xs sm:text-sm font-bold rounded-full bg-white/95 hover:bg-white dark:bg-slate-900/90 dark:hover:bg-slate-900 border border-[#5a1fd8]/55 dark:border-violet-400/50 text-[#0f0f4d] dark:text-white shadow-sm transition-colors whitespace-nowrap"
                 >
                   <svg class="w-4 h-4 text-[#5a1fd8] dark:text-violet-400 shrink-0" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z" clip-rule="evenodd"></path></svg>
@@ -549,7 +553,7 @@ function renderHomeMarkup(container, data) {
                   </span>
                   <h2 class="font-display text-lg sm:text-xl font-extrabold text-[#0f0f4d] dark:text-white">Trending Content</h2>
                 </div>
-                <a href="#/explore?sort=popular" class="inline-flex items-center min-h-[40px] px-1 text-xs sm:text-sm font-bold text-[#1d4ed8] dark:text-violet-400 hover:underline whitespace-nowrap shrink-0">
+                <a href="/explore?sort=popular" class="inline-flex items-center min-h-[40px] px-1 text-xs sm:text-sm font-bold text-[#1d4ed8] dark:text-violet-400 hover:underline whitespace-nowrap shrink-0">
                   View All →
                 </a>
               </div>
@@ -561,7 +565,7 @@ function renderHomeMarkup(container, data) {
             <aside class="lg:col-span-4 xl:col-span-3 bg-white dark:bg-[#111A2E] rounded-2xl border border-indigo-100/90 dark:border-slate-800 shadow-[0_8px_24px_rgba(70,80,160,0.07)] dark:shadow-none p-4 sm:p-5 flex flex-col">
               <div class="flex items-center justify-between gap-3 mb-2 sm:mb-2.5">
                 <h2 class="font-display text-lg sm:text-xl font-extrabold text-[#0f0f4d] dark:text-white">Popular Categories</h2>
-                <a href="#/categories" class="inline-flex items-center min-h-[40px] px-1 text-xs font-bold text-[#1d4ed8] dark:text-violet-400 hover:underline whitespace-nowrap shrink-0">View All →</a>
+                <a href="/categories" class="inline-flex items-center min-h-[40px] px-1 text-xs font-bold text-[#1d4ed8] dark:text-violet-400 hover:underline whitespace-nowrap shrink-0">View All →</a>
               </div>
               <ul id="home-categories-slot" class="divide-y divide-slate-100 dark:divide-slate-800 flex-1">
                 ${renderCategoriesSlotHtml(popularCategories, Boolean(data._booting))}
@@ -635,7 +639,7 @@ function renderHomeMarkup(container, data) {
               <h2 class="font-display text-lg sm:text-xl font-extrabold text-[#0f0f4d] dark:text-white">Latest Publications</h2>
               <p class="text-xs text-slate-600 dark:text-slate-400 mt-0.5">Fresh study notes, PDFs, lectures, and articles from our community.</p>
             </div>
-            <a href="#/explore" class="inline-flex items-center min-h-[40px] px-1 text-xs sm:text-sm font-bold text-[#1d4ed8] dark:text-violet-400 hover:underline whitespace-nowrap shrink-0">Explore Catalog →</a>
+            <a href="/explore" class="inline-flex items-center min-h-[40px] px-1 text-xs sm:text-sm font-bold text-[#1d4ed8] dark:text-violet-400 hover:underline whitespace-nowrap shrink-0">Explore Catalog →</a>
           </div>
           <div id="home-feed-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5"></div>
           <div id="home-feed-skeleton" class="hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5 mt-5">
@@ -714,7 +718,7 @@ function hydrateHomeInPlace(data) {
           .map(
             (cat, idx) => `
           <li>
-            <a href="#/explore?category=${esc(cat.slug)}" class="group flex items-center justify-between gap-3 py-3 min-h-[44px] hover:text-[#5a1fd8] dark:hover:text-violet-300 transition-colors">
+            <a href="/explore?category=${esc(cat.slug)}" class="group flex items-center justify-between gap-3 py-3 min-h-[44px] hover:text-[#5a1fd8] dark:hover:text-violet-300 transition-colors">
               <div class="flex items-center gap-3 min-w-0">
                 <span class="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${catColors[idx % catColors.length]}">
                   <svg class="w-4 h-4 sm:w-[18px] sm:h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">${getCategoryIconSvg(idx)}</svg>
@@ -748,7 +752,7 @@ function wireHomeHandlers(data) {
     heroForm.addEventListener('submit', (e) => {
       e.preventDefault();
       const q = heroInput?.value.trim() || '';
-      window.location.hash = q ? `#/explore?q=${encodeURIComponent(q)}` : '#/explore';
+      navigateTo(q ? `/explore?q=${encodeURIComponent(q)}` : '/explore');
     });
   }
   const cleanupHeroSearch = attachLazySmartSearch({
@@ -767,7 +771,7 @@ function wireHomeHandlers(data) {
     stickyForm.addEventListener('submit', (e) => {
       e.preventDefault();
       const q = stickyInput?.value.trim() || '';
-      window.location.hash = q ? `#/explore?q=${encodeURIComponent(q)}` : '#/explore';
+      navigateTo(q ? `/explore?q=${encodeURIComponent(q)}` : '/explore');
     });
   }
   const cleanupStickySearch = attachLazySmartSearch({
@@ -843,7 +847,7 @@ function wireHomeHandlers(data) {
         if (!homeHasMore && homeFeedItems.length > 0) {
           feedFooter.innerHTML = `
             <div class="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">
-              <span>All ${homeFeedItems.length} latest publications loaded · <a href="#/explore" class="font-semibold text-[#5a1fd8] dark:text-violet-400 hover:underline">Explore full library</a></span>
+              <span>All ${homeFeedItems.length} latest publications loaded · <a href="/explore" class="font-semibold text-[#5a1fd8] dark:text-violet-400 hover:underline">Explore full library</a></span>
             </div>
           `;
           return;
@@ -953,7 +957,7 @@ async function loadHomePersonalizedSections(isStale = () => false) {
               ? `<div>
                   <div class="flex items-center justify-between gap-4 mb-4">
                     <h2 class="font-display text-lg sm:text-xl font-extrabold text-[#0f0f4d] dark:text-white">Continue Watching</h2>
-                    <a href="#/explore" class="inline-flex items-center min-h-[40px] px-1 text-xs sm:text-sm font-bold text-[#1d4ed8] dark:text-violet-400 hover:underline">Browse More →</a>
+                    <a href="/explore" class="inline-flex items-center min-h-[40px] px-1 text-xs sm:text-sm font-bold text-[#1d4ed8] dark:text-violet-400 hover:underline">Browse More →</a>
                   </div>
                   <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
                     ${cw.map(renderContentCard).join('')}
@@ -966,7 +970,7 @@ async function loadHomePersonalizedSections(isStale = () => false) {
               ? `<div>
                   <div class="flex items-center justify-between gap-4 mb-4">
                     <h2 class="font-display text-lg sm:text-xl font-extrabold text-[#0f0f4d] dark:text-white">Recommended for You</h2>
-                    <a href="#/explore?sort=relevant" class="inline-flex items-center min-h-[40px] px-1 text-xs sm:text-sm font-bold text-[#1d4ed8] dark:text-violet-400 hover:underline">Explore All →</a>
+                    <a href="/explore?sort=relevant" class="inline-flex items-center min-h-[40px] px-1 text-xs sm:text-sm font-bold text-[#1d4ed8] dark:text-violet-400 hover:underline">Explore All →</a>
                   </div>
                   <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
                     ${items.map(renderContentCard).join('')}
@@ -1031,13 +1035,19 @@ export async function renderHomePage(container, { isStale = () => false } = {}) 
   } catch (err) {
     if (isStale() || !container.isConnected) return;
     if (!cached) {
-      container.innerHTML = `
-        <div class="max-w-3xl mx-auto px-4 py-16 text-center">
-          <h2 class="font-display text-2xl font-semibold mb-2">Unable to load catalog</h2>
-          <p class="text-sm text-slate-600 dark:text-slate-400 mb-6">${esc(err.message)}</p>
-          <button type="button" data-sp-action="reload" class="min-h-[44px] px-5 py-2.5 text-sm font-semibold rounded-lg bg-[#5a1fd8] text-white">Retry</button>
-        </div>
-      `;
+      container.innerHTML = renderRecoveryCardHtml({
+        title: 'Unable to load catalog',
+        message: err?.message || 'The server encountered a temporary issue while loading the homepage.',
+        retryId: 'home-recovery-retry',
+        showRetry: true,
+        showBack: true,
+        catalogHref: '/explore',
+        catalogLabel: 'Browse Catalog',
+        homeHref: '/',
+      });
+      document.getElementById('home-recovery-retry')?.addEventListener('click', () => {
+        renderHomePage(container, { isStale });
+      });
     }
   }
 }
@@ -1045,9 +1055,7 @@ export async function renderHomePage(container, { isStale = () => false } = {}) 
 export async function renderExplorePage(container, preset = {}, { isStale = () => false } = {}) {
   cleanupExploreObservers();
 
-  const hashQuery = window.location.hash.includes('?')
-    ? new URLSearchParams(window.location.hash.split('?')[1])
-    : new URLSearchParams();
+  const hashQuery = new URLSearchParams(getRouteQueryString());
 
   const initialQ = hashQuery.get('q') || '';
   const state = {
@@ -1330,7 +1338,7 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
 
   const getCacheKey = () =>
     JSON.stringify({
-      route: window.location.hash.split('?')[0],
+      route: getCurrentUrlKey().split('?')[0],
       q: state.q,
       category: state.category,
       subject: state.subject,
@@ -1686,7 +1694,16 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
     } catch (err) {
       if (err?.name === 'AbortError' || myFetchId !== activeFetchId || isStale() || !grid.isConnected) return;
       if (isInitial) {
-        grid.innerHTML = `<div class="col-span-full p-6 rounded-xl border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-sm">${esc(err.message)}</div>`;
+        grid.innerHTML = `<div class="col-span-full">${renderRecoveryCardHtml({
+          title: 'Unable to load catalog',
+          message: err?.message || 'The server could not load publications right now.',
+          retryId: 'ex-recovery-retry',
+          showRetry: true,
+          showBack: true,
+          catalogHref: '',
+          homeHref: '/',
+        })}</div>`;
+        document.getElementById('ex-recovery-retry')?.addEventListener('click', () => resetAndFetch());
       } else {
         renderFeedFooter(err.message || 'Could not load more publications.');
       }
@@ -1750,7 +1767,6 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
 
   const syncExploreHashUrl = () => {
     try {
-      const basePath = (window.location.hash.split('?')[0] || '#/explore') || '#/explore';
       const qs = new URLSearchParams();
       if (state.q) qs.set('q', state.q);
       if (state.category) qs.set('category', state.category);
@@ -1764,9 +1780,20 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
       if (state.duration && state.duration !== 'all') qs.set('duration', state.duration);
       if (state.teacher) qs.set('teacher', state.teacher);
       if (state.sort && state.sort !== (state.q ? 'relevant' : 'latest')) qs.set('sort', state.sort);
-      const nextHash = `${basePath}${qs.toString() ? `?${qs.toString()}` : ''}`;
-      if (window.location.hash !== nextHash) {
-        window.history.replaceState(null, '', nextHash);
+
+      if (window.location.hash.startsWith('#/')) {
+        const basePath = (window.location.hash.split('?')[0] || '#/explore') || '#/explore';
+        const nextHash = `${basePath}${qs.toString() ? `?${qs.toString()}` : ''}`;
+        if (window.location.hash !== nextHash) {
+          window.history.replaceState(null, '', nextHash);
+        }
+      } else {
+        const basePath = window.location.pathname.replace(/\/+$/, '') || '/explore';
+        const nextUrl = `${basePath}${qs.toString() ? `?${qs.toString()}` : ''}`;
+        const currUrl = `${window.location.pathname || '/'}${window.location.search || ''}`;
+        if (currUrl !== nextUrl) {
+          window.history.replaceState(null, '', nextUrl);
+        }
       }
     } catch {}
   };
@@ -1781,7 +1808,7 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
     if (window.history.length > 1) {
       window.history.back();
     } else {
-      window.location.hash = '#/';
+      navigateTo('/');
     }
   });
 
@@ -2066,7 +2093,7 @@ export async function renderCategoriesPage(container, { isStale = () => false } 
             <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-col justify-between">
               <div>
                 <div class="flex items-baseline justify-between gap-4 mb-2">
-                  <a href="#/explore?category=${esc(cat.slug)}" class="font-display text-xl font-semibold text-slate-900 dark:text-white hover:text-[#1B3B6F] dark:hover:text-sky-400">
+                  <a href="/explore?category=${esc(cat.slug)}" class="font-display text-xl font-semibold text-slate-900 dark:text-white hover:text-[#1B3B6F] dark:hover:text-sky-400">
                     ${esc(cat.name)}
                   </a>
                   <span class="font-mono text-xs text-slate-600 dark:text-slate-400 tabular-nums">${cat.contentCount} works</span>
@@ -2080,7 +2107,7 @@ export async function renderCategoriesPage(container, { isStale = () => false } 
                           ${cat.subjects
                             .map(
                               (s) =>
-                                `<a href="#/explore?category=${esc(cat.slug)}&subject=${esc(s.slug)}" class="text-[#1B3B6F] dark:text-sky-400 hover:underline">${esc(s.name)}</a>`
+                                `<a href="/explore?category=${esc(cat.slug)}&subject=${esc(s.slug)}" class="text-[#1B3B6F] dark:text-sky-400 hover:underline">${esc(s.name)}</a>`
                             )
                             .join('')}
                         </div>
@@ -2089,7 +2116,7 @@ export async function renderCategoriesPage(container, { isStale = () => false } 
                 }
               </div>
               <div class="mt-5 pt-3 border-t border-slate-100 dark:border-slate-800">
-                <a href="#/explore?category=${esc(cat.slug)}" class="text-xs font-semibold text-slate-700 dark:text-slate-300 hover:text-[#0F2547] dark:hover:text-white">
+                <a href="/explore?category=${esc(cat.slug)}" class="text-xs font-semibold text-slate-700 dark:text-slate-300 hover:text-[#0F2547] dark:hover:text-white">
                   Browse ${esc(cat.name)} →
                 </a>
               </div>
@@ -2102,7 +2129,19 @@ export async function renderCategoriesPage(container, { isStale = () => false } 
     `;
   } catch (err) {
     if (isStale() || !container.isConnected) return;
-    container.innerHTML = `<div class="max-w-3xl mx-auto p-12 text-red-600">${esc(err.message)}</div>`;
+    container.innerHTML = renderRecoveryCardHtml({
+      title: 'Unable to load categories',
+      message: err?.message || 'The server encountered a temporary error while loading categories.',
+      retryId: 'cat-recovery-retry',
+      showRetry: true,
+      showBack: true,
+      catalogHref: '/explore',
+      catalogLabel: 'Browse Catalog',
+      homeHref: '/',
+    });
+    document.getElementById('cat-recovery-retry')?.addEventListener('click', () => {
+      renderCategoriesPage(container, { isStale });
+    });
   }
 }
 
@@ -2126,7 +2165,7 @@ export async function renderCreatorsDirectoryPage(container, { isStale = () => f
           ${(data.creators || [])
             .map(
               (cr) => `
-            <a href="#/creator-profile/${cr.id}" class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-6 hover:border-slate-300 dark:hover:border-slate-700 transition-colors flex flex-col justify-between">
+            <a href="/creator-profile/${cr.id}" class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-6 hover:border-slate-300 dark:hover:border-slate-700 transition-colors flex flex-col justify-between">
               <div>
                 <div class="flex items-center gap-3.5 mb-3">
                   <div class="w-12 h-12 rounded-full bg-[#0F2547] dark:bg-sky-900 text-white font-display font-semibold text-lg flex items-center justify-center shrink-0">
@@ -2154,7 +2193,19 @@ export async function renderCreatorsDirectoryPage(container, { isStale = () => f
     `;
   } catch (err) {
     if (isStale() || !container.isConnected) return;
-    container.innerHTML = `<div class="max-w-3xl mx-auto p-12 text-red-600">${esc(err.message)}</div>`;
+    container.innerHTML = renderRecoveryCardHtml({
+      title: 'Unable to load creator directory',
+      message: err?.message || 'The server encountered a temporary error while loading creators.',
+      retryId: 'creators-recovery-retry',
+      showRetry: true,
+      showBack: true,
+      catalogHref: '/explore',
+      catalogLabel: 'Browse Catalog',
+      homeHref: '/',
+    });
+    document.getElementById('creators-recovery-retry')?.addEventListener('click', () => {
+      renderCreatorsDirectoryPage(container, { isStale });
+    });
   }
 }
 
@@ -2234,7 +2285,20 @@ export async function renderCreatorPublicProfilePage(container, creatorId, { isS
     });
   } catch (err) {
     if (isStale() || !container.isConnected) return;
-    container.innerHTML = `<div class="max-w-3xl mx-auto p-12 text-red-600">${esc(err.message)}</div>`;
+    const isNotFound = err?.status === 404 || err?.status === 400;
+    container.innerHTML = renderRecoveryCardHtml({
+      title: isNotFound ? 'Creator profile not found' : 'Unable to load creator profile',
+      message: err?.message || 'This creator profile could not be loaded.',
+      retryId: 'crp-recovery-retry',
+      showRetry: !isNotFound,
+      showBack: true,
+      catalogHref: '/creators',
+      catalogLabel: 'Browse Creators',
+      homeHref: '/',
+    });
+    document.getElementById('crp-recovery-retry')?.addEventListener('click', () => {
+      renderCreatorPublicProfilePage(container, creatorId, { isStale });
+    });
   }
 }
 

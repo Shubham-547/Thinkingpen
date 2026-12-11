@@ -2,12 +2,15 @@ import './index.css';
 import {
   apiFetch,
   esc,
+  getCurrentUrlKey,
   loadGlobalCatalogMeta,
   loadStoredSessionToken,
   logoutAll,
+  navigateTo,
   notifyStore,
   openImageLightbox,
   refreshCurrentUser,
+  renderRecoveryCardHtml,
   showToast,
   store,
   subscribeStore,
@@ -91,7 +94,7 @@ function attachLazySmartSearch({ formEl, inputEl, dropdownAlign, minDropdownWidt
 }
 
 const routeScrollPositions = new Map();
-let lastHashKey = window.location.hash || '#/';
+let lastHashKey = typeof window !== 'undefined' ? getCurrentUrlKey() : '/';
 let activePasswordResetToken = '';
 let headerSearchCleanup = null;
 let lastHeaderSignature = '';
@@ -137,42 +140,63 @@ function applyReferrerPolicyForRoute(path) {
 }
 
 function getRoutePath() {
-  const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
-  if (!window.location.hash && pathname !== '/' && isPublicRoute(pathname)) {
-    return pathname;
+  const hash = window.location.hash || '';
+  if (hash.startsWith('#/')) {
+    const raw = hash.replace(/^#/, '') || '/';
+    const [pathPart] = raw.split('?');
+    return pathPart.replace(/\/+$/, '') || '/';
   }
-  const raw = window.location.hash.replace(/^#/, '') || '/';
-  const [pathPart] = raw.split('?');
-  return pathPart || '/';
+  return window.location.pathname.replace(/\/+$/, '') || '/';
+}
+
+const KNOWN_PUBLIC_EXACT_ROUTES = new Set([
+  '/',
+  '/explore',
+  '/notes',
+  '/study-materials',
+  '/pdf-library',
+  '/articles',
+  '/videos',
+  '/poems-stories',
+  '/categories',
+  '/creators',
+  '/login',
+  '/signup',
+  '/verify-otp',
+  '/forgot-password',
+  '/reset-password',
+  '/verify-email',
+  '/about',
+  '/contact',
+  '/terms',
+  '/privacy',
+  '/copyright',
+]);
+
+function isPrivateRoute(path) {
+  return (
+    path === '/complete-profile' ||
+    path === '/become-creator' ||
+    path === '/dashboard' ||
+    path.startsWith('/dashboard/') ||
+    path === '/creator' ||
+    path.startsWith('/creator/') ||
+    path === '/admin' ||
+    path.startsWith('/admin/')
+  );
 }
 
 // Public discovery & content summary policy: Home, Search/Explore, Categories, Content Summary Detail, Auth, and Legal pages are open to browse.
 // Full study bodies/files/paid unlocks, Dashboard, Creator Studio, and Admin Console require verified authentication.
 function isPublicRoute(path) {
   if (path === '/' || path === '') return true;
-  if (path.startsWith('/content/') || path.startsWith('/creator-profile/')) return true;
-  return [
-    '/explore',
-    '/notes',
-    '/study-materials',
-    '/pdf-library',
-    '/articles',
-    '/videos',
-    '/poems-stories',
-    '/categories',
-    '/creators',
-    '/login',
-    '/signup',
-    '/verify-otp',
-    '/forgot-password',
-    '/reset-password',
-    '/verify-email',
-    '/about',
-    '/contact',
-    '/terms',
-    '/privacy',
-    '/copyright',
-  ].includes(path);
+  if (path.startsWith('/content/') && path.length > '/content/'.length) return true;
+  if (path.startsWith('/creator-profile/') && path.length > '/creator-profile/'.length) return true;
+  return KNOWN_PUBLIC_EXACT_ROUTES.has(path);
+}
+
+function isKnownRoute(path) {
+  return isPublicRoute(path) || isPrivateRoute(path);
 }
 
 function toggleTheme() {
@@ -219,31 +243,31 @@ function renderHeaderHtml() {
 
   const navLinks = [
     {
-      href: '#/',
+      href: '/',
       label: 'Home',
       active: route === '/',
       icon: '<path stroke-linecap="round" stroke-linejoin="round" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/>',
     },
     {
-      href: '#/notes',
+      href: '/notes',
       label: 'Notes',
       active: route === '/notes',
       icon: '<path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>',
     },
     {
-      href: '#/videos',
+      href: '/videos',
       label: 'Lectures',
       active: route === '/videos',
       icon: '<path stroke-linecap="round" stroke-linejoin="round" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"/><path stroke-linecap="round" stroke-linejoin="round" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>',
     },
     {
-      href: '#/articles',
+      href: '/articles',
       label: 'Articles',
       active: route === '/articles',
       icon: '<path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/>',
     },
     {
-      href: '#/poems-stories',
+      href: '/poems-stories',
       label: 'Stories',
       active: route === '/poems-stories',
       icon: '<path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/>',
@@ -268,7 +292,7 @@ function renderHeaderHtml() {
         ]
       : [
           {
-            href: '#/creators',
+            href: '/creators',
             label: 'Community',
             active: route.startsWith('/creators'),
             icon: '<path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/>',
@@ -284,16 +308,16 @@ function renderHeaderHtml() {
     ? `
       <div class="relative flex items-center gap-1.5 sm:gap-2 shrink-0">
         <button type="button" id="mobile-search-trigger" aria-label="Search resources"
-          class="xl:hidden w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-white/90 dark:bg-slate-800 border border-indigo-100 dark:border-slate-700 text-[#0f0f4d] dark:text-slate-200 flex items-center justify-center shrink-0">
+          class="xl:hidden w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-white/90 dark:bg-slate-800 border border-indigo-100 dark:border-slate-700 text-[#0f0f4d] dark:text-slate-200 flex items-center justify-center shrink-0">
           <svg class="w-4 h-4" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
         </button>
         <button type="button" id="theme-toggle-btn" aria-label="Toggle light and dark theme" title="${isDark ? 'Switch to light mode' : 'Switch to dark mode'}"
-          class="hidden sm:flex min-w-[40px] min-h-[40px] items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors shrink-0">
+          class="hidden sm:flex min-w-[38px] min-h-[38px] 2xl:min-w-[40px] 2xl:min-h-[40px] items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors shrink-0">
           ${themeIcon}
         </button>
-        <button type="button" id="user-menu-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="user-menu-dropdown" class="flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 py-1 sm:py-1.5 min-h-[34px] sm:min-h-[40px] rounded-full border border-indigo-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-indigo-50/70 dark:hover:bg-slate-800 text-xs font-semibold text-[#0f0f4d] dark:text-white transition-colors whitespace-nowrap shrink-0">
+        <button type="button" id="user-menu-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="user-menu-dropdown" class="flex items-center gap-1.5 sm:gap-2 px-2 sm:px-2.5 2xl:px-3 py-1 sm:py-1.5 min-h-[34px] sm:min-h-[38px] 2xl:min-h-[40px] rounded-full border border-indigo-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-indigo-50/70 dark:hover:bg-slate-800 text-xs font-semibold text-[#0f0f4d] dark:text-white transition-colors whitespace-nowrap shrink-0">
           <span class="w-6 h-6 rounded-full bg-[#5a1fd8] dark:bg-sky-500 text-white dark:text-slate-950 font-bold text-[11px] flex items-center justify-center shrink-0">${esc(user.name.slice(0, 1).toUpperCase())}</span>
-          <span class="hidden sm:inline max-w-[110px] truncate">${esc(user.name)}</span>
+          <span class="hidden sm:inline max-w-[96px] 2xl:max-w-[116px] truncate">${esc(user.name)}</span>
           ${user.unreadNotifications > 0 ? `<span class="font-mono text-[10px] text-amber-700 dark:text-amber-400">(${user.unreadNotifications})</span>` : ''}
         </button>
         <div id="user-menu-dropdown" role="menu" aria-label="Account menu" class="hidden absolute right-0 top-11 sm:top-12 w-60 rounded-xl bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 shadow-xl py-2 z-50 text-sm">
@@ -319,20 +343,20 @@ function renderHeaderHtml() {
       </div>
     `
     : `
-      <div class="flex items-center gap-1 sm:gap-2 shrink-0">
+      <div class="flex items-center gap-1 sm:gap-1.5 xl:gap-2 shrink-0">
         <button type="button" id="mobile-search-trigger" aria-label="Search resources"
-          class="xl:hidden w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-white/90 dark:bg-slate-800 border border-indigo-100 dark:border-slate-700 text-[#0f0f4d] dark:text-slate-200 flex items-center justify-center shrink-0">
+          class="xl:hidden w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-white/90 dark:bg-slate-800 border border-indigo-100 dark:border-slate-700 text-[#0f0f4d] dark:text-slate-200 flex items-center justify-center shrink-0">
           <svg class="w-4 h-4" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
         </button>
         <button type="button" id="theme-toggle-btn" aria-label="Toggle light and dark theme" title="${isDark ? 'Switch to light mode' : 'Switch to dark mode'}"
-          class="hidden sm:flex min-w-[40px] min-h-[40px] items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors shrink-0">
+          class="hidden sm:flex min-w-[38px] min-h-[38px] 2xl:min-w-[40px] 2xl:min-h-[40px] items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors shrink-0">
           ${themeIcon}
         </button>
         <!-- Mobile matches Image 1 (Login filled purple, Sign Up outlined); Desktop matches Image 2 (Login outlined, Sign Up filled purple) -->
-        <a href="#/login" class="px-2.5 sm:px-4 py-1.5 min-h-[34px] sm:min-h-[40px] inline-flex items-center justify-center text-[11px] sm:text-xs font-semibold rounded-full bg-[#5a1fd8] text-white lg:bg-white lg:text-[#5a1fd8] lg:border lg:border-[#5a1fd8] dark:lg:bg-slate-900 dark:lg:text-violet-300 dark:lg:border-violet-400 hover:opacity-95 transition-all whitespace-nowrap shrink-0">
+        <a href="#/login" class="px-2.5 sm:px-3.5 2xl:px-4 py-1.5 min-h-[34px] sm:min-h-[38px] 2xl:min-h-[40px] inline-flex items-center justify-center text-[11px] sm:text-xs font-semibold rounded-full bg-[#5a1fd8] text-white lg:bg-white lg:text-[#5a1fd8] lg:border lg:border-[#5a1fd8] dark:lg:bg-slate-900 dark:lg:text-violet-300 dark:lg:border-violet-400 hover:opacity-95 transition-all whitespace-nowrap shrink-0">
           Login
         </a>
-        <a href="#/signup" class="px-2.5 sm:px-5 py-1.5 min-h-[34px] sm:min-h-[40px] inline-flex items-center justify-center text-[11px] sm:text-xs font-semibold rounded-full bg-white text-[#0f0f4d] border border-[#5a1fd8] lg:bg-[#5a1fd8] lg:text-white lg:border-transparent lg:shadow-[0_6px_14px_rgba(90,31,216,0.3)] dark:bg-slate-900 dark:text-white dark:lg:bg-violet-600 hover:opacity-95 transition-all whitespace-nowrap shrink-0">
+        <a href="#/signup" class="px-2.5 sm:px-4 2xl:px-5 py-1.5 min-h-[34px] sm:min-h-[38px] 2xl:min-h-[40px] inline-flex items-center justify-center text-[11px] sm:text-xs font-semibold rounded-full bg-white text-[#0f0f4d] border border-[#5a1fd8] lg:bg-[#5a1fd8] lg:text-white lg:border-transparent lg:shadow-[0_6px_14px_rgba(90,31,216,0.3)] dark:bg-slate-900 dark:text-white dark:lg:bg-violet-600 hover:opacity-95 transition-all whitespace-nowrap shrink-0">
           Sign Up
         </a>
       </div>
@@ -340,35 +364,35 @@ function renderHeaderHtml() {
 
   return `
     <a href="#page-root" class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[70] focus:px-4 focus:py-2 focus:rounded-lg focus:bg-[#0F2547] focus:text-white focus:text-xs focus:font-semibold focus:shadow-lg">Skip to main content</a>
-    <header class="fixed top-0 inset-x-0 z-40 max-w-full bg-[#eaf1ff]/95 dark:bg-[#0B1120]/95 backdrop-blur-md border-b border-indigo-100/90 dark:border-slate-800 shadow-[0_2px_10px_rgba(15,23,42,0.04)]">
-      <div class="max-w-[1440px] mx-auto px-2.5 sm:px-6 lg:px-8 h-14 sm:h-[68px] flex items-center justify-between gap-1.5 sm:gap-4">
+    <header class="fixed top-0 inset-x-0 z-40 w-full max-w-full bg-[#eaf1ff]/95 dark:bg-[#0B1120]/95 backdrop-blur-md border-b border-indigo-100/90 dark:border-slate-800 shadow-[0_2px_10px_rgba(15,23,42,0.04)]">
+      <div class="w-full max-w-[1440px] mx-auto px-2.5 sm:px-5 lg:px-6 xl:px-8 h-14 sm:h-[68px] flex items-center justify-between gap-1.5 sm:gap-3 xl:gap-4">
         <!-- Left Zone: Mobile Hamburger + Brand Logo & Wordmark -->
-        <div class="flex items-center gap-1 sm:gap-2.5 min-w-0">
+        <div class="flex items-center gap-1 sm:gap-2 min-w-0 lg:shrink-0">
           <button type="button" id="mobile-nav-btn" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="mobile-nav-drawer" class="lg:hidden w-8 h-8 sm:w-10 sm:h-10 flex items-center justify-center rounded-lg text-[#0f0f4d] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-slate-800 shrink-0">
             <svg class="w-5 h-5" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
           </button>
-          <a href="#/" class="flex items-center gap-1.5 sm:gap-2.5 whitespace-nowrap min-w-0">
-            ${renderBrandSvg('w-7 h-6 sm:w-11 sm:h-9', 28, 24)}
+          <a href="/" class="flex items-center gap-1.5 sm:gap-2 whitespace-nowrap min-w-0 lg:shrink-0">
+            ${renderBrandSvg('w-7 h-6 sm:w-10 sm:h-8 lg:w-9 lg:h-7 xl:w-10 xl:h-8 2xl:w-11 2xl:h-9', 28, 24)}
             <div class="leading-none min-w-0">
-              <div class="text-[15px] sm:text-[24px] font-extrabold tracking-tight leading-none truncate">
+              <div class="text-[15px] sm:text-[22px] lg:text-[19px] xl:text-[21px] 2xl:text-[23px] font-extrabold tracking-tight leading-none truncate">
                 <span class="text-[#0f0f4d] dark:text-white lg:bg-gradient-to-r lg:from-[#3a1fc7] lg:to-[#7a2be2] lg:bg-clip-text lg:text-transparent dark:lg:from-sky-300 dark:lg:to-violet-400">Scholar</span><span class="text-[#5a1fd8] dark:text-violet-400 lg:bg-gradient-to-r lg:from-[#5a1fd8] lg:to-[#8b35e8] lg:bg-clip-text lg:text-transparent dark:lg:from-violet-400 dark:lg:to-fuchsia-400">Press</span>
               </div>
-              <span class="block text-[8.5px] sm:text-[11px] font-semibold text-[#1b1b3a] dark:text-slate-300 mt-0.5 tracking-tight truncate">Learn. Create. Share. Earn.</span>
+              <span class="block text-[8.5px] sm:text-[10.5px] lg:text-[9.5px] xl:text-[10.5px] font-semibold text-[#1b1b3a] dark:text-slate-300 mt-0.5 tracking-tight truncate">Learn. Create. Share. Earn.</span>
             </div>
           </a>
         </div>
 
         <!-- Center Zone: Desktop Navigation -->
-        <nav aria-label="Primary navigation" class="hidden lg:flex items-center gap-1 xl:gap-2 text-[13px] font-medium">
+        <nav aria-label="Primary navigation" class="hidden lg:flex items-center lg:gap-0.5 xl:gap-1 2xl:gap-1.5 min-w-0 text-[12.5px] 2xl:text-[13px] font-medium">
           ${navLinks
             .map(
               (l) => `
-            <a href="${l.href}" class="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-full whitespace-nowrap shrink-0 transition-all ${
+            <a href="${l.href}" class="inline-flex items-center gap-1 2xl:gap-1.5 lg:px-2.5 xl:px-2.5 2xl:px-3.5 py-1.5 min-h-[38px] 2xl:min-h-[40px] rounded-full whitespace-nowrap shrink-0 transition-all ${
               l.active
                 ? 'bg-[#5a1fd8] text-white font-semibold shadow-[0_6px_14px_rgba(90,31,216,0.3)]'
                 : 'text-[#1b1b3a] dark:text-slate-200 hover:bg-white/75 dark:hover:bg-slate-800/80'
             }"${l.active ? ' aria-current="page"' : ''}>
-              <svg class="w-3.5 h-3.5 shrink-0" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">${l.icon}</svg>
+              <svg class="w-3.5 h-3.5 shrink-0 hidden xl:inline" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">${l.icon}</svg>
               <span>${esc(l.label)}</span>
             </a>
           `
@@ -377,10 +401,10 @@ function renderHeaderHtml() {
         </nav>
 
         <!-- Right Zone: Desktop Compact Search + Auth / User Controls -->
-        <div class="flex items-center gap-2 xl:gap-3 shrink-0">
-          <form id="header-search-form" role="search" class="hidden xl:flex items-center bg-white dark:bg-[#111A2E] rounded-full h-11 w-56 2xl:w-64 pl-4 pr-3 border border-indigo-100 dark:border-slate-700 shadow-[0_3px_10px_rgba(80,80,160,0.08)] dark:shadow-none">
+        <div class="flex items-center gap-1.5 sm:gap-2 xl:gap-2.5 shrink-0">
+          <form id="header-search-form" role="search" class="hidden xl:flex items-center bg-white dark:bg-[#111A2E] rounded-full h-10 2xl:h-11 xl:w-44 2xl:w-56 pl-3.5 2xl:pl-4 pr-2 2xl:pr-3 border border-indigo-100 dark:border-slate-700 shadow-[0_3px_10px_rgba(80,80,160,0.08)] dark:shadow-none shrink-0">
             <input type="search" id="header-search-input" aria-label="Search notes, lectures, and resources" placeholder="Search notes, lectures..." class="flex-1 min-w-0 bg-transparent border-0 outline-none text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-600 dark:placeholder:text-slate-400" />
-            <button type="submit" aria-label="Search" class="min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-700 dark:text-slate-300 hover:text-[#5a1fd8]">
+            <button type="submit" aria-label="Search" class="min-w-[34px] min-h-[34px] flex items-center justify-center text-slate-700 dark:text-slate-300 hover:text-[#5a1fd8] shrink-0">
               <svg class="w-4 h-4" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
             </button>
           </form>
@@ -404,9 +428,9 @@ function renderHeaderHtml() {
           )
           .join('')}
         <div class="pt-2 mt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5 text-xs">
-          <a href="#/explore" class="mobile-nav-link flex items-center min-h-[40px] px-3 rounded-lg bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-medium">Explore All</a>
-          <a href="#/categories" class="mobile-nav-link flex items-center min-h-[40px] px-3 rounded-lg bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-medium">Categories</a>
-          <a href="#/pdf-library" class="mobile-nav-link flex items-center min-h-[40px] px-3 rounded-lg bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-medium">PDF Library</a>
+          <a href="/explore" class="mobile-nav-link flex items-center min-h-[40px] px-3 rounded-lg bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-medium">Explore All</a>
+          <a href="/categories" class="mobile-nav-link flex items-center min-h-[40px] px-3 rounded-lg bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-medium">Categories</a>
+          <a href="/pdf-library" class="mobile-nav-link flex items-center min-h-[40px] px-3 rounded-lg bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-medium">PDF Library</a>
           <button type="button" id="mobile-drawer-theme-btn" class="flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-medium text-left">
             ${themeIcon}<span>${isDark ? 'Light Mode' : 'Dark Mode'}</span>
           </button>
@@ -437,13 +461,13 @@ function renderMobileBottomNavHtml() {
 
   const items = [
     {
-      href: '#/',
+      href: '/',
       label: 'Home',
       active: route === '/',
       icon: '<path stroke-linecap="round" stroke-linejoin="round" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/>',
     },
     {
-      href: '#/explore',
+      href: '/explore',
       label: 'Explore',
       active: ['/explore', '/notes', '/videos', '/articles', '/poems-stories', '/pdf-library', '/categories'].includes(route),
       icon: '<path stroke-linecap="round" stroke-linejoin="round" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/><path stroke-linecap="round" stroke-linejoin="round" d="M14.828 9.172l-2.121 4.243-4.243 2.121 2.121-4.243 4.243-2.121z"/>',
@@ -489,7 +513,7 @@ function renderFooterHtml() {
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
         <div class="grid grid-cols-2 md:grid-cols-4 gap-6 sm:gap-8 text-sm">
           <div class="col-span-2 md:col-span-1">
-            <a href="#/" class="font-display text-xl font-bold text-[#0f0f4d] dark:text-white">ScholarPress</a>
+            <a href="/" class="font-display text-xl font-bold text-[#0f0f4d] dark:text-white">ScholarPress</a>
             <p class="text-xs text-slate-600 dark:text-slate-400 mt-2.5 leading-relaxed">
               An open-access and monetized educational publishing marketplace for study notes, PDFs, research papers, lectures, poems, and stories.
             </p>
@@ -497,30 +521,30 @@ function renderFooterHtml() {
           <div>
             <div class="text-xs font-semibold text-slate-900 dark:text-white mb-2.5">Library</div>
             <ul class="space-y-1 text-xs text-slate-600 dark:text-slate-400">
-              <li><a href="#/explore" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Explore All Content</a></li>
-              <li><a href="#/notes" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Educational Notes</a></li>
-              <li><a href="#/pdf-library" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">PDF Library</a></li>
-              <li><a href="#/articles" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Articles &amp; Papers</a></li>
-              <li><a href="#/videos" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Video Lectures</a></li>
-              <li><a href="#/poems-stories" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Poems &amp; Stories</a></li>
+              <li><a href="/explore" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Explore All Content</a></li>
+              <li><a href="/notes" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Educational Notes</a></li>
+              <li><a href="/pdf-library" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">PDF Library</a></li>
+              <li><a href="/articles" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Articles &amp; Papers</a></li>
+              <li><a href="/videos" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Video Lectures</a></li>
+              <li><a href="/poems-stories" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Poems &amp; Stories</a></li>
             </ul>
           </div>
           <div>
             <div class="text-xs font-semibold text-slate-900 dark:text-white mb-2.5">Publishing</div>
             <ul class="space-y-1 text-xs text-slate-600 dark:text-slate-400">
               <li><a href="#/become-creator" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Become a Creator</a></li>
-              <li><a href="#/creators" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Creator Directory</a></li>
-              <li><a href="#/categories" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Categories &amp; Subjects</a></li>
-              <li><a href="#/about" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">About Us</a></li>
-              <li><a href="#/contact" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Contact Editorial Desk</a></li>
+              <li><a href="/creators" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Creator Directory</a></li>
+              <li><a href="/categories" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Categories &amp; Subjects</a></li>
+              <li><a href="/about" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">About Us</a></li>
+              <li><a href="/contact" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Contact Editorial Desk</a></li>
             </ul>
           </div>
           <div class="col-span-2 sm:col-span-1">
             <div class="text-xs font-semibold text-slate-900 dark:text-white mb-2.5">Policies &amp; Safeguards</div>
             <ul class="space-y-1 text-xs text-slate-600 dark:text-slate-400">
-              <li><a href="#/terms" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Terms &amp; Creator Agreement</a></li>
-              <li><a href="#/privacy" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Privacy Policy</a></li>
-              <li><a href="#/copyright" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Copyright &amp; Refund Policy</a></li>
+              <li><a href="/terms" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Terms &amp; Creator Agreement</a></li>
+              <li><a href="/privacy" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Privacy Policy</a></li>
+              <li><a href="/copyright" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Copyright &amp; Refund Policy</a></li>
             </ul>
           </div>
         </div>
@@ -572,7 +596,7 @@ function renderShell() {
   }
   shell.innerHTML = `
     <div id="site-header-slot">${renderHeaderHtml()}</div>
-    <main id="page-root" class="flex-1 min-h-[calc(100dvh-3.5rem)] sm:min-h-[calc(100dvh-68px)]"></main>
+    <main id="page-root" class="flex-1 w-full min-w-0 min-h-[calc(100dvh-3.5rem)] sm:min-h-[calc(100dvh-68px)]"></main>
     <div id="site-footer-slot">${renderFooterHtml()}</div>
     <div id="mobile-bottom-nav-slot">${renderMobileBottomNavHtml()}</div>
   `;
@@ -678,6 +702,20 @@ function initGlobalNavigation() {
         window.print();
         return;
       }
+      if (act === 'go-back') {
+        e.preventDefault();
+        if (window.history.length > 1) {
+          window.history.back();
+        } else {
+          navigateTo('/');
+        }
+        return;
+      }
+      if (act === 'retry-route') {
+        e.preventDefault();
+        routeCurrentView();
+        return;
+      }
       if (act === 'stop-prop') {
         e.stopPropagation();
       }
@@ -701,21 +739,45 @@ function initGlobalNavigation() {
       }
     }
 
-    const navAnchor = target.closest('a[href^="#/"]');
-    if (navAnchor && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-      if (mobileDrawer && !mobileDrawer.classList.contains('hidden')) {
-        mobileDrawer.classList.add('hidden');
-        mobileBtn?.setAttribute('aria-expanded', 'false');
-      }
-      if (menuDrop && !menuDrop.classList.contains('hidden')) {
-        menuDrop.classList.add('hidden');
-        menuBtn?.setAttribute('aria-expanded', 'false');
-      }
+    const navAnchor = target.closest('a[href]');
+    if (
+      navAnchor &&
+      !e.defaultPrevented &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.shiftKey &&
+      !e.altKey &&
+      e.button === 0 &&
+      !navAnchor.hasAttribute('download') &&
+      (!navAnchor.target || navAnchor.target === '_self')
+    ) {
       const targetHref = navAnchor.getAttribute('href') || '';
-      const currentHash = window.location.hash || '#/';
-      if (targetHref && targetHref === currentHash) {
-        e.preventDefault();
-        routeCurrentView();
+      const isHashNav = targetHref.startsWith('#/');
+      const isCleanNav =
+        targetHref.startsWith('/') &&
+        !targetHref.startsWith('//') &&
+        !targetHref.startsWith('/api/') &&
+        !targetHref.startsWith('/assets/') &&
+        !targetHref.startsWith('/uploads/');
+      if (isHashNav || isCleanNav) {
+        if (mobileDrawer && !mobileDrawer.classList.contains('hidden')) {
+          mobileDrawer.classList.add('hidden');
+          mobileBtn?.setAttribute('aria-expanded', 'false');
+        }
+        if (menuDrop && !menuDrop.classList.contains('hidden')) {
+          menuDrop.classList.add('hidden');
+          menuBtn?.setAttribute('aria-expanded', 'false');
+        }
+        if (isHashNav) {
+          const currentHash = window.location.hash || '#/';
+          if (targetHref === currentHash) {
+            e.preventDefault();
+            routeCurrentView();
+          }
+        } else if (isCleanNav) {
+          e.preventDefault();
+          navigateTo(targetHref);
+        }
       }
     }
   });
@@ -744,7 +806,7 @@ function wireHeaderEvents() {
       heroInput.focus();
       heroInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
     } else {
-      window.location.hash = '#/explore';
+      navigateTo('/explore');
     }
   });
 
@@ -753,13 +815,13 @@ function wireHeaderEvents() {
   headerSearchForm?.addEventListener('submit', (e) => {
     e.preventDefault();
     const q = headerSearchInput?.value.trim() || '';
-    window.location.hash = q ? `#/explore?q=${encodeURIComponent(q)}` : '#/explore';
+    navigateTo(q ? `/explore?q=${encodeURIComponent(q)}` : '/explore');
   });
   headerSearchCleanup = attachLazySmartSearch({
     formEl: headerSearchForm,
     inputEl: headerSearchInput,
     dropdownAlign: 'right',
-    minDropdownWidthClass: 'w-[340px] sm:w-[390px]',
+    minDropdownWidthClass: 'w-[340px] sm:w-[390px] max-w-[calc(100vw-2rem)]',
   });
 
   const mobileBtn = document.getElementById('mobile-nav-btn');
@@ -787,7 +849,7 @@ function wireHeaderEvents() {
   document.getElementById('nav-logout-btn')?.addEventListener('click', async () => {
     await logoutAll();
     showToast('Signed out.', 'info');
-    window.location.hash = '#/';
+    navigateTo('/');
     routeCurrentView();
   });
 }
@@ -946,8 +1008,15 @@ function syncRouteSeoMeta(path) {
       canonicalPath: path,
       robots: 'noindex, nofollow',
     });
-  } else {
+  } else if (isPublicRoute(path)) {
     updatePageSeo({ canonicalPath: path, robots: 'index, follow' });
+  } else {
+    updatePageSeo({
+      title: 'Page Not Found | ScholarPress',
+      description: 'The requested ScholarPress page could not be found.',
+      canonicalPath: path,
+      robots: 'noindex, nofollow',
+    });
   }
 }
 
@@ -966,12 +1035,13 @@ async function routeCurrentView() {
       activePasswordResetToken = '';
     }
     // Save previous route scroll position so navigating Back restores exact reading/feed position
-    const nextHashKey = window.location.hash || '#/';
-    if (lastHashKey && lastHashKey !== nextHashKey) {
+    const nextUrlKey = getCurrentUrlKey();
+    if (lastHashKey && lastHashKey !== nextUrlKey) {
+      window.__spPrevRouteUrl = lastHashKey;
       window.__spPrevRouteHash = lastHashKey;
       routeScrollPositions.set(lastHashKey, window.scrollY);
     }
-    lastHashKey = nextHashKey;
+    lastHashKey = nextUrlKey;
 
     if (loadedReaderMod?.cleanupReaderProgress) {
       loadedReaderMod.cleanupReaderProgress();
@@ -986,6 +1056,20 @@ async function routeCurrentView() {
       loadedAuthMod.cleanupSignupPendingRequest();
     }
     renderHeaderAndFooter();
+
+  if (!isKnownRoute(path)) {
+    window.scrollTo({ top: 0 });
+    main.innerHTML = renderRecoveryCardHtml({
+      title: 'Page Not Found',
+      message: 'The page you requested does not exist or may have been moved.',
+      showRetry: false,
+      showBack: true,
+      catalogHref: '/explore',
+      catalogLabel: 'Browse Catalog',
+      homeHref: '/',
+    });
+    return;
+  }
 
   // Strict frontend gate (backed by mandatory server-side HTTP 401 enforcement on every protected API)
   if (!isPublicRoute(path) && !store.user) {
@@ -1206,18 +1290,24 @@ async function routeCurrentView() {
       if (isStale()) return;
       await renderAdminDashboardPage(main, tab, subParam);
     } else {
-      window.history.replaceState(null, '', '#/');
-      const { renderHomePage } = await loadPublicPages();
-      if (isStale()) return;
-      await renderHomePage(main, { isStale });
+      main.innerHTML = renderRecoveryCardHtml({
+        title: 'Page Not Found',
+        message: 'The page you requested does not exist or may have been moved.',
+        showRetry: false,
+        showBack: true,
+        catalogHref: '/explore',
+        catalogLabel: 'Browse Catalog',
+        homeHref: '/',
+      });
+      return;
     }
 
     if (isStale()) return;
 
     // Restore saved scroll position for non-Explore routes if previously visited via Back
-    if (!isExploreFeedRoute && routeScrollPositions.has(nextHashKey)) {
-      const savedY = routeScrollPositions.get(nextHashKey);
-      routeScrollPositions.delete(nextHashKey);
+    if (!isExploreFeedRoute && routeScrollPositions.has(nextUrlKey)) {
+      const savedY = routeScrollPositions.get(nextUrlKey);
+      routeScrollPositions.delete(nextUrlKey);
       if (savedY > 0) {
         requestAnimationFrame(() => {
           try {
@@ -1231,13 +1321,17 @@ async function routeCurrentView() {
   } catch (err) {
     console.error('Navigation route render error:', err);
     if (!isStale()) {
-      main.innerHTML = `
-        <div class="max-w-xl mx-auto px-4 py-14 text-center">
-          <h2 class="font-display text-xl font-semibold text-slate-900 dark:text-white mb-2">Unable to load page</h2>
-          <p class="text-sm text-slate-600 dark:text-slate-400 mb-5">${esc(err?.message || 'Unexpected navigation error.')}</p>
-          <a href="#/" class="inline-flex px-4 py-2 text-xs font-semibold rounded-lg bg-[#5a1fd8] text-white">Return Home</a>
-        </div>
-      `;
+      main.innerHTML = renderRecoveryCardHtml({
+        title: 'Unable to load page',
+        message: err?.message || 'Unexpected navigation error.',
+        retryId: 'sp-route-retry',
+        showRetry: true,
+        showBack: true,
+        catalogHref: '/explore',
+        catalogLabel: 'Browse Catalog',
+        homeHref: '/',
+      });
+      document.getElementById('sp-route-retry')?.addEventListener('click', () => routeCurrentView());
     }
   }
 }
@@ -1260,11 +1354,17 @@ async function bootstrap() {
   window.addEventListener('hashchange', () => {
     routeCurrentView();
   });
+  window.addEventListener('popstate', () => {
+    routeCurrentView();
+  });
+  window.addEventListener('sp:navigate', () => {
+    routeCurrentView();
+  });
 
   captureAndScrubPasswordResetToken();
   const initialPath = getRoutePath();
   applyReferrerPolicyForRoute(initialPath);
-  const needsAuthBeforeRender = !isPublicRoute(initialPath);
+  const needsAuthBeforeRender = isPrivateRoute(initialPath);
 
   // Render Home & public routes IMMEDIATELY (0ms startup delay, zero extra network calls)
   let initialRouted = false;
