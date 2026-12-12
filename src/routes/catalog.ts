@@ -24,7 +24,10 @@ import {
 import { getCache, getOrCompute, setCache } from '../lib/cache.ts';
 import { queueContentView } from '../lib/jobs.ts';
 import {
+  getAvatarContentTypeFromKey,
+  isOwnedSafeAvatarKey,
   createPresignedObjectUrl,
+  extractCustomS3AvatarKey,
   findCachedDataUriVariant,
   getDataUriSourceExt,
   getOrCreateDataUriVariant,
@@ -1324,6 +1327,7 @@ interface AvatarMetaCacheEntry {
   hash8?: string;
   sourceExt?: string;
   redirectUrl?: string;
+  s3ObjectKey?: string;
 }
 
 // GET /api/catalog/covers/:id (Optimized WebP/AVIF cover delivery for data:image covers + safe URL redirect)
@@ -1476,14 +1480,30 @@ router.get('/avatars/:id', async (req, res) => {
       return res.status(400).json({ error: 'Invalid user ID.' });
     }
 
-    const reqWidth = normalizeRequestedWidth(req.query.w || 320);
-    const reqFmt = negotiateImageFormat(req.headers.accept, req.query.fmt as string | undefined);
+    const wantFull = String(req.query.full || '') === '1';
+    const reqWidth = wantFull ? null : normalizeRequestedWidth(req.query.w || 320);
+    const reqFmt = wantFull ? null : negotiateImageFormat(req.headers.accept, req.query.fmt as string | undefined);
 
     const metaKey = `catalog:avatar_meta:${userId}`;
     const cachedMeta = getCache<AvatarMetaCacheEntry>(metaKey);
     let variant: { filePath: string; contentType: string } | null = null;
 
     if (cachedMeta) {
+      if (cachedMeta.s3ObjectKey && isOwnedSafeAvatarKey(userId, cachedMeta.s3ObjectKey)) {
+        const signed = createPresignedObjectUrl({
+          method: 'GET',
+          objectKey: cachedMeta.s3ObjectKey,
+          responseContentType: getAvatarContentTypeFromKey(cachedMeta.s3ObjectKey),
+          expiresInSeconds: 120,
+        });
+        if (!signed) {
+          return res.status(503).json({ error: 'Object storage is temporarily unavailable.' });
+        }
+        res.setHeader('Cache-Control', 'private, max-age=60');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Referrer-Policy', 'no-referrer');
+        return res.redirect(302, signed.url);
+      }
       if (!cachedMeta.isDataUri && cachedMeta.redirectUrl) {
         res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
         return res.redirect(302, cachedMeta.redirectUrl);
@@ -1514,6 +1534,31 @@ router.get('/avatars/:id', async (req, res) => {
       }
 
       const rawAvatar = userRow.avatarUrl.trim();
+      const s3Key = extractCustomS3AvatarKey(rawAvatar);
+      if (s3Key) {
+        if (!isOwnedSafeAvatarKey(userRow.id, s3Key)) {
+          return res.status(404).json({ error: 'Avatar not found.' });
+        }
+        const signed = createPresignedObjectUrl({
+          method: 'GET',
+          objectKey: s3Key,
+          responseContentType: getAvatarContentTypeFromKey(s3Key),
+          expiresInSeconds: 120,
+        });
+        if (!signed) {
+          return res.status(503).json({ error: 'Object storage is temporarily unavailable.' });
+        }
+        setCache<AvatarMetaCacheEntry>(
+          metaKey,
+          { isDataUri: false, s3ObjectKey: s3Key },
+          120_000
+        );
+        res.setHeader('Cache-Control', 'private, max-age=60');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Referrer-Policy', 'no-referrer');
+        return res.redirect(302, signed.url);
+      }
+
       if (!rawAvatar.startsWith('data:image/')) {
         if (rawAvatar.startsWith(`/api/catalog/avatars/${userRow.id}`)) {
           return res.status(404).json({ error: 'Avatar not found.' });

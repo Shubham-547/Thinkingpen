@@ -288,14 +288,15 @@ export function renderLoginPage(container) {
       notifyStore();
       showToast(`Welcome back, ${res.user.name}.`, 'success');
 
-      const defaultDest =
-        res.user.role === 'admin'
-          ? '#/admin'
-          : res.user.role === 'creator'
-          ? '#/creator'
-          : '#/dashboard/settings';
       const redirectTarget = consumePostLoginRedirect(null);
-      window.location.hash = redirectTarget || defaultDest;
+      if (redirectTarget) {
+        window.location.hash = redirectTarget;
+      } else {
+        try {
+          sessionStorage.setItem('sp_scroll_to_profile_identity', '1');
+        } catch {}
+        window.location.hash = '#/dashboard/settings';
+      }
     } catch (err) {
       if (err?.data?.accountBlocked || err?.data?.accountDeleted) {
         renderAccountRestrictionBanner(restrictionBanner, err.data);

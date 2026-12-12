@@ -1,6 +1,8 @@
 import {
   apiFetch,
+  closeModal,
   esc,
+  formatBytes,
   formatDate,
   formatInr,
   LANGUAGES,
@@ -2544,6 +2546,591 @@ export function renderBecomeCreatorPage(container) {
   });
 }
 
+function renderUserAvatarInnerHtml(user, sizeTextClass = 'text-lg') {
+  const initial = esc((user?.name || 'U').slice(0, 1).toUpperCase());
+  if (user?.avatarUrl) {
+    return `
+      <img src="${esc(user.avatarUrl)}" alt="${esc(user.name || 'Profile photo')}" referrerpolicy="no-referrer" class="w-full h-full rounded-full object-cover" data-sp-img-fallback="sibling" />
+      <span style="display:none" class="w-full h-full rounded-full bg-[#0F2547] dark:bg-sky-500 text-white dark:text-slate-950 font-display ${sizeTextClass} font-bold items-center justify-center">${initial}</span>
+    `;
+  }
+  return `<span class="w-full h-full rounded-full bg-[#0F2547] dark:bg-sky-500 text-white dark:text-slate-950 font-display ${sizeTextClass} font-bold flex items-center justify-center">${initial}</span>`;
+}
+
+const ALLOWED_AVATAR_CLIENT_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const AVATAR_EXT_TO_MIME = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+};
+
+function inferNormalizedAvatarMime(file) {
+  const name = String(file?.name || '').toLowerCase();
+  const extMatch = name.match(/\.(jpe?g|png|webp)$/);
+  const ext = extMatch ? `.${extMatch[1]}` : '';
+  const extMime = ext ? AVATAR_EXT_TO_MIME[ext] : '';
+  if (!extMime) return '';
+  const rawMime = String(file?.type || '').toLowerCase().trim();
+  const normalizedRaw = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+  if (!normalizedRaw) return extMime;
+  if (!ALLOWED_AVATAR_CLIENT_MIMES.has(normalizedRaw)) return '';
+  if (normalizedRaw !== extMime) return '';
+  return normalizedRaw;
+}
+
+async function readFileHeaderBytes(file, length = 16) {
+  const slice = file.slice(0, length);
+  const buffer = await slice.arrayBuffer();
+  return new Uint8Array(buffer);
+}
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function hasValidClientImageMagicBytes(bytes, mime) {
+  if (!bytes || bytes.length < 12) return false;
+  if (mime === 'image/jpeg') {
+    return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  }
+  if (mime === 'image/png') {
+    return (
+      bytes[0] === 0x89 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x4e &&
+      bytes[3] === 0x47 &&
+      bytes[4] === 0x0d &&
+      bytes[5] === 0x0a &&
+      bytes[6] === 0x1a &&
+      bytes[7] === 0x0a
+    );
+  }
+  if (mime === 'image/webp') {
+    return (
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x57 &&
+      bytes[9] === 0x45 &&
+      bytes[10] === 0x42 &&
+      bytes[11] === 0x50
+    );
+  }
+  return false;
+}
+
+function getFullResolutionAvatarUrl(user) {
+  const url = String(user?.avatarUrl || '').trim();
+  if (!url) return '';
+  if (url.startsWith('/api/catalog/avatars/')) {
+    return url.includes('?') ? `${url}&full=1` : `${url}?full=1`;
+  }
+  return url;
+}
+
+function uploadFileToPresignedUrlWithProgress(url, file, contentType, onProgress, registerAbort) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', url, true);
+    xhr.setRequestHeader('Content-Type', contentType);
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        const pct = Math.max(0, Math.min(100, Math.round((event.loaded / event.total) * 100)));
+        onProgress?.(pct);
+      }
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress?.(100);
+        resolve();
+      } else {
+        reject(new Error(`Storage upload failed (HTTP ${xhr.status}).`));
+      }
+    };
+    xhr.onerror = () => reject(new Error('Network error while uploading image to cloud storage.'));
+    xhr.onabort = () => {
+      const err = new Error('Upload cancelled.');
+      err.isAbort = true;
+      reject(err);
+    };
+    registerAbort?.(() => {
+      try {
+        xhr.abort();
+      } catch {}
+    });
+    xhr.send(file);
+  });
+}
+
+function updateProfileAvatarCardDom(user) {
+  const inner = document.getElementById('profile-avatar-visual');
+  if (inner) {
+    inner.innerHTML = renderUserAvatarInnerHtml(user, 'text-4xl sm:text-5xl');
+  }
+}
+
+function openProfilePhotoViewerModal(user) {
+  document.getElementById('sp-avatar-fullscreen-viewer')?.remove();
+
+  const fullUrl = getFullResolutionAvatarUrl(user);
+  const displayName = user?.name || 'Profile Photo';
+  const initial = esc(displayName.slice(0, 1).toUpperCase() || 'U');
+
+  const prevHtmlOverflow = document.documentElement.style.overflow;
+  const prevBodyOverflow = document.body.style.overflow;
+  document.documentElement.style.overflow = 'hidden';
+  document.body.style.overflow = 'hidden';
+
+  const overlay = document.createElement('div');
+  overlay.id = 'sp-avatar-fullscreen-viewer';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', `${displayName} profile photo`);
+  overlay.className = 'fixed inset-0 z-[100] bg-slate-950/95 backdrop-blur-xs flex flex-col items-center justify-center p-4 sm:p-8';
+
+  overlay.innerHTML = `
+    <div class="w-full max-w-4xl flex items-center justify-between gap-4 absolute top-0 left-1/2 -translate-x-1/2 px-4 sm:px-6 py-4">
+      <div class="text-sm sm:text-base font-semibold text-white truncate">${esc(displayName)}</div>
+      <button type="button" id="sp-avatar-viewer-close" aria-label="Close profile photo viewer" class="min-w-[44px] min-h-[44px] px-3 rounded-full bg-white/15 hover:bg-white/25 text-white border border-white/25 flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer shrink-0">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        <span class="hidden sm:inline">Close</span>
+      </button>
+    </div>
+    <div id="sp-avatar-viewer-stage" class="flex items-center justify-center w-full h-full min-w-0 min-h-0 pt-14 pb-6 pointer-events-none">
+      ${
+        fullUrl
+          ? `
+            <img id="sp-avatar-viewer-img" src="${esc(fullUrl)}" alt="${esc(displayName)}" referrerpolicy="no-referrer" class="max-w-full max-h-[82vh] w-auto h-auto object-contain shadow-2xl pointer-events-auto select-none" data-sp-img-fallback="sibling" />
+            <div style="display:none" class="w-56 h-56 sm:w-72 sm:h-72 rounded-full bg-[#0F2547] dark:bg-sky-500 text-white dark:text-slate-950 font-display text-7xl sm:text-8xl font-bold items-center justify-center shadow-2xl border-4 border-white/20 pointer-events-auto select-none">${initial}</div>
+          `
+          : `
+            <div id="sp-avatar-viewer-default" class="w-56 h-56 sm:w-72 sm:h-72 rounded-full bg-[#0F2547] dark:bg-sky-500 text-white dark:text-slate-950 font-display text-7xl sm:text-8xl font-bold flex items-center justify-center shadow-2xl border-4 border-white/20 pointer-events-auto select-none">${initial}</div>
+          `
+      }
+    </div>
+  `;
+
+  const closeViewer = () => {
+    document.removeEventListener('keydown', onKeyDown);
+    document.documentElement.style.overflow = prevHtmlOverflow;
+    document.body.style.overflow = prevBodyOverflow;
+    overlay.remove();
+  };
+
+  const onKeyDown = (e) => {
+    if (e.key === 'Escape') closeViewer();
+  };
+
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay || e.target.id === 'sp-avatar-viewer-stage') {
+      closeViewer();
+    }
+  });
+  overlay.querySelector('#sp-avatar-viewer-close')?.addEventListener('click', closeViewer);
+  document.addEventListener('keydown', onKeyDown);
+  document.body.appendChild(overlay);
+  overlay.querySelector('#sp-avatar-viewer-close')?.focus();
+}
+
+function openProfilePhotoManagerModal() {
+  let pendingFile = null;
+  let pendingMime = '';
+  let pendingHeaderBase64 = '';
+  let pendingPreviewUrl = '';
+  let activeUploadToken = '';
+  let abortActiveXhr = null;
+  let modalClosed = false;
+
+  const abortPendingServerUpload = (token) => {
+    if (!token) return;
+    apiFetch('/api/auth/avatar/abort', {
+      method: 'POST',
+      body: { uploadToken: token },
+    }).catch(() => {});
+  };
+
+  const cleanupPendingState = () => {
+    if (abortActiveXhr) {
+      const fn = abortActiveXhr;
+      abortActiveXhr = null;
+      fn();
+    }
+    if (activeUploadToken) {
+      const token = activeUploadToken;
+      activeUploadToken = '';
+      abortPendingServerUpload(token);
+    }
+    if (pendingPreviewUrl) {
+      try {
+        URL.revokeObjectURL(pendingPreviewUrl);
+      } catch {}
+      pendingPreviewUrl = '';
+    }
+    pendingFile = null;
+    pendingMime = '';
+    pendingHeaderBase64 = '';
+  };
+
+  openModal({
+    title: 'Profile Photo',
+    widthClass: 'max-w-sm',
+    bodyHtml: `<div id="sp-avatar-modal-content" class="space-y-4"></div>`,
+    onMount: (closeFn, bodyEl) => {
+      const rootEl = bodyEl?.querySelector('#sp-avatar-modal-content');
+      if (!rootEl) return;
+
+      const onDismiss = () => {
+        modalClosed = true;
+        document.removeEventListener('keydown', onEscape);
+        cleanupPendingState();
+      };
+      const onEscape = (e) => {
+        if (e.key === 'Escape') onDismiss();
+      };
+
+      const origCloseBtn = document.getElementById('sp-modal-close');
+      const backdropEl = document.getElementById('sp-modal-backdrop');
+      origCloseBtn?.addEventListener('click', onDismiss, { once: true });
+      backdropEl?.addEventListener(
+        'click',
+        (e) => {
+          if (e.target.id === 'sp-modal-backdrop') onDismiss();
+        },
+        { once: true }
+      );
+      document.addEventListener('keydown', onEscape);
+
+      let storageConfigured =
+        typeof store.user?.avatarStorageConfigured === 'boolean'
+          ? store.user.avatarStorageConfigured
+          : false;
+      let maxBytes = null;
+      let viewMode = 'menu'; // 'menu' | 'preview' | 'confirm-remove'
+      let errorMessage = '';
+      let isBusy = false;
+      let uploadPercent = 0;
+      let uploadStageLabel = '';
+
+      const safeClose = () => {
+        onDismiss();
+        closeFn();
+      };
+
+      const renderModalView = () => {
+        if (modalClosed) return;
+        const user = store.user || {};
+        const hasCustom = Boolean(user.hasCustomAvatar);
+        const errorBanner = errorMessage
+          ? `<div id="sp-avatar-error-box" role="alert" class="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/70 text-xs font-medium text-red-700 dark:text-red-300">${esc(errorMessage)}</div>`
+          : `<div id="sp-avatar-error-box" class="hidden"></div>`;
+
+        if (viewMode === 'preview' && pendingFile && pendingPreviewUrl) {
+          rootEl.innerHTML = `
+            <div class="flex flex-col items-center text-center space-y-3 pt-1">
+              <div class="w-32 h-32 rounded-full overflow-hidden border-2 border-indigo-200 dark:border-slate-700 shadow-sm bg-slate-100 dark:bg-slate-900">
+                <img id="sp-avatar-preview-img" src="${esc(pendingPreviewUrl)}" alt="Selected profile photo preview" class="w-full h-full object-cover" />
+              </div>
+              <div class="min-w-0 max-w-full px-2">
+                <div class="text-xs font-semibold text-slate-900 dark:text-white truncate">${esc(pendingFile.name)}</div>
+                <div id="sp-avatar-upload-status" class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">${esc(formatBytes(pendingFile.size))} · ${isBusy ? esc(uploadStageLabel || `Uploading ${uploadPercent}%`) : 'Ready to save'}</div>
+              </div>
+              ${
+                isBusy
+                  ? `
+                    <div class="w-full space-y-1">
+                      <div class="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${uploadPercent}">
+                        <div id="sp-avatar-upload-progress-bar" class="h-full bg-[#0F2547] dark:bg-sky-400 transition-all duration-150" style="width:${uploadPercent}%"></div>
+                      </div>
+                      <div id="sp-avatar-upload-progress-text" class="text-[11px] font-mono text-slate-500 dark:text-slate-400">${uploadPercent}%</div>
+                    </div>
+                  `
+                  : ''
+              }
+            </div>
+            ${errorBanner}
+            <div class="grid grid-cols-2 gap-2.5 pt-2">
+              <button type="button" id="sp-avatar-preview-cancel" class="min-h-[42px] px-4 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer">
+                Cancel
+              </button>
+              <button type="button" id="sp-avatar-preview-save" ${isBusy ? 'disabled' : ''} class="min-h-[42px] px-4 py-2 text-xs font-semibold rounded-lg bg-[#0F2547] hover:bg-[#1B3B6F] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 disabled:opacity-50 transition-colors cursor-pointer">
+                ${isBusy ? 'Saving...' : 'Save'}
+              </button>
+            </div>
+          `;
+
+          rootEl.querySelector('#sp-avatar-preview-cancel')?.addEventListener('click', () => {
+            cleanupPendingState();
+            isBusy = false;
+            uploadPercent = 0;
+            uploadStageLabel = '';
+            errorMessage = '';
+            viewMode = 'menu';
+            renderModalView();
+          });
+
+          rootEl.querySelector('#sp-avatar-preview-save')?.addEventListener('click', async () => {
+            if (!pendingFile || !pendingMime || isBusy) return;
+            isBusy = true;
+            uploadPercent = 0;
+            uploadStageLabel = 'Preparing direct upload...';
+            errorMessage = '';
+            renderModalView();
+
+            try {
+              const presign = await apiFetch('/api/auth/avatar/presign', {
+                method: 'POST',
+                body: {
+                  fileName: pendingFile.name,
+                  mimeType: pendingMime,
+                  sizeBytes: pendingFile.size,
+                  headerBase64: pendingHeaderBase64,
+                },
+              });
+
+              if (modalClosed || !pendingFile) {
+                if (presign?.uploadToken) abortPendingServerUpload(presign.uploadToken);
+                return;
+              }
+
+              activeUploadToken = presign.uploadToken;
+              uploadStageLabel = 'Uploading photo...';
+              renderModalView();
+
+              await uploadFileToPresignedUrlWithProgress(
+                presign.uploadUrl,
+                pendingFile,
+                presign.contentType || pendingMime,
+                (pct) => {
+                  uploadPercent = pct;
+                  const bar = rootEl.querySelector('#sp-avatar-upload-progress-bar');
+                  const txt = rootEl.querySelector('#sp-avatar-upload-progress-text');
+                  const status = rootEl.querySelector('#sp-avatar-upload-status');
+                  if (bar) bar.style.width = `${pct}%`;
+                  if (txt) txt.textContent = `${pct}%`;
+                  if (status && pendingFile) {
+                    status.textContent = `${formatBytes(pendingFile.size)} · Uploading ${pct}%`;
+                  }
+                },
+                (abortFn) => {
+                  abortActiveXhr = abortFn;
+                }
+              );
+
+              abortActiveXhr = null;
+              uploadStageLabel = 'Verifying and saving...';
+              renderModalView();
+
+              const tokenToComplete = activeUploadToken;
+              const res = await apiFetch('/api/auth/avatar/complete', {
+                method: 'POST',
+                body: { uploadToken: tokenToComplete },
+              });
+              activeUploadToken = '';
+
+              if (res?.user) {
+                store.user = res.user;
+                notifyStore();
+                updateProfileAvatarCardDom(res.user);
+              }
+              cleanupPendingState();
+              showToast(res?.message || 'Profile photo updated successfully.', 'success');
+              safeClose();
+            } catch (err) {
+              abortActiveXhr = null;
+              if (activeUploadToken) {
+                const tokenToAbort = activeUploadToken;
+                activeUploadToken = '';
+                abortPendingServerUpload(tokenToAbort);
+              }
+              isBusy = false;
+              uploadPercent = 0;
+              uploadStageLabel = '';
+              if (err?.isAbort || modalClosed) return;
+              if (err?.status === 503) {
+                storageConfigured = false;
+              }
+              errorMessage = err?.message || 'Unable to upload profile photo.';
+              showToast(errorMessage, 'error');
+              renderModalView();
+            }
+          });
+          return;
+        }
+
+        if (viewMode === 'confirm-remove') {
+          rootEl.innerHTML = `
+            <div class="flex flex-col items-center text-center space-y-3 pt-1">
+              <div class="w-24 h-24 rounded-full overflow-hidden border border-slate-200 dark:border-slate-700 shadow-xs shrink-0">
+                ${renderUserAvatarInnerHtml(user, 'text-2xl')}
+              </div>
+              <div class="space-y-1 px-1">
+                <div class="text-sm font-semibold text-slate-900 dark:text-white">Remove profile photo?</div>
+                <p class="text-xs text-slate-500 dark:text-slate-400">Your current profile photo will be removed and your default initial avatar will be restored.</p>
+              </div>
+            </div>
+            ${errorBanner}
+            <div class="grid grid-cols-2 gap-2.5 pt-2">
+              <button type="button" id="sp-avatar-remove-cancel" ${isBusy ? 'disabled' : ''} class="min-h-[42px] px-4 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer">
+                Cancel
+              </button>
+              <button type="button" id="sp-avatar-remove-confirm" ${isBusy ? 'disabled' : ''} class="min-h-[42px] px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 hover:bg-red-700 text-white disabled:opacity-50 transition-colors cursor-pointer">
+                ${isBusy ? 'Removing...' : 'Remove'}
+              </button>
+            </div>
+          `;
+
+          rootEl.querySelector('#sp-avatar-remove-cancel')?.addEventListener('click', () => {
+            if (isBusy) return;
+            errorMessage = '';
+            viewMode = 'menu';
+            renderModalView();
+          });
+
+          rootEl.querySelector('#sp-avatar-remove-confirm')?.addEventListener('click', async () => {
+            if (!store.user?.hasCustomAvatar || isBusy) return;
+            isBusy = true;
+            errorMessage = '';
+            renderModalView();
+            try {
+              const res = await apiFetch('/api/auth/avatar', { method: 'DELETE' });
+              isBusy = false;
+              if (res?.user) {
+                store.user = res.user;
+                notifyStore();
+                updateProfileAvatarCardDom(res.user);
+              }
+              viewMode = 'menu';
+              showToast(res?.message || 'Profile photo removed.', 'success');
+              renderModalView();
+            } catch (err) {
+              isBusy = false;
+              errorMessage = err?.message || 'Unable to remove profile photo.';
+              showToast(errorMessage, 'error');
+              renderModalView();
+            }
+          });
+          return;
+        }
+
+        const storageNotice = !storageConfigured
+          ? `<div id="sp-avatar-storage-notice" role="status" class="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-900/70 text-xs text-amber-800 dark:text-amber-300">Direct cloud photo upload is currently unavailable because object storage credentials are not configured in this environment.</div>`
+          : '';
+
+        rootEl.innerHTML = `
+          <div class="flex flex-col items-center text-center space-y-2.5 pt-1">
+            <div id="sp-avatar-current-preview" class="w-28 h-28 rounded-full overflow-hidden border border-slate-200 dark:border-slate-700 shadow-xs shrink-0">
+              ${renderUserAvatarInnerHtml(user, 'text-3xl')}
+            </div>
+            <div>
+              <div class="text-sm font-semibold text-slate-900 dark:text-white">${esc(user.name || 'Your Profile')}</div>
+            </div>
+          </div>
+          ${storageNotice}
+          ${errorBanner}
+          <input type="file" id="sp-avatar-file-input" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" class="hidden" />
+          <div class="space-y-2.5 pt-1">
+            <button type="button" id="sp-avatar-upload-btn" ${!storageConfigured || isBusy ? 'disabled' : ''} class="w-full min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#0F2547] hover:bg-[#1B3B6F] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer">
+              <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+              <span>Upload Photo</span>
+            </button>
+            <button type="button" id="sp-avatar-remove-btn" ${!hasCustom || isBusy ? 'disabled' : ''} class="w-full min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-red-200 dark:border-red-900/70 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-transparent transition-colors cursor-pointer">
+              <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+              <span>Remove Photo</span>
+            </button>
+            <button type="button" id="sp-avatar-close-btn" class="w-full min-h-[42px] flex items-center justify-center px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold transition-colors cursor-pointer">
+              Close
+            </button>
+          </div>
+        `;
+
+        const fileInput = rootEl.querySelector('#sp-avatar-file-input');
+        rootEl.querySelector('#sp-avatar-upload-btn')?.addEventListener('click', () => {
+          if (!storageConfigured || isBusy) return;
+          errorMessage = '';
+          fileInput?.click();
+        });
+
+        fileInput?.addEventListener('change', async () => {
+          const file = fileInput.files?.[0];
+          fileInput.value = '';
+          if (!file) return;
+
+          const normalizedMime = inferNormalizedAvatarMime(file);
+          if (!normalizedMime) {
+            errorMessage = 'Please select a genuine JPG, JPEG, PNG, or WebP image.';
+            showToast(errorMessage, 'error');
+            renderModalView();
+            return;
+          }
+          if (file.size <= 0) {
+            errorMessage = 'Selected image file is empty.';
+            showToast(errorMessage, 'error');
+            renderModalView();
+            return;
+          }
+          if (maxBytes && file.size > maxBytes) {
+            errorMessage = `Image exceeds the cloud storage single-upload limit (${formatBytes(maxBytes)}).`;
+            showToast(errorMessage, 'error');
+            renderModalView();
+            return;
+          }
+
+          try {
+            const headerBytes = await readFileHeaderBytes(file, 16);
+            if (!hasValidClientImageMagicBytes(headerBytes, normalizedMime)) {
+              errorMessage = 'Invalid image content. Only genuine JPG, JPEG, PNG, and WebP photos are accepted.';
+              showToast(errorMessage, 'error');
+              renderModalView();
+              return;
+            }
+            cleanupPendingState();
+            pendingFile = file;
+            pendingMime = normalizedMime;
+            pendingHeaderBase64 = bytesToBase64(headerBytes);
+            pendingPreviewUrl = URL.createObjectURL(file);
+            errorMessage = '';
+            viewMode = 'preview';
+            renderModalView();
+          } catch {
+            errorMessage = 'Could not read the selected image file.';
+            showToast(errorMessage, 'error');
+            renderModalView();
+          }
+        });
+
+        rootEl.querySelector('#sp-avatar-remove-btn')?.addEventListener('click', () => {
+          if (!store.user?.hasCustomAvatar || isBusy) return;
+          errorMessage = '';
+          viewMode = 'confirm-remove';
+          renderModalView();
+        });
+
+        rootEl.querySelector('#sp-avatar-close-btn')?.addEventListener('click', safeClose);
+      };
+
+      renderModalView();
+
+      apiFetch('/api/auth/avatar/config')
+        .then((cfg) => {
+          if (modalClosed || !cfg) return;
+          storageConfigured = Boolean(cfg.storageConfigured);
+          maxBytes = typeof cfg.maxBytes === 'number' ? cfg.maxBytes : null;
+          if (store.user) {
+            store.user.avatarStorageConfigured = storageConfigured;
+          }
+          if (viewMode === 'menu') renderModalView();
+        })
+        .catch(() => {});
+    },
+  });
+}
+
 export async function renderUserDashboardPage(container, activeTab = 'overview') {
   if (!store.user) {
     window.location.hash = '#/login';
@@ -2804,7 +3391,7 @@ export async function renderUserDashboardPage(container, activeTab = 'overview')
       const u = store.user;
       const prof = u.profile || {};
       tabBody = `
-        <div class="max-w-3xl space-y-6">
+        <div id="profile-identity-section" class="max-w-3xl space-y-6">
           <div>
             <h2 class="font-display text-2xl font-semibold text-slate-900 dark:text-white">My Profile &amp; Account Identity</h2>
             <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">Your permanent 10-digit UID, unique handle, and personal details.</p>
@@ -2812,24 +3399,36 @@ export async function renderUserDashboardPage(container, activeTab = 'overview')
 
           <!-- Profile Identity Overview Card -->
           <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
-            <div class="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
-              <div class="flex items-center gap-3.5">
-                <div class="w-12 h-12 rounded-full bg-[#0F2547] dark:bg-sky-500 text-white dark:text-slate-950 font-display text-lg font-bold flex items-center justify-center shrink-0">
-                  ${esc(u.name.slice(0, 1).toUpperCase())}
-                </div>
-                <div>
-                  <div class="font-display text-xl font-semibold text-slate-900 dark:text-white">${esc(u.name)}</div>
-                  <div class="text-xs text-slate-500 dark:text-slate-400 font-mono">
-                    ${u.username ? `@${esc(u.username)}` : '<span class="text-amber-600 dark:text-amber-400">Unique ID not set yet</span>'} · ${esc(u.email)}
-                  </div>
+            <div class="flex flex-col items-center text-center gap-3 pb-5 border-b border-slate-100 dark:border-slate-800">
+              <div class="relative inline-block">
+                <button type="button" id="profile-avatar-view-btn" aria-label="View profile photo" title="View profile photo" class="w-[130px] h-[130px] sm:w-[145px] sm:h-[145px] lg:w-[155px] lg:h-[155px] rounded-full overflow-hidden flex items-center justify-center border-2 border-slate-200 dark:border-slate-700 shadow-sm hover:ring-4 hover:ring-[#0F2547]/15 dark:hover:ring-sky-400/25 transition-all focus:outline-none focus-visible:ring-4 focus-visible:ring-[#0F2547]/30 dark:focus-visible:ring-sky-400/40 cursor-pointer">
+                  <span id="profile-avatar-visual" class="w-full h-full rounded-full overflow-hidden flex items-center justify-center">
+                    ${renderUserAvatarInnerHtml(u, 'text-4xl sm:text-5xl')}
+                  </span>
+                </button>
+                <button type="button" id="profile-avatar-edit-btn" aria-label="Manage profile photo" title="Upload or remove profile photo" class="absolute bottom-1 right-1 w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[#0F2547] hover:bg-[#1B3B6F] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 border-2 border-white dark:border-[#111A2E] flex items-center justify-center shadow-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#0F2547] dark:focus-visible:ring-sky-400 cursor-pointer">
+                  <svg class="w-4 h-4 sm:w-[18px] sm:h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+                </button>
+              </div>
+              <div class="w-full min-w-0 max-w-md space-y-1">
+                <h3 id="profile-identity-name" class="font-display text-xl sm:text-2xl font-semibold text-slate-900 dark:text-white break-words">${esc(u.name)}</h3>
+                <div id="profile-identity-email" class="text-xs sm:text-sm text-slate-500 dark:text-slate-400 break-all">
+                  ${esc(u.email)}
                 </div>
               </div>
-              <div class="p-3 rounded-lg bg-slate-50 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800 flex items-center gap-3">
-                <div>
-                  <div class="text-[10px] uppercase tracking-wider font-semibold text-slate-400">10-Digit Unique UID</div>
-                  <div class="font-mono text-base font-bold text-[#0F2547] dark:text-sky-400 tracking-wider">${esc(u.publicUid || '—')}</div>
+            </div>
+
+            <div id="profile-info-identity-rows" class="grid grid-cols-2 sm:grid-cols-3 gap-4 text-xs">
+              <div id="profile-info-id-item" class="min-w-0">
+                <div class="text-slate-400">ID</div>
+                <div id="profile-info-id-value" class="font-semibold text-slate-900 dark:text-white mt-0.5 font-mono break-all">${u.username ? `@${esc(u.username)}` : '<span class="text-amber-600 dark:text-amber-400 font-sans">Not set yet</span>'}</div>
+              </div>
+              <div id="profile-info-uid-item" class="min-w-0">
+                <div class="text-slate-400">UID</div>
+                <div class="flex flex-wrap items-center gap-2 mt-0.5">
+                  <span id="profile-info-uid-value" class="font-semibold text-slate-900 dark:text-white font-mono break-all">${esc(u.publicUid || '—')}</span>
+                  <button type="button" id="profile-copy-uid" class="px-2 py-0.5 text-[10px] font-semibold rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer">Copy</button>
                 </div>
-                <button type="button" id="profile-copy-uid" class="px-2.5 py-1.5 text-[11px] font-semibold rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800">Copy</button>
               </div>
             </div>
 
@@ -2996,7 +3595,7 @@ export async function renderUserDashboardPage(container, activeTab = 'overview')
                 <div class="min-w-0">
                   <div class="font-semibold text-sm text-slate-900 dark:text-white truncate">${esc(store.user.name)}</div>
                   <div class="text-xs text-slate-500 truncate">${store.user.username ? `@${esc(store.user.username)}` : `${esc(store.user.role)} Account`}</div>
-                  ${store.user.publicUid ? `<div class="text-[11px] font-mono text-slate-400 mt-0.5">UID: ${esc(store.user.publicUid)}</div>` : ''}
+                  ${activeTab !== 'settings' && store.user.publicUid ? `<div class="text-[11px] font-mono text-slate-400 mt-0.5">UID: ${esc(store.user.publicUid)}</div>` : ''}
                 </div>
                 <div class="flex lg:hidden items-center gap-2 shrink-0">
                   ${store.user.role === 'creator' || store.user.role === 'admin' ? `<a href="#/creator" class="text-xs font-semibold text-[#1B3B6F] dark:text-sky-400 whitespace-nowrap">Creator →</a>` : ''}
@@ -3263,6 +3862,35 @@ export async function renderUserDashboardPage(container, activeTab = 'overview')
           showToast(err.message, 'error');
         }
       });
+
+      document.getElementById('profile-avatar-view-btn')?.addEventListener('click', () => {
+        openProfilePhotoViewerModal(store.user);
+      });
+
+      document.getElementById('profile-avatar-edit-btn')?.addEventListener('click', () => {
+        openProfilePhotoManagerModal();
+      });
+
+      let shouldScrollToIdentity = false;
+      try {
+        if (sessionStorage.getItem('sp_scroll_to_profile_identity') === '1') {
+          sessionStorage.removeItem('sp_scroll_to_profile_identity');
+          shouldScrollToIdentity = true;
+        }
+      } catch {}
+
+      if (shouldScrollToIdentity) {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            const target = document.getElementById('profile-identity-section');
+            if (!target) return;
+            const headerEl = document.querySelector('#site-header-slot header');
+            const headerHeight = headerEl ? headerEl.getBoundingClientRect().height : 0;
+            const top = Math.max(0, window.scrollY + target.getBoundingClientRect().top - headerHeight - 12);
+            window.scrollTo({ top, behavior: 'auto' });
+          });
+        });
+      }
 
       loadSearchHistoryPanel();
     }

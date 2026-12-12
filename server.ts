@@ -235,6 +235,7 @@ const BASE_CRITICAL_CSS = `
     #site-header-slot header .text-\\[8\\.5px\\]{display:block;font-size:8.5px;font-weight:600;margin-top:2px;color:#1b1b3a}
     html.dark #site-header-slot header .text-\\[8\\.5px\\]{color:#cbd5e1}
     #mobile-nav-btn,#mobile-search-trigger,#theme-toggle-btn{background:transparent;border:0;padding:0;display:inline-flex;align-items:center;justify-content:center;width:2rem;height:2rem;border-radius:9999px;color:#0f0f4d;flex-shrink:0}
+    html.dark #mobile-nav-btn{background:rgba(221,214,254,.22);border:1px solid rgba(221,214,254,.3);border-radius:.5rem;color:#f5f3ff}
     #mobile-search-trigger{background:rgba(255,255,255,.9);border:1px solid #e0e7ff}
     #site-header-slot header a[href="#/login"],#site-header-slot header a[href="#/signup"]{display:inline-flex;align-items:center;justify-content:center;min-height:34px;padding:.375rem .625rem;border-radius:9999px;font-size:11px;font-weight:600;white-space:nowrap}
     #site-header-slot header a[href="#/login"]{background:#5a1fd8;color:#fff}

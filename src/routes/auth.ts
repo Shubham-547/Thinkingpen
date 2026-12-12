@@ -1,9 +1,12 @@
-import { Router } from 'express';
-import { and, count, desc, eq, gt, isNull, lt, or, sql } from 'drizzle-orm';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { Router, type Response } from 'express';
+import { and, count, desc, eq, gt, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   auditLogs,
   authTokens,
+  contentFiles,
   contents,
   creatorProfiles,
   creatorWallets,
@@ -51,8 +54,95 @@ import {
 } from '../middleware/auth.ts';
 import { invalidateUserSignalsCache } from '../lib/search-engine.ts';
 import { invalidateCatalogCache } from '../lib/cache.ts';
+import {
+  cleanupAvatarDiskCache,
+  createPresignedObjectUrl,
+  CUSTOM_S3_AVATAR_PREFIX,
+  deleteObjectFromStorage,
+  extractCustomS3AvatarKey,
+  getMissingObjectStorageEnvVars,
+  hasValidImageBufferSignature,
+  headObjectInStorage,
+  isCustomUploadedAvatar,
+  isObjectStorageConfigured,
+  isOwnedSafeAvatarKey,
+  readObjectHeaderBytesFromStorage,
+  resolvePublicAvatarUrl,
+} from '../lib/media.ts';
 
 const router = Router();
+
+// Single-PUT S3/Tigris object-size ceiling (5 GiB AWS SigV4 single-PUT technical maximum).
+// No arbitrary 2 MB or 5 MB restriction; optionally overridable via AVATAR_MAX_BYTES env var.
+const S3_SINGLE_PUT_MAX_BYTES = 5 * 1024 * 1024 * 1024;
+const AVATAR_PRESIGN_TTL_SECONDS = 900;
+const ALLOWED_AVATAR_TYPES: Record<string, { ext: string; allowedExts: Set<string> }> = {
+  'image/jpeg': { ext: '.jpg', allowedExts: new Set(['.jpg', '.jpeg']) },
+  'image/png': { ext: '.png', allowedExts: new Set(['.png']) },
+  'image/webp': { ext: '.webp', allowedExts: new Set(['.webp']) },
+};
+
+interface PendingAvatarUpload {
+  userId: number;
+  objectKey: string;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  declaredSizeBytes: number;
+  expiresAtMs: number;
+}
+
+const pendingAvatarUploads = new Map<string, PendingAvatarUpload>();
+
+function getConfiguredAvatarMaxBytes(): number {
+  const raw = Number(process.env.AVATAR_MAX_BYTES || 0);
+  if (Number.isFinite(raw) && raw > 0) {
+    return Math.min(S3_SINGLE_PUT_MAX_BYTES, Math.floor(raw));
+  }
+  return S3_SINGLE_PUT_MAX_BYTES;
+}
+
+function normalizeAvatarMime(raw: unknown): 'image/jpeg' | 'image/png' | 'image/webp' | null {
+  const value = String(raw || '').trim().toLowerCase();
+  const normalized = value === 'image/jpg' ? 'image/jpeg' : value;
+  if (normalized === 'image/jpeg' || normalized === 'image/png' || normalized === 'image/webp') {
+    return normalized;
+  }
+  return null;
+}
+
+function pruneExpiredPendingAvatarUploads(nowMs = Date.now()) {
+  for (const [token, entry] of pendingAvatarUploads.entries()) {
+    if (entry.expiresAtMs <= nowMs) {
+      pendingAvatarUploads.delete(token);
+    }
+  }
+}
+
+function getAvatarStorageUnavailablePayload() {
+  return {
+    error:
+      'Profile photo uploads are unavailable because S3/Tigris object storage is not configured in this environment.',
+    storageConfigured: false,
+    missingEnvVars: getMissingObjectStorageEnvVars(),
+  };
+}
+
+async function isAvatarObjectReferencedElsewhere(
+  ownerUserId: number,
+  rawAvatarValue: string,
+  objectKey: string
+): Promise<boolean> {
+  const [otherUserRefs, contentFileRefs] = await Promise.all([
+    db
+      .select({ value: count() })
+      .from(users)
+      .where(and(eq(users.avatarUrl, rawAvatarValue), ne(users.id, ownerUserId))),
+    db
+      .select({ value: count() })
+      .from(contentFiles)
+      .where(eq(contentFiles.storageKey, objectKey)),
+  ]);
+  return Number(otherUserRefs[0]?.value || 0) > 0 || Number(contentFileRefs[0]?.value || 0) > 0;
+}
 
 function formatEmailDeliveryFailureMessage(fallbackMsg: string): string {
   const code = getMailStatus().lastDeliveryErrorCode;
@@ -115,7 +205,9 @@ async function buildUserEnvelope(userId: number) {
     isSuperAdmin: isSuperAdminEmail(user.email),
     status: user.status,
     emailVerified: user.emailVerified,
-    avatarUrl: user.avatarUrl,
+    avatarUrl: resolvePublicAvatarUrl(user.id, user.avatarUrl),
+    hasCustomAvatar: isCustomUploadedAvatar(user.avatarUrl),
+    avatarStorageConfigured: isObjectStorageConfigured(),
     bio: user.bio,
     createdAt: user.createdAt,
     profile: profile || null,
@@ -1746,6 +1838,338 @@ router.put('/profile', requireAuth, async (req: AuthRequest, res) => {
     return res.status(500).json({ error: 'Unable to update profile.' });
   }
 });
+
+// GET /api/auth/avatar/config (Non-secret storage availability & technical upload limits)
+router.get('/avatar/config', requireAuth, (_req: AuthRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const configured = isObjectStorageConfigured();
+  return res.json({
+    storageConfigured: configured,
+    storageProvider: configured ? 's3' : null,
+    uploadMethod: configured ? 'presigned-put' : null,
+    allowedMimeTypes: Object.keys(ALLOWED_AVATAR_TYPES),
+    maxBytes: configured ? getConfiguredAvatarMaxBytes() : null,
+    missingEnvVars: configured ? [] : getMissingObjectStorageEnvVars(),
+  });
+});
+
+// POST /api/auth/avatar/presign (Issue short-lived direct-to-S3/Tigris presigned PUT URL without buffering image in RAM)
+router.post('/avatar/presign', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const requestedTargetId = req.body?.userId ?? req.query?.userId;
+    if (requestedTargetId !== undefined && Number(requestedTargetId) !== req.user!.id) {
+      return res.status(403).json({
+        error: 'Unauthorized: you can only update your own profile photo.',
+      });
+    }
+
+    if (!isObjectStorageConfigured()) {
+      return res.status(503).json(getAvatarStorageUnavailablePayload());
+    }
+
+    const mimeType = normalizeAvatarMime(req.body?.mimeType);
+    const fileName = String(req.body?.fileName || '').trim().slice(0, 180);
+    const ext = path.extname(fileName).toLowerCase();
+    const sizeBytes = Number(req.body?.sizeBytes);
+
+    const typeRule = mimeType ? ALLOWED_AVATAR_TYPES[mimeType] : null;
+    if (!mimeType || !typeRule || !ext || !typeRule.allowedExts.has(ext)) {
+      return res.status(400).json({
+        error: 'Only genuine JPG, JPEG, PNG, and WebP image files are accepted.',
+      });
+    }
+
+    const maxBytes = getConfiguredAvatarMaxBytes();
+    if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) {
+      return res.status(400).json({ error: 'Selected image file is empty or invalid.' });
+    }
+    if (sizeBytes > maxBytes) {
+      return res.status(400).json({
+        error: `Image exceeds the object storage single-upload limit (${Math.round(maxBytes / (1024 * 1024))} MB).`,
+        maxBytes,
+      });
+    }
+
+    // Optional early magic-byte check on the first 12–32 header bytes before issuing a presigned URL
+    if (req.body?.headerBase64 !== undefined) {
+      const rawB64 = String(req.body.headerBase64 || '').trim();
+      if (rawB64.length > 256) {
+        return res.status(400).json({ error: 'Invalid image header sample.' });
+      }
+      const headerBuf = Buffer.from(rawB64, 'base64');
+      if (!hasValidImageBufferSignature(headerBuf, mimeType)) {
+        return res.status(400).json({
+          error: 'Invalid image content. Only genuine JPG, JPEG, PNG, and WebP photos are accepted.',
+        });
+      }
+    }
+
+    pruneExpiredPendingAvatarUploads();
+    const objectKey = `avatars/${req.user!.id}/${Date.now()}-${crypto.randomBytes(12).toString('hex')}${typeRule.ext}`;
+    const signed = createPresignedObjectUrl({
+      method: 'PUT',
+      objectKey,
+      contentType: mimeType,
+      expiresInSeconds: AVATAR_PRESIGN_TTL_SECONDS,
+    });
+
+    if (!signed) {
+      return res.status(503).json(getAvatarStorageUnavailablePayload());
+    }
+
+    const uploadToken = crypto.randomBytes(32).toString('hex');
+    pendingAvatarUploads.set(uploadToken, {
+      userId: req.user!.id,
+      objectKey,
+      mimeType,
+      declaredSizeBytes: Math.floor(sizeBytes),
+      expiresAtMs: Date.now() + AVATAR_PRESIGN_TTL_SECONDS * 1000,
+    });
+
+    return res.json({
+      uploadToken,
+      uploadUrl: signed.url,
+      contentType: mimeType,
+      expiresAt: signed.expiresAt,
+      storageProvider: 's3',
+    });
+  } catch (error) {
+    console.error('Presign avatar upload error:', error);
+    return res.status(500).json({ error: 'Unable to initialize profile photo upload.' });
+  }
+});
+
+// POST /api/auth/avatar/complete (Verify uploaded S3 object via HEAD + 32-byte Range signature check, then persist users.avatar_url)
+router.post('/avatar/complete', requireAuth, async (req: AuthRequest, res) => {
+  let pending: PendingAvatarUpload | undefined;
+  const uploadToken = String(req.body?.uploadToken || '').trim();
+  try {
+    const requestedTargetId = req.body?.userId ?? req.query?.userId;
+    if (requestedTargetId !== undefined && Number(requestedTargetId) !== req.user!.id) {
+      return res.status(403).json({
+        error: 'Unauthorized: you can only update your own profile photo.',
+      });
+    }
+
+    if (!isObjectStorageConfigured()) {
+      return res.status(503).json(getAvatarStorageUnavailablePayload());
+    }
+
+    if (!/^[a-f0-9]{64}$/.test(uploadToken)) {
+      return res.status(400).json({ error: 'Invalid or missing upload confirmation token.' });
+    }
+
+    pruneExpiredPendingAvatarUploads();
+    pending = pendingAvatarUploads.get(uploadToken);
+    if (!pending) {
+      return res.status(400).json({ error: 'Upload session not found or expired. Please try again.' });
+    }
+    if (pending.userId !== req.user!.id || !isOwnedSafeAvatarKey(req.user!.id, pending.objectKey)) {
+      return res.status(403).json({ error: 'Unauthorized: upload session does not belong to your account.' });
+    }
+
+    // Consume single-use token before side effects
+    pendingAvatarUploads.delete(uploadToken);
+
+    const head = await headObjectInStorage(pending.objectKey);
+    if (!head.exists) {
+      return res.status(400).json({
+        error: 'Uploaded image could not be verified in object storage. Please retry.',
+      });
+    }
+
+    const maxBytes = getConfiguredAvatarMaxBytes();
+    if (head.contentLength !== null && (head.contentLength <= 0 || head.contentLength > maxBytes)) {
+      await deleteObjectFromStorage(pending.objectKey).catch(() => {});
+      return res.status(400).json({
+        error: 'Uploaded image size is empty or exceeds the storage single-upload limit.',
+      });
+    }
+
+    // Validate genuine binary image header using only the first 32 bytes (no full-file memory load)
+    const headerCheck = await readObjectHeaderBytesFromStorage(pending.objectKey, 32);
+    if (!headerCheck.ok || !headerCheck.buffer || !hasValidImageBufferSignature(headerCheck.buffer, pending.mimeType)) {
+      await deleteObjectFromStorage(pending.objectKey).catch(() => {});
+      return res.status(400).json({
+        error: 'Uploaded file is not a valid JPG, JPEG, PNG, or WebP image and has been discarded.',
+      });
+    }
+
+    const [currentUser] = await db
+      .select({ id: users.id, avatarUrl: users.avatarUrl })
+      .from(users)
+      .where(eq(users.id, req.user!.id))
+      .limit(1);
+
+    if (!currentUser) {
+      await deleteObjectFromStorage(pending.objectKey).catch(() => {});
+      return res.status(404).json({ error: 'User account not found.' });
+    }
+
+    const previousAvatar = currentUser.avatarUrl;
+    const nextStoredAvatar = `${CUSTOM_S3_AVATAR_PREFIX}${pending.objectKey}`;
+
+    await db
+      .update(users)
+      .set({
+        avatarUrl: nextStoredAvatar,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, req.user!.id));
+
+    // Reference-aware cleanup of previous custom S3 avatar to prevent orphaned objects
+    const oldS3Key = extractCustomS3AvatarKey(previousAvatar);
+    if (
+      previousAvatar &&
+      oldS3Key &&
+      oldS3Key !== pending.objectKey &&
+      isOwnedSafeAvatarKey(req.user!.id, oldS3Key)
+    ) {
+      const stillReferenced = await isAvatarObjectReferencedElsewhere(req.user!.id, previousAvatar, oldS3Key);
+      if (!stillReferenced) {
+        await deleteObjectFromStorage(oldS3Key).catch((err) => {
+          console.warn('Old avatar S3 cleanup skipped:', err);
+        });
+      }
+    }
+    await cleanupAvatarDiskCache(req.user!.id, previousAvatar);
+
+    invalidateUserAuthCache(req.user!.id, req.user!.email);
+    invalidateCatalogCache();
+
+    const envelope = await buildUserEnvelope(req.user!.id);
+    return res.json({
+      user: envelope,
+      storageProvider: 's3',
+      contentType: pending.mimeType,
+      sizeBytes: head.contentLength ?? pending.declaredSizeBytes,
+      message: 'Profile photo updated successfully.',
+    });
+  } catch (error) {
+    if (pending && isOwnedSafeAvatarKey(req.user!.id, pending.objectKey)) {
+      await deleteObjectFromStorage(pending.objectKey).catch(() => {});
+    }
+    console.error('Complete avatar upload error:', error);
+    return res.status(500).json({ error: 'Unable to save profile photo.' });
+  }
+});
+
+// POST /api/auth/avatar/abort (Clean up cancelled or failed presigned upload)
+router.post('/avatar/abort', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const uploadToken = String(req.body?.uploadToken || '').trim();
+    if (!/^[a-f0-9]{64}$/.test(uploadToken)) {
+      return res.status(400).json({ error: 'Invalid upload token.' });
+    }
+    const pending = pendingAvatarUploads.get(uploadToken);
+    if (!pending) {
+      return res.json({ cleaned: false });
+    }
+    if (pending.userId !== req.user!.id) {
+      return res.status(403).json({ error: 'Unauthorized.' });
+    }
+    pendingAvatarUploads.delete(uploadToken);
+    if (isObjectStorageConfigured() && isOwnedSafeAvatarKey(req.user!.id, pending.objectKey)) {
+      await deleteObjectFromStorage(pending.objectKey).catch(() => {});
+    }
+    return res.json({ cleaned: true });
+  } catch {
+    return res.status(500).json({ error: 'Unable to clean up cancelled upload.' });
+  }
+});
+
+// Legacy POST /api/auth/avatar — never silently falls back to local disk or DB inline base64
+router.post('/avatar', requireAuth, (req: AuthRequest, res) => {
+  const requestedTargetId = req.body?.userId ?? req.query?.userId;
+  if (requestedTargetId !== undefined && Number(requestedTargetId) !== req.user!.id) {
+    return res.status(403).json({
+      error: 'Unauthorized: you can only update your own profile photo.',
+    });
+  }
+  if (!isObjectStorageConfigured()) {
+    return res.status(503).json(getAvatarStorageUnavailablePayload());
+  }
+  return res.status(400).json({
+    error: 'Use direct object-storage upload via /api/auth/avatar/presign and /api/auth/avatar/complete.',
+  });
+});
+
+async function handleDeleteOwnAvatar(req: AuthRequest, res: Response) {
+  try {
+    const paramTarget = req.params?.userId;
+    const requestedTargetId = paramTarget ?? req.body?.userId ?? req.query?.userId;
+    if (requestedTargetId !== undefined && Number(requestedTargetId) !== req.user!.id) {
+      return res.status(403).json({
+        error: "Unauthorized: you cannot remove another user's profile photo.",
+      });
+    }
+
+    const [currentUser] = await db
+      .select({ id: users.id, avatarUrl: users.avatarUrl })
+      .from(users)
+      .where(eq(users.id, req.user!.id))
+      .limit(1);
+
+    if (!currentUser) {
+      return res.status(404).json({ error: 'User account not found.' });
+    }
+
+    if (!isCustomUploadedAvatar(currentUser.avatarUrl)) {
+      return res.status(400).json({ error: 'No custom profile photo to remove.' });
+    }
+
+    const rawAvatar = currentUser.avatarUrl!;
+    const oldS3Key = extractCustomS3AvatarKey(rawAvatar);
+    if (oldS3Key) {
+      if (!isOwnedSafeAvatarKey(req.user!.id, oldS3Key)) {
+        return res.status(403).json({
+          error: 'Unauthorized: stored photo ownership mismatch.',
+        });
+      }
+      if (!isObjectStorageConfigured()) {
+        return res.status(503).json({
+          error: 'Unable to remove profile photo because S3/Tigris object storage is not configured.',
+          storageConfigured: false,
+        });
+      }
+      const stillReferenced = await isAvatarObjectReferencedElsewhere(req.user!.id, rawAvatar, oldS3Key);
+      if (!stillReferenced) {
+        const delRes = await deleteObjectFromStorage(oldS3Key);
+        if (!delRes.deleted) {
+          return res.status(502).json({
+            error: 'Unable to remove profile photo from storage. Please try again.',
+          });
+        }
+      }
+    }
+
+    await cleanupAvatarDiskCache(req.user!.id, rawAvatar);
+
+    await db
+      .update(users)
+      .set({
+        avatarUrl: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, req.user!.id));
+
+    invalidateUserAuthCache(req.user!.id, req.user!.email);
+    invalidateCatalogCache();
+
+    const envelope = await buildUserEnvelope(req.user!.id);
+    return res.json({
+      user: envelope,
+      removed: true,
+      message: 'Profile photo removed.',
+    });
+  } catch (error) {
+    console.error('Remove profile photo error:', error);
+    return res.status(500).json({ error: 'Unable to remove profile photo.' });
+  }
+}
+
+router.delete('/avatar', requireAuth, handleDeleteOwnAvatar);
+router.delete('/avatar/:userId', requireAuth, handleDeleteOwnAvatar);
 
 const heartbeatContentCache = new LruCache<number, boolean>(1000, 60_000);
 

@@ -304,6 +304,10 @@ function renderHeaderHtml() {
     ? `<svg class="w-4 h-4" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`
     : `<svg class="w-4 h-4" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg>`;
 
+  const headerAvatarHtml = user?.avatarUrl
+    ? `<span class="w-6 h-6 rounded-full overflow-hidden bg-[#5a1fd8] dark:bg-sky-500 text-white dark:text-slate-950 font-bold text-[11px] flex items-center justify-center shrink-0"><img src="${esc(user.avatarUrl)}" alt="${esc(user.name)}" referrerpolicy="no-referrer" class="w-full h-full object-cover" data-sp-img-fallback="sibling" /><span style="display:none" class="w-full h-full items-center justify-center">${esc(user.name.slice(0, 1).toUpperCase())}</span></span>`
+    : `<span class="w-6 h-6 rounded-full bg-[#5a1fd8] dark:bg-sky-500 text-white dark:text-slate-950 font-bold text-[11px] flex items-center justify-center shrink-0">${esc((user?.name || 'U').slice(0, 1).toUpperCase())}</span>`;
+
   const rightAction = user
     ? `
       <div class="relative flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -316,7 +320,7 @@ function renderHeaderHtml() {
           ${themeIcon}
         </button>
         <button type="button" id="user-menu-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="user-menu-dropdown" class="flex items-center gap-1.5 sm:gap-2 px-2 sm:px-2.5 2xl:px-3 py-1 sm:py-1.5 min-h-[34px] sm:min-h-[38px] 2xl:min-h-[40px] rounded-full border border-indigo-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-indigo-50/70 dark:hover:bg-slate-800 text-xs font-semibold text-[#0f0f4d] dark:text-white transition-colors whitespace-nowrap shrink-0">
-          <span class="w-6 h-6 rounded-full bg-[#5a1fd8] dark:bg-sky-500 text-white dark:text-slate-950 font-bold text-[11px] flex items-center justify-center shrink-0">${esc(user.name.slice(0, 1).toUpperCase())}</span>
+          ${headerAvatarHtml}
           <span class="hidden sm:inline max-w-[96px] 2xl:max-w-[116px] truncate">${esc(user.name)}</span>
           ${user.unreadNotifications > 0 ? `<span class="font-mono text-[10px] text-amber-700 dark:text-amber-400">(${user.unreadNotifications})</span>` : ''}
         </button>
@@ -368,7 +372,7 @@ function renderHeaderHtml() {
       <div class="w-full max-w-[1440px] mx-auto px-2.5 sm:px-5 lg:px-6 xl:px-8 h-14 sm:h-[68px] flex items-center justify-between gap-1.5 sm:gap-3 xl:gap-4">
         <!-- Left Zone: Mobile Hamburger + Brand Logo & Wordmark -->
         <div class="flex items-center gap-1 sm:gap-2 min-w-0 lg:shrink-0">
-          <button type="button" id="mobile-nav-btn" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="mobile-nav-drawer" class="lg:hidden w-8 h-8 sm:w-10 sm:h-10 flex items-center justify-center rounded-lg text-[#0f0f4d] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-slate-800 shrink-0">
+          <button type="button" id="mobile-nav-btn" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="mobile-nav-drawer" class="lg:hidden w-8 h-8 sm:w-10 sm:h-10 flex items-center justify-center rounded-lg text-[#0f0f4d] hover:bg-white/70 dark:bg-violet-200/20 dark:border dark:border-violet-200/30 dark:text-violet-50 dark:hover:bg-violet-200/30 shrink-0">
             <svg class="w-5 h-5" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
           </button>
           <a href="/" class="flex items-center gap-1.5 sm:gap-2 whitespace-nowrap min-w-0 lg:shrink-0">
@@ -562,7 +566,7 @@ function computeHeaderSignature() {
   const isDark = document.documentElement.classList.contains('dark') ? '1' : '0';
   const route = getRoutePath();
   const userSig = user
-    ? `${user.id}:${user.role}:${user.name}:${user.username || ''}:${user.publicUid || ''}:${user.unreadNotifications || 0}`
+    ? `${user.id}:${user.role}:${user.name}:${user.username || ''}:${user.publicUid || ''}:${user.avatarUrl || ''}:${user.unreadNotifications || 0}`
     : 'guest';
   return `${userSig}|${isDark}|${route}`;
 }

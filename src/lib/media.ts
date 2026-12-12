@@ -419,14 +419,47 @@ export function resolvePublicCoverUrl(contentId: number, rawUrl: string | null |
   return trimmed;
 }
 
+export const CUSTOM_S3_AVATAR_PREFIX = 'sp-s3-avatar:';
+
+export function extractCustomS3AvatarKey(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed.startsWith(CUSTOM_S3_AVATAR_PREFIX)) return null;
+  const key = trimmed.slice(CUSTOM_S3_AVATAR_PREFIX.length).trim();
+  if (!key || key.includes('..') || key.includes('\\') || key.includes('\u0000')) return null;
+  return key;
+}
+
+export function isOwnedSafeAvatarKey(userId: number, objectKey: string): boolean {
+  if (!Number.isInteger(userId) || userId <= 0) return false;
+  const expectedPrefix = `avatars/${userId}/`;
+  if (!objectKey.startsWith(expectedPrefix)) return false;
+  if (objectKey.includes('..') || objectKey.includes('\\') || objectKey.includes('\u0000')) return false;
+  const filePart = objectKey.slice(expectedPrefix.length);
+  return /^[0-9a-zA-Z_-]+\.(jpg|jpeg|png|webp)$/.test(filePart);
+}
+
+export function getAvatarContentTypeFromKey(objectKey: string): 'image/jpeg' | 'image/png' | 'image/webp' {
+  const lower = String(objectKey || '').toLowerCase();
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.png')) return 'image/png';
+  return 'image/webp';
+}
+
+export function isCustomUploadedAvatar(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  return trimmed.startsWith(CUSTOM_S3_AVATAR_PREFIX) || trimmed.startsWith('data:image/');
+}
+
 /**
- * Replaces oversized DB-stored data:image/* user avatars with cacheable URL endpoints.
+ * Replaces DB-stored data:image/* and private S3 user avatars with cacheable URL endpoints.
  */
 export function resolvePublicAvatarUrl(userId: number, rawUrl: string | null | undefined): string | null {
   if (!rawUrl || typeof rawUrl !== 'string') return null;
   const trimmed = rawUrl.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith('data:image/')) {
+  if (trimmed.startsWith('data:image/') || trimmed.startsWith(CUSTOM_S3_AVATAR_PREFIX)) {
     return `/api/catalog/avatars/${userId}?v=${digestShort(trimmed)}`;
   }
   return trimmed;
@@ -534,6 +567,71 @@ export async function optimizeEditorImageBuffer(
 }
 
 /**
+ * Validates binary magic-byte signatures for uploaded raster image buffers (JPG, PNG, WebP).
+ */
+export function hasValidImageBufferSignature(buffer: Buffer, mimeType: string): boolean {
+  if (!buffer || buffer.length < 12) return false;
+  const normalized = mimeType.toLowerCase() === 'image/jpg' ? 'image/jpeg' : mimeType.toLowerCase();
+  if (normalized === 'image/jpeg') {
+    return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  }
+  if (normalized === 'image/png') {
+    return (
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47 &&
+      buffer[4] === 0x0d &&
+      buffer[5] === 0x0a &&
+      buffer[6] === 0x1a &&
+      buffer[7] === 0x0a
+    );
+  }
+  if (normalized === 'image/webp') {
+    return buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+  }
+  return false;
+}
+
+/**
+ * Decodes, validates, strips EXIF/GPS metadata, and compresses user avatars to square 512x512 WebP.
+ */
+export async function optimizeAvatarImageBuffer(
+  input: Buffer
+): Promise<{ buffer: Buffer; mimeType: 'image/webp'; ext: '.webp' }> {
+  const optimized = await sharp(input, { failOn: 'error', limitInputPixels: 25_000_000 })
+    .rotate()
+    .resize(512, 512, { fit: 'cover', position: 'attention' })
+    .webp({ quality: 84, effort: 4 })
+    .toBuffer();
+  return { buffer: optimized, mimeType: 'image/webp', ext: '.webp' };
+}
+
+/**
+ * Removes cached thumbnail variants for an old data-URI avatar from .thumbs/ cleanly.
+ */
+export async function cleanupAvatarDiskCache(userId: number, oldRawAvatar: string | null | undefined): Promise<void> {
+  if (!oldRawAvatar || typeof oldRawAvatar !== 'string') return;
+  const trimmed = oldRawAvatar.trim();
+  if (!trimmed.startsWith('data:image/')) return;
+  try {
+    const thumbsDir = getThumbsRoot();
+    const prefix = `avatar-${userId}-${digestShort(trimmed)}.`;
+    const entries = await fs.promises.readdir(thumbsDir);
+    for (const entry of entries) {
+      if (entry.startsWith(prefix)) {
+        const resolved = path.resolve(thumbsDir, path.basename(entry));
+        if (resolved.startsWith(thumbsDir + path.sep)) {
+          await fs.promises.unlink(resolved).catch(() => {});
+        }
+      }
+    }
+  } catch {
+    // Non-fatal cleanup
+  }
+}
+
+/**
  * Enqueues non-blocking background thumbnail generation (480w WebP + AVIF) right after upload
  * so feed thumbnails are ready immediately without delaying the upload HTTP response.
  */
@@ -586,6 +684,11 @@ export function getObjectStorageConfig(): ObjectStorageConfig | null {
     return null;
   }
   return { bucket, endpoint, region, accessKeyId, secretAccessKey, publicCdnUrl };
+}
+
+export function getMissingObjectStorageEnvVars(): string[] {
+  const required = ['S3_BUCKET', 'S3_ENDPOINT', 'S3_REGION', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'];
+  return required.filter((name) => !(process.env[name] || '').trim());
 }
 
 export function isObjectStorageConfigured(): boolean {
@@ -737,6 +840,54 @@ export async function headObjectInStorage(objectKey: string): Promise<{
 }
 
 /**
+ * Reads only the leading header bytes of an S3/Tigris object using an HTTP Range request
+ * so image magic-byte signatures can be verified without buffering large files into RAM.
+ */
+export async function readObjectHeaderBytesFromStorage(
+  objectKey: string,
+  maxBytes = 32
+): Promise<{ ok: boolean; status: number; buffer: Buffer | null }> {
+  const signed = createPresignedObjectUrl({
+    method: 'GET',
+    objectKey,
+    expiresInSeconds: 60,
+  });
+  if (!signed) {
+    return { ok: false, status: 0, buffer: null };
+  }
+  const endByte = Math.max(11, Math.min(255, Math.floor(maxBytes) - 1));
+  try {
+    const resp = await fetch(signed.url, {
+      method: 'GET',
+      headers: { Range: `bytes=0-${endByte}` },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (resp.status !== 200 && resp.status !== 206) {
+      return { ok: false, status: resp.status, buffer: null };
+    }
+    const reader = resp.body?.getReader();
+    if (!reader) {
+      const ab = await resp.arrayBuffer();
+      return { ok: true, status: resp.status, buffer: Buffer.from(ab.slice(0, endByte + 1)) };
+    }
+    const chunks: Uint8Array[] = [];
+    let collected = 0;
+    const needed = endByte + 1;
+    while (collected < needed) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      chunks.push(value);
+      collected += value.byteLength;
+    }
+    await reader.cancel().catch(() => {});
+    const merged = Buffer.concat(chunks.map((c) => Buffer.from(c)), collected);
+    return { ok: true, status: resp.status, buffer: merged.subarray(0, needed) };
+  } catch {
+    return { ok: false, status: 0, buffer: null };
+  }
+}
+
+/**
  * Safely deletes an object from S3/Tigris storage.
  * Treats 200/202/204 and 404 (already removed) as cleaned up.
  */
@@ -774,6 +925,55 @@ export async function deleteObjectFromStorage(objectKey: string): Promise<{
       deleted: false,
       status: 0,
       error: err instanceof Error ? err.message : 'Object storage request failed',
+    };
+  }
+}
+
+/**
+ * Uploads an in-memory buffer to S3/Tigris via a server-signed PUT URL and verifies via HEAD.
+ */
+export async function putObjectBufferToStorage(
+  objectKey: string,
+  body: Buffer,
+  contentType: string
+): Promise<{ uploaded: boolean; status: number; error?: string }> {
+  const signed = createPresignedObjectUrl({
+    method: 'PUT',
+    objectKey,
+    contentType,
+    expiresInSeconds: 120,
+  });
+  if (!signed) {
+    return { uploaded: false, status: 0, error: 'Object storage is not configured.' };
+  }
+
+  try {
+    const putResp = await fetch(signed.url, {
+      method: 'PUT',
+      headers: { 'Content-Type': contentType },
+      body: new Uint8Array(body),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!putResp.ok) {
+      const errText = await putResp.text().catch(() => '');
+      return {
+        uploaded: false,
+        status: putResp.status,
+        error: errText.slice(0, 200) || `Object upload failed (${putResp.status})`,
+      };
+    }
+    const head = await headObjectInStorage(objectKey);
+    if (!head.exists) {
+      await deleteObjectFromStorage(objectKey).catch(() => {});
+      return { uploaded: false, status: head.status, error: 'Uploaded object verification failed.' };
+    }
+    return { uploaded: true, status: putResp.status };
+  } catch (err) {
+    await deleteObjectFromStorage(objectKey).catch(() => {});
+    return {
+      uploaded: false,
+      status: 0,
+      error: err instanceof Error ? err.message : 'Object storage upload failed',
     };
   }
 }
