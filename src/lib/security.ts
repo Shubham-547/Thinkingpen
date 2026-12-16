@@ -153,6 +153,42 @@ export function verifySignedFileToken(
   return { fileId, userId };
 }
 
+/**
+ * Signed first-party visit identifier used to enforce at most 1 counted 5-minute view per visit.
+ */
+export function createSignedVisitToken(visitId: string): string {
+  const cleanId = String(visitId || '').trim();
+  const sig = crypto
+    .createHmac('sha256', `${SESSION_SECRET}:visit`)
+    .update(cleanId)
+    .digest('base64url');
+  return `sv1.${cleanId}.${sig}`;
+}
+
+export function verifySignedVisitToken(token: string | null | undefined): string | null {
+  if (!token || typeof token !== 'string' || !token.startsWith('sv1.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [, visitId, sig] = parts;
+  if (!/^[a-f0-9-]{16,64}$/i.test(visitId) || !sig) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', `${SESSION_SECRET}:visit`)
+    .update(visitId)
+    .digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  return visitId;
+}
+
+export function generateViewSessionToken(): string {
+  return crypto.randomBytes(24).toString('base64url');
+}
+
+export function hashViewSessionToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(String(rawToken || '')).digest('hex');
+}
+
 export function generateRandomToken(bytes = 24): string {
   return crypto.randomBytes(bytes).toString('hex');
 }

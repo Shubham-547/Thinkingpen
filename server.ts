@@ -7,7 +7,7 @@ import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import dotenv from 'dotenv';
 import { and, asc, count, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
-import { db } from './src/db/index.ts';
+import { db, pingDatabase } from './src/db/index.ts';
 import { categories, contentTags, contents, creatorProfiles, subjects, users } from './src/db/schema.ts';
 import authRoutes, { purgeExpiredPasswordResetTokens, purgeExpiredPendingSignups } from './src/routes/auth.ts';
 import catalogRoutes, { warmHomeCache } from './src/routes/catalog.ts';
@@ -15,12 +15,18 @@ import communityRoutes from './src/routes/community.ts';
 import creatorRoutes, { purgeExpiredDeletedContents } from './src/routes/creator.ts';
 import paymentRoutes from './src/routes/payments.ts';
 import adminRoutes from './src/routes/admin.ts';
+import { monitoringAdminRouter, monitoringVitalsRouter } from './src/routes/monitoring.ts';
 import { discoveryRouter, searchRouter } from './src/routes/search.ts';
 import { ensureBaselineCatalog } from './src/db/bootstrap.ts';
 import { getOrCompute } from './src/lib/cache.ts';
 import { backfillMissingEmbeddings } from './src/lib/embeddings.ts';
 import { flushPendingViews } from './src/lib/jobs.ts';
 import { resolvePublicAvatarUrl, resolvePublicCoverUrl } from './src/lib/media.ts';
+import {
+  createMonitoringMiddleware,
+  flushMonitoringBuffers,
+  startMonitoringCollector,
+} from './src/lib/monitoring.ts';
 import { getTrustedAppBaseUrl } from './src/lib/security.ts';
 
 dotenv.config();
@@ -260,6 +266,35 @@ const BASE_CRITICAL_CSS = `
   }
 `;
 
+const CONTENT_CRITICAL_CSS = `
+  ${BASE_CRITICAL_CSS}
+  @layer sp_critical{
+    #sp-ssr-content-article{max-width:64rem;margin:0 auto;padding:2rem 1rem}
+    @media(min-width:640px){#sp-ssr-content-article{padding:2rem 1.5rem}}
+    @media(min-width:1024px){#sp-ssr-content-article{padding:2rem 2rem}}
+    #sp-ssr-content-article .sp-ssr-card{background:#fff;border:1px solid #e2e8f0;border-radius:1rem;padding:1.5rem;box-shadow:0 1px 2px rgba(15,23,42,.05)}
+    @media(min-width:640px){#sp-ssr-content-article .sp-ssr-card{padding:2rem}}
+    html.dark #sp-ssr-content-article .sp-ssr-card{background:#111A2E;border-color:#1e293b}
+    #sp-ssr-content-article .sp-ssr-cover{position:relative;width:100%;aspect-ratio:16/8;max-height:24rem;border-radius:.75rem;overflow:hidden;background:#f1f5f9;margin-bottom:1.25rem}
+    @media(min-width:640px){#sp-ssr-content-article .sp-ssr-cover{aspect-ratio:16/7}}
+    html.dark #sp-ssr-content-article .sp-ssr-cover{background:#1e293b}
+    #sp-ssr-content-article .sp-ssr-cover img{width:100%;height:100%;object-fit:cover;display:block}
+    #sp-ssr-content-article h1{margin:0 0 .75rem;font-size:1.5rem;line-height:1.25;font-weight:700;color:#0f172a}
+    @media(min-width:640px){#sp-ssr-content-article h1{font-size:1.875rem}}
+    html.dark #sp-ssr-content-article h1{color:#fff}
+    #sp-content-skeleton{max-width:80rem;margin:0 auto;padding:1.5rem 1rem}
+    @media(min-width:640px){#sp-content-skeleton{padding:2.5rem 1.5rem}}
+    @media(min-width:1024px){#sp-content-skeleton{padding:2.5rem 2rem}}
+    #sp-content-skeleton .sp-sk-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:1.5rem;align-items:start}
+    @media(min-width:1024px){#sp-content-skeleton .sp-sk-grid{grid-template-columns:repeat(12,minmax(0,1fr));gap:2.5rem}#sp-content-skeleton .sp-sk-main{grid-column:span 8 / span 8}#sp-content-skeleton .sp-sk-side{grid-column:span 4 / span 4}}
+    #sp-content-skeleton .sp-sk-card{background:#fff;border:1px solid #e2e8f0;border-radius:.75rem;overflow:hidden}
+    html.dark #sp-content-skeleton .sp-sk-card{background:#111A2E;border-color:#1e293b}
+    #sp-content-skeleton .sp-sk-cover{width:100%;aspect-ratio:16/8;background:#e2e8f0}
+    @media(min-width:640px){#sp-content-skeleton .sp-sk-cover{aspect-ratio:16/7}}
+    html.dark #sp-content-skeleton .sp-sk-cover{background:#1e293b}
+  }
+`;
+
 const HOME_CRITICAL_CSS = `
   ${BASE_CRITICAL_CSS}
   @layer sp_critical{
@@ -315,7 +350,8 @@ const HOME_CRITICAL_CSS = `
   #home-trending-slot .aspect-\\[16\\/10\\] img{width:100%;height:100%;object-fit:cover;display:block}
   html.dark #home-trending-slot .aspect-\\[16\\/10\\]{background:#1e293b}
   #home-categories-slot{list-style:none;margin:0;padding:0}
-  #home-categories-slot li{display:flex;align-items:center;justify-content:space-between;min-height:48px;padding:.5rem 0}
+  #home-categories-slot li{display:flex;align-items:center;justify-content:space-between;min-height:38px;padding:0}
+  #home-categories-slot li>a{width:100%}
   #home-latest-feed-slot{min-height:430px}
   @media(min-width:640px){
     :is(#sp-ssr-boot,#sp-home-root) .bg-gradient-to-b{padding:1rem 0 2.5rem}
@@ -1255,7 +1291,7 @@ async function resolveRouteSeoMeta(reqPath: string, baseUrl: string): Promise<Ro
           };
         }
 
-        const ssrHtml = `<article class="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        const ssrHtml = `<article id="sp-ssr-content-article" class="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
           <nav aria-label="Breadcrumb" class="text-xs text-slate-600 dark:text-slate-400 mb-4 flex flex-wrap gap-1.5">
             <a href="/" class="hover:underline">Home</a><span>/</span>
             <a href="/explore" class="hover:underline">Explore</a>
@@ -1265,7 +1301,7 @@ async function resolveRouteSeoMeta(reqPath: string, baseUrl: string): Promise<Ro
                 : ''
             }
           </nav>
-          <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-sm">
+          <div class="sp-ssr-card bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-sm">
             <div class="text-xs font-medium text-slate-600 dark:text-slate-400 mb-2">
               ${escapeHtmlText([d.contentType, d.categoryName, d.subjectName, d.classLevel, d.language, priceLabel].filter(Boolean).join(' · '))}
             </div>
@@ -1277,7 +1313,7 @@ async function resolveRouteSeoMeta(reqPath: string, baseUrl: string): Promise<Ro
             </p>
             ${
               d.coverImageUrl
-                ? `<div class="mb-5 rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800 max-h-96"><img src="${escapeHtmlAttr(d.coverImageUrl)}" alt="${escapeHtmlAttr(d.title)}" class="w-full h-auto object-cover" loading="eager" /></div>`
+                ? `<div class="sp-ssr-cover mb-5 rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800 aspect-[16/8] sm:aspect-[16/7] max-h-96"><img src="${escapeHtmlAttr(d.coverImageUrl)}" alt="${escapeHtmlAttr(d.title)}" width="1280" height="560" class="w-full h-full object-cover" loading="eager" fetchpriority="high" /></div>`
                 : ''
             }
             <p class="text-sm sm:text-base text-slate-700 dark:text-slate-300 leading-relaxed mb-5">${escapeHtmlText(d.shortDescription)}</p>
@@ -1559,6 +1595,20 @@ function getPublicChunkPreloads(distAssetsDir: string): string[] {
   return cachedPublicPreloadFiles;
 }
 
+let cachedReaderPreloadFiles: string[] | null = null;
+function getReaderChunkPreloads(distAssetsDir: string): string[] {
+  if (cachedReaderPreloadFiles !== null) return cachedReaderPreloadFiles;
+  try {
+    const files = fs.readdirSync(distAssetsDir);
+    cachedReaderPreloadFiles = files.filter(
+      (f) => f.endsWith('.js') && (/^index-/.test(f) || /^pages-reader-/.test(f))
+    );
+  } catch {
+    cachedReaderPreloadFiles = [];
+  }
+  return cachedReaderPreloadFiles;
+}
+
 async function transformHtmlForRequest(
   req: express.Request,
   res: express.Response,
@@ -1635,6 +1685,7 @@ async function transformHtmlForRequest(
   // Critical CSS, route JSON-LD, modulepreload & non-blocking main stylesheet across routes
   const isLoginRoute = normPath === '/login';
   const isExploreRoute = EXPLORE_SSR_ROUTES.has(normPath);
+  const isContentRoute = normPath.startsWith('/content/');
   const headAdditions: string[] = [];
 
   if (meta.jsonLd) {
@@ -1647,6 +1698,8 @@ async function transformHtmlForRequest(
     headAdditions.push(`<style id="sp-home-critical-css">${HOME_CRITICAL_CSS}</style>`);
   } else if (isExploreRoute) {
     headAdditions.push(`<style id="sp-explore-critical-css">${EXPLORE_CRITICAL_CSS}</style>`);
+  } else if (isContentRoute) {
+    headAdditions.push(`<style id="sp-content-critical-css">${CONTENT_CRITICAL_CSS}</style>`);
   } else {
     headAdditions.push(`<style id="sp-base-critical-css">${BASE_CRITICAL_CSS}</style>`);
   }
@@ -1654,6 +1707,8 @@ async function transformHtmlForRequest(
   if (opts.isProd && opts.distAssetsDir) {
     const preloadFiles = isLoginRoute
       ? getLoginChunkPreloads(opts.distAssetsDir)
+      : isContentRoute
+      ? getReaderChunkPreloads(opts.distAssetsDir)
       : normPath === '/' || isExploreRoute
       ? getPublicChunkPreloads(opts.distAssetsDir)
       : [];
@@ -1844,6 +1899,18 @@ async function startServer() {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
+  // Safe correlation request ID (propagates X-Request-Id cleanly without logging tokens, cookies, or secrets)
+  app.use((req, res, next) => {
+    const incoming = String(req.headers['x-request-id'] || '').trim();
+    const requestId =
+      incoming && /^[a-zA-Z0-9._-]{6,48}$/.test(incoming)
+        ? incoming
+        : `sp-${crypto.randomBytes(6).toString('hex')}`;
+    (req as express.Request & { requestId?: string }).requestId = requestId;
+    res.setHeader('X-Request-Id', requestId);
+    next();
+  });
+
   // Per-request cryptographic CSP nonce for inline boot/hydration scripts and styles
   app.use((_req, res, next) => {
     res.locals.cspNonce = crypto.randomBytes(16).toString('base64');
@@ -1936,6 +2003,9 @@ async function startServer() {
     );
     next();
   });
+
+  // Non-blocking Express telemetry & latency histogram collector (API + origin static)
+  app.use(createMonitoringMiddleware());
 
   // Allow up to 10mb JSON strictly on creator manuscript save/update; enforce tight 1mb cap everywhere else
   const richContentJsonParser = express.json({ limit: '10mb' });
@@ -2067,11 +2137,30 @@ async function startServer() {
     message: { error: 'Too many search requests. Please slow down briefly.' },
   });
 
+  const viewStartLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 45,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many view initializations. Please wait briefly.' },
+  });
+
+  const viewPingLimiter = rateLimit({
+    windowMs: 5 * 60 * 1000,
+    max: 180,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many view telemetry updates. Please wait briefly.' },
+  });
+
   const setPrivateNoStore = (_req: express.Request, res: express.Response, next: express.NextFunction) => {
     res.setHeader('Cache-Control', 'no-store');
     next();
   };
   app.use(['/api/auth', '/api/community', '/api/creator', '/api/payments', '/api/admin'], setPrivateNoStore);
+
+  app.post('/api/catalog/views/start', viewStartLimiter);
+  app.post('/api/catalog/views/ping', viewPingLimiter);
 
   app.use('/api/auth', authLimiter, authRoutes);
   app.use('/api/catalog', apiLimiter, catalogRoutes);
@@ -2079,12 +2168,33 @@ async function startServer() {
   app.use('/api/community', apiLimiter, communityRoutes);
   app.use('/api/creator', apiLimiter, creatorRoutes);
   app.use('/api/payments', apiLimiter, paymentRoutes);
+  app.use('/api/admin/monitoring', apiLimiter, monitoringAdminRouter);
   app.use('/api/admin', apiLimiter, adminRoutes);
+  app.use('/api/telemetry', monitoringVitalsRouter);
   app.use('/api', apiLimiter, discoveryRouter);
 
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ ok: true, service: 'scholarpress-api' });
+    const requestId = (req as express.Request & { requestId?: string }).requestId || '';
+    const checkDb = req.query.check === 'db';
+    if (!checkDb) {
+      return res.json({
+        ok: true,
+        service: 'scholarpress-api',
+        status: 'healthy',
+        uptimeSec: Math.round(process.uptime()),
+        requestId,
+      });
+    }
+    const dbProbe = await pingDatabase(1500);
+    return res.status(dbProbe.ok ? 200 : 503).json({
+      ok: dbProbe.ok,
+      service: 'scholarpress-api',
+      status: dbProbe.ok ? 'healthy' : 'degraded',
+      uptimeSec: Math.round(process.uptime()),
+      db: dbProbe,
+      requestId,
+    });
   });
 
   app.get('/robots.txt', (req, res) => {
@@ -2618,6 +2728,9 @@ async function startServer() {
     console.error('HTTP server socket error:', err);
   });
 
+  // Start environment-scoped infrastructure telemetry collector (snapshots, rollups, cleanup)
+  startMonitoringCollector();
+
   // Warm homepage cache & run idempotent catalog bootstrap concurrently so cold requests resolve quickly
   warmHomeCache().catch(() => {});
   ensureBaselineCatalog()
@@ -2655,10 +2768,10 @@ async function startServer() {
   }, 60 * 60 * 1000);
   purgeTimer.unref?.();
 
-  // Graceful shutdown: flush buffered view increments before container terminates
+  // Graceful shutdown: flush buffered view increments & monitoring telemetry before container terminates
   const shutdown = async (signal: string) => {
-    console.log(`Received ${signal}, flushing batched views and shutting down...`);
-    await flushPendingViews().catch(() => {});
+    console.log(`Received ${signal}, flushing batched views & monitoring buffers and shutting down...`);
+    await Promise.allSettled([flushPendingViews(), flushMonitoringBuffers()]);
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 5000).unref();
   };

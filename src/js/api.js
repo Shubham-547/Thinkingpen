@@ -81,7 +81,7 @@ export async function logoutAll() {
   setSessionToken(null);
   await signOutFirebase();
   store.user = null;
-  clientGetCache.clear();
+  invalidateClientCache();
   notifyStore();
 }
 
@@ -126,12 +126,20 @@ function getClientCacheTtlMs(url) {
   if (url === '/api/catalog/home') return 35_000;
   if (url === '/api/catalog/categories' || url === '/api/payments/config') return 90_000;
   if (url.startsWith('/api/catalog/contents?')) return 20_000;
+  if (url.startsWith('/api/catalog/contents/')) return 8_000;
   if (url === '/api/catalog/creators') return 45_000;
   return 0;
 }
 
+function getAuthCacheScope() {
+  if (store.user?.id) return `u:${store.user.id}`;
+  if (store.sessionToken) return 'tok';
+  return 'anon';
+}
+
 export function invalidateClientCache() {
   clientGetCache.clear();
+  inflightGetRequests.clear();
   try {
     sessionStorage.removeItem(HOME_SNAP_KEY);
   } catch {}
@@ -194,6 +202,7 @@ export function renderRecoveryCardHtml({
   catalogHref = '/explore',
   catalogLabel = 'Browse Catalog',
   homeHref = '/',
+  requestId = '',
   extraHtml = '',
 } = {}) {
   return `
@@ -206,6 +215,11 @@ export function renderRecoveryCardHtml({
         </div>
         <h2 class="font-display text-xl sm:text-2xl font-semibold text-slate-900 dark:text-white mb-2">${esc(title)}</h2>
         <p class="text-sm text-slate-600 dark:text-slate-400 mb-6 max-w-md mx-auto leading-relaxed">${esc(message)}</p>
+        ${
+          requestId
+            ? `<p class="text-[11px] font-mono text-slate-400 dark:text-slate-500 mb-5">Reference ID: ${esc(requestId)}</p>`
+            : ''
+        }
         <div class="flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
           ${extraHtml || ''}
           ${
@@ -230,8 +244,33 @@ export function renderRecoveryCardHtml({
   `;
 }
 
-const DEFAULT_API_TIMEOUT_MS = 12_000;
+const DEFAULT_API_TIMEOUT_MS = 10_000;
 const RETRYABLE_GET_STATUSES = new Set([502, 503, 504]);
+
+function createClientRequestId() {
+  return `sp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function raceWithAbortSignal(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(signal.reason || new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason || new DOMException('Aborted', 'AbortError'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
+  });
+}
 
 function waitWithSignal(ms, signal) {
   return new Promise((resolve, reject) => {
@@ -299,25 +338,38 @@ async function fetchWithTimeout(url, fetchOpts, timeoutMs) {
 
 export async function apiFetch(url, options = {}) {
   const method = String(options.method || 'GET').toUpperCase();
-  const ttlMs = method === 'GET' && !options.noCache ? getClientCacheTtlMs(url) : 0;
+  const skipCache = Boolean(options.noCache || options.skipCache);
+  const ttlMs = method === 'GET' && !skipCache ? getClientCacheTtlMs(url) : 0;
+  const cacheKey = `${getAuthCacheScope()}::${url}`;
+
+  if (options.signal?.aborted) {
+    throw options.signal.reason || new DOMException('Aborted', 'AbortError');
+  }
 
   if (ttlMs > 0) {
-    const cached = clientGetCache.get(url);
+    const cached = clientGetCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return cached.data;
     }
-    if (inflightGetRequests.has(url)) {
-      return inflightGetRequests.get(url);
-    }
+  }
+
+  const canCoalesceInflight = method === 'GET' && !skipCache && !options.headers;
+  if (canCoalesceInflight && inflightGetRequests.has(cacheKey)) {
+    return raceWithAbortSignal(inflightGetRequests.get(cacheKey), options.signal);
   }
 
   const timeoutMs = typeof options.timeoutMs === 'number' ? options.timeoutMs : DEFAULT_API_TIMEOUT_MS;
   const allowGetRetry = method === 'GET' && options.retry !== false;
-  const maxRetries = allowGetRetry ? (typeof options.retries === 'number' ? Math.max(0, options.retries) : 2) : 0;
+  // Bounded GET-only retry policy: max 1 automatic retry (~20s worst-case ceiling), zero retries for POST/PUT/PATCH/DELETE
+  const maxRetries = allowGetRetry ? (typeof options.retries === 'number' ? Math.max(0, Math.min(2, options.retries)) : 1) : 0;
 
-  const executeAttempt = async () => {
+  const executeAttempt = async (sharedSignal) => {
+    const requestId = createClientRequestId();
     const token = await getAuthToken();
     const headers = new Headers(options.headers || {});
+    if (!headers.has('X-Request-Id')) {
+      headers.set('X-Request-Id', requestId);
+    }
     if (token && !headers.has('Authorization')) {
       headers.set('Authorization', `Bearer ${token}`);
     }
@@ -330,6 +382,7 @@ export async function apiFetch(url, options = {}) {
       url,
       {
         ...options,
+        signal: sharedSignal,
         method,
         headers,
         body:
@@ -340,6 +393,7 @@ export async function apiFetch(url, options = {}) {
       timeoutMs
     );
 
+    const serverRequestId = res.headers.get('x-request-id') || requestId;
     const contentType = String(res.headers.get('content-type') || '').toLowerCase();
     const text = await res.text();
     let data = {};
@@ -354,6 +408,9 @@ export async function apiFetch(url, options = {}) {
     if (res.ok && !parsedJson && url.startsWith('/api/') && contentType.includes('text/html')) {
       const warmupErr = new Error('ScholarPress is warming up. Please retry in a moment.');
       warmupErr.status = 503;
+      warmupErr.code = 'WARMUP_HTML';
+      warmupErr.requestId = serverRequestId;
+      warmupErr.retryable = true;
       warmupErr.data = data;
       warmupErr.isTransientNetwork = true;
       throw warmupErr;
@@ -368,26 +425,29 @@ export async function apiFetch(url, options = {}) {
           : `Request failed (${res.status})`;
       const err = new Error(data.error || fallbackMsg);
       err.status = res.status;
+      err.code = data.code || (res.status >= 500 ? 'SERVER_ERROR' : 'HTTP_ERROR');
+      err.requestId = data.requestId || serverRequestId;
+      err.retryable = Boolean(data.retryable || RETRYABLE_GET_STATUSES.has(res.status));
       err.data = data;
       throw err;
     }
 
     if (ttlMs > 0) {
-      clientGetCache.set(url, { data, expiresAt: Date.now() + ttlMs });
+      clientGetCache.set(cacheKey, { data, expiresAt: Date.now() + ttlMs });
     } else if (method !== 'GET' && !url.startsWith('/api/auth/activity/')) {
       clientGetCache.clear();
     }
     return data;
   };
 
-  const runFetchWithRetries = async () => {
+  const runFetchWithRetries = async (sharedSignal) => {
     let lastError = null;
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       try {
-        return await executeAttempt();
+        return await executeAttempt(sharedSignal);
       } catch (err) {
         lastError = err;
-        const callerAborted = Boolean(options.signal?.aborted) || (err?.name === 'AbortError' && !err?.isTransientNetwork);
+        const callerAborted = Boolean(sharedSignal?.aborted) || (err?.name === 'AbortError' && !err?.isTransientNetwork);
         if (callerAborted) throw err;
 
         const isRetryable =
@@ -396,20 +456,21 @@ export async function apiFetch(url, options = {}) {
           (RETRYABLE_GET_STATUSES.has(err?.status) || err?.name === 'TimeoutError' || err?.name === 'TypeError' || err?.isTransientNetwork);
 
         if (!isRetryable) throw err;
-        const baseDelay = attempt === 0 ? 350 : 850;
+        const baseDelay = attempt === 0 ? 320 : 800;
         const jitter = Math.floor(Math.random() * 140);
-        await waitWithSignal(baseDelay + jitter, options.signal);
+        await waitWithSignal(baseDelay + jitter, sharedSignal);
       }
     }
     throw lastError;
   };
 
-  if (ttlMs > 0) {
-    const promise = runFetchWithRetries().finally(() => inflightGetRequests.delete(url));
-    inflightGetRequests.set(url, promise);
-    return promise;
+  if (canCoalesceInflight) {
+    // Isolate underlying GET request from a single caller's AbortSignal so sibling listeners survive
+    const promise = runFetchWithRetries(undefined).finally(() => inflightGetRequests.delete(cacheKey));
+    inflightGetRequests.set(cacheKey, promise);
+    return raceWithAbortSignal(promise, options.signal);
   }
-  return runFetchWithRetries();
+  return runFetchWithRetries(options.signal);
 }
 
 export async function refreshCurrentUser() {
@@ -516,6 +577,109 @@ export function formatRelativeAge(dateStr) {
   if (diffHours < 24) return `${diffHours} hr ago · ${timeStr}`;
   if (diffDays === 1) return `1 day ago · ${timeStr}`;
   return `${diffDays} days ago · ${timeStr}`;
+}
+
+export function formatEngagementCount(num) {
+  const n = Math.max(0, Math.floor(Number(num) || 0));
+  if (n < 1000) return String(n);
+  const formatUnit = (val, unit) => {
+    const rounded = Math.round(val * 10) / 10;
+    if (rounded >= 1000) return null;
+    const str = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1).replace(/\.0$/, '');
+    return `${str}${unit}`;
+  };
+  if (n < 1_000_000) {
+    const k = formatUnit(n / 1000, 'k');
+    if (k) return k;
+  }
+  if (n < 1_000_000_000) {
+    const m = formatUnit(n / 1_000_000, 'm');
+    if (m) return m;
+  }
+  const b = Math.round((n / 1_000_000_000) * 10) / 10;
+  return `${b.toFixed(1).replace(/\.0$/, '')}b`;
+}
+
+export function formatRelativeUploadTime(dateStr) {
+  if (!dateStr) return '';
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return '';
+  const diffMs = Math.max(0, Date.now() - d.getTime());
+  const diffMins = Math.floor(diffMs / 60_000);
+  if (diffMins < 1) return 'Just now';
+  if (diffMins < 60) return diffMins === 1 ? '1 minute ago' : `${diffMins} minutes ago`;
+  const diffHours = Math.floor(diffMins / 60);
+  if (diffHours < 24) return diffHours === 1 ? '1 hour ago' : `${diffHours} hours ago`;
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays < 7) return diffDays === 1 ? '1 day ago' : `${diffDays} days ago`;
+  const diffWeeks = Math.floor(diffDays / 7);
+  if (diffDays < 30) return diffWeeks === 1 ? '1 week ago' : `${diffWeeks} weeks ago`;
+  const diffMonths = Math.floor(diffDays / 30);
+  if (diffDays < 365) return diffMonths <= 1 ? '1 month ago' : `${diffMonths} months ago`;
+  const diffYears = Math.floor(diffDays / 365);
+  return diffYears <= 1 ? '1 year ago' : `${diffYears} years ago`;
+}
+
+export function renderThumbsUpSvg(liked = false, cls = 'w-4 h-4 shrink-0') {
+  if (liked) {
+    return `<svg class="${esc(cls)}" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 20h2c.55 0 1-.45 1-1v-9c0-.55-.45-1-1-1H2v11zm19.83-7.12c.11-.25.17-.52.17-.8V11c0-1.1-.9-2-2-2h-5.5l.92-4.65c.05-.22.02-.46-.08-.66a4.8 4.8 0 00-.88-1.22L14 2 7.59 8.41C7.21 8.79 7 9.3 7 9.83v7.84C7 18.95 8.05 20 9.34 20h8.11c.7 0 1.36-.37 1.72-.97l2.66-6.15z"/></svg>`;
+  }
+  return `<svg class="${esc(cls)}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10v10M4 10H2.8A.8.8 0 002 10.8v8.4a.8.8 0 00.8.8H7V10zm0 0l4.38-6.44a1.5 1.5 0 012.71.97L13.5 9H19.2a2 2 0 011.96 2.38l-1.35 7A2 2 0 0117.85 20H7"/></svg>`;
+}
+
+export function renderEyeSvg(cls = 'w-4 h-4 shrink-0') {
+  return `<svg class="${esc(cls)}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/><circle cx="12" cy="12" r="3"/></svg>`;
+}
+
+export function syncContentLikeStateInDom(contentId, liked, likesCount) {
+  if (!contentId) return;
+  const formatted = formatEngagementCount(likesCount);
+  const btns = document.querySelectorAll(`[data-sp-like-btn="${CSS.escape(String(contentId))}"]`);
+  btns.forEach((btn) => {
+    btn.dataset.liked = liked ? '1' : '0';
+    btn.dataset.likesCount = String(Math.max(0, Number(likesCount || 0)));
+    btn.setAttribute('aria-pressed', liked ? 'true' : 'false');
+    const oldSvg = btn.querySelector('svg');
+    if (oldSvg) {
+      const svgCls = oldSvg.getAttribute('class') || 'w-3.5 h-3.5 shrink-0';
+      oldSvg.outerHTML = renderThumbsUpSvg(liked, svgCls);
+    }
+    const countSpan = btn.querySelector('.sp-like-count');
+    if (countSpan) countSpan.textContent = formatted;
+  });
+
+  const rdBtn = document.getElementById('rd-like-btn');
+  if (rdBtn && Number(rdBtn.dataset.contentId) === Number(contentId)) {
+    rdBtn.dataset.liked = liked ? '1' : '0';
+    rdBtn.dataset.likesCount = String(Math.max(0, Number(likesCount || 0)));
+    rdBtn.setAttribute('aria-pressed', liked ? 'true' : 'false');
+    rdBtn.className = `inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+      liked
+        ? 'border-slate-900 dark:border-white bg-slate-900/5 dark:bg-white/10 text-slate-900 dark:text-white'
+        : 'border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
+    }`;
+    const rdSvg = rdBtn.querySelector('svg');
+    if (rdSvg) {
+      const svgCls = rdSvg.getAttribute('class') || 'w-4 h-4 shrink-0';
+      rdSvg.outerHTML = renderThumbsUpSvg(liked, svgCls);
+    }
+    const rdCount = document.getElementById('rd-like-count');
+    if (rdCount) rdCount.textContent = formatted;
+  }
+}
+
+export function syncContentViewCountInDom(contentId, viewsCount) {
+  if (!contentId) return;
+  const formatted = formatEngagementCount(viewsCount);
+  document
+    .querySelectorAll(`[data-sp-view-count="${CSS.escape(String(contentId))}"]`)
+    .forEach((el) => {
+      el.textContent = formatted;
+    });
+  const rdView = document.getElementById('rd-view-count');
+  if (rdView && Number(rdView.dataset.contentId) === Number(contentId)) {
+    rdView.textContent = formatted;
+  }
 }
 
 export function formatBytes(bytes) {
@@ -762,6 +926,10 @@ export function renderContentCard(item, indexOrOpts = {}) {
 
   const durationText = formatDurationShort(item.durationSeconds);
   const progressPct = Number(item.watchProgress?.progressPercent || 0);
+  const likesCount = Number(item.likesCount || 0);
+  const viewsCount = Number(item.viewsCount || 0);
+  const liked = Boolean(item.isLiked);
+  const uploadedAgo = formatRelativeUploadTime(item.publishedAt || item.createdAt);
   const metaParts = [
     item.classLevel,
     item.subjectName || item.categoryName || 'General',
@@ -802,7 +970,7 @@ export function renderContentCard(item, indexOrOpts = {}) {
         <a href="/content/${esc(item.slug)}" class="font-display text-lg font-semibold text-slate-900 dark:text-slate-100 leading-snug hover:text-[#1B3B6F] dark:hover:text-sky-300 transition-colors line-clamp-2 mb-2">
           ${esc(item.title)}
         </a>
-        <p class="text-sm text-slate-600 dark:text-slate-400 line-clamp-2 mb-4 flex-1">
+        <p class="text-sm text-slate-600 dark:text-slate-400 line-clamp-2 mb-3 flex-1">
           ${esc(item.shortDescription)}
         </p>
         ${
@@ -812,6 +980,32 @@ export function renderContentCard(item, indexOrOpts = {}) {
               }</div>`
             : ''
         }
+        <div class="flex items-center justify-between gap-2 text-xs mb-2.5 text-slate-900 dark:text-white">
+          <div class="flex items-center gap-3 tabular-nums">
+            <button
+              type="button"
+              data-sp-like-btn="${esc(item.id)}"
+              data-liked="${liked ? '1' : '0'}"
+              data-likes-count="${esc(likesCount)}"
+              aria-pressed="${liked ? 'true' : 'false'}"
+              aria-label="${liked ? 'Unlike' : 'Like'} ${esc(item.title)}"
+              class="inline-flex items-center gap-1 text-slate-900 dark:text-white hover:opacity-75 transition-opacity font-medium"
+              title="Like"
+            >
+              ${renderThumbsUpSvg(liked, 'w-3.5 h-3.5 shrink-0')}
+              <span class="sp-like-count">${esc(formatEngagementCount(likesCount))}</span>
+            </button>
+            <span class="inline-flex items-center gap-1 text-slate-900 dark:text-white font-medium" title="Views">
+              ${renderEyeSvg('w-3.5 h-3.5 shrink-0')}
+              <span data-sp-view-count="${esc(item.id)}">${esc(formatEngagementCount(viewsCount))}</span>
+            </span>
+          </div>
+          ${
+            uploadedAgo
+              ? `<span class="text-[11px] text-slate-600 dark:text-slate-400 truncate">${esc(uploadedAgo)}</span>`
+              : ''
+          }
+        </div>
         <div class="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 text-xs">
           <div class="min-w-0 truncate text-slate-600 dark:text-slate-400">
             <a href="/creator-profile/${esc(item.creatorId)}" class="hover:text-slate-900 dark:hover:text-white font-medium">${esc(item.creatorName)}</a>

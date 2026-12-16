@@ -10,6 +10,11 @@ import {
   showToast,
   store,
 } from './api.js';
+import {
+  renderMonitoringShell,
+  stopMonitoringAutoRefresh,
+  wireMonitoringHandlers,
+} from './pages-admin-monitoring.js';
 
 function formatDuration(totalSeconds) {
   const sec = Math.max(0, Math.round(Number(totalSeconds || 0)));
@@ -94,6 +99,10 @@ const NAV_GROUPS = [
       { id: 'notifications', label: 'Broadcast Notices' },
       { id: 'settings', label: 'Platform Settings & Audit' },
     ],
+  },
+  {
+    group: 'Infrastructure & Ops',
+    items: [{ id: 'monitoring', label: 'Server & Infrastructure' }],
   },
 ];
 
@@ -387,6 +396,7 @@ function openDeleteUserModal(userObj, onSuccess) {
 }
 
 export async function renderAdminDashboardPage(container, activeTab = 'overview', subParam = null) {
+  stopMonitoringAutoRefresh();
   if (!store.user) {
     window.location.hash = '#/login';
     return;
@@ -616,7 +626,7 @@ export async function renderAdminDashboardPage(container, activeTab = 'overview'
 
           <!-- Search & Filter Toolbar -->
           <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 flex flex-col md:flex-row items-stretch md:items-center gap-3">
-            <input id="adm-users-search" type="search" placeholder="Filter by name, email, 10-digit UID, or @unique_id..." class="flex-1 px-3.5 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
+            <input id="adm-users-search" type="search" placeholder="Filter by name, email, 10-digit UID, or @unique_id..." class="flex-1 px-3.5 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 placeholder:text-slate-800 dark:placeholder:text-slate-300" />
             <div class="flex items-center gap-2">
               <select id="adm-users-role-filter" class="px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]">
                 <option value="all">All Roles</option>
@@ -1160,7 +1170,7 @@ export async function renderAdminDashboardPage(container, activeTab = 'overview'
             </div>
 
             <form id="adm-tracker-search-form" class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 flex flex-col sm:flex-row gap-2.5">
-              <input name="q" value="${esc(searchQ)}" placeholder="Enter 10-digit UID (e.g. 4829105736), @unique_id, name, or email..." class="flex-1 px-3.5 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
+              <input name="q" value="${esc(searchQ)}" placeholder="Enter 10-digit UID (e.g. 4829105736), @unique_id, name, or email..." class="flex-1 px-3.5 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 placeholder:text-slate-800 dark:placeholder:text-slate-300" />
               <div class="flex gap-2">
                 <button type="submit" class="px-4 py-2 text-xs font-semibold rounded-lg bg-[#0F2547] hover:bg-[#1B3B6F] dark:bg-sky-500 text-white dark:text-slate-950 whitespace-nowrap">
                   Search &amp; Track
@@ -1828,7 +1838,7 @@ export async function renderAdminDashboardPage(container, activeTab = 'overview'
 
             <form id="adm-history-search-form" class="flex flex-wrap items-center gap-2">
               <input type="hidden" name="category" value="${esc(activeCategory)}" />
-              <input name="q" type="search" value="${esc(searchQ)}" placeholder="Search by user name, email, UID, admin actor, reason, or action..." class="flex-1 min-w-[220px] px-3.5 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
+              <input name="q" type="search" value="${esc(searchQ)}" placeholder="Search by user name, email, UID, admin actor, reason, or action..." class="flex-1 min-w-[220px] px-3.5 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 placeholder:text-slate-800 dark:placeholder:text-slate-300" />
               <button type="submit" class="px-4 py-2 text-xs font-semibold rounded-lg bg-[#0F2547] dark:bg-sky-500 text-white dark:text-slate-950">Filter</button>
               ${searchQ ? `<a href="#/admin/history?category=${encodeURIComponent(activeCategory)}" class="text-xs text-slate-500 hover:underline px-2">Clear</a>` : ''}
             </form>
@@ -1884,14 +1894,18 @@ export async function renderAdminDashboardPage(container, activeTab = 'overview'
           </div>
         </div>
       `;
+    } else if (activeTab === 'monitoring') {
+      topRightAction = `<a href="#/admin/history" class="px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap">Admin Audit History</a>`;
+      const monShell = await renderMonitoringShell(subParam);
+      bodyHtml = monShell.html;
     }
 
     container.innerHTML = `
       <div class="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6">
-        <div class="flex flex-col lg:flex-row gap-6">
+        <div class="flex flex-col lg:flex-row lg:items-start gap-6">
           <!-- Grouped Executive Left Navigation Sidebar -->
-          <aside class="lg:w-[256px] shrink-0">
-            <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 lg:sticky lg:top-20">
+          <aside class="lg:w-[256px] shrink-0 lg:sticky lg:top-[84px] lg:self-start">
+            <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 lg:max-h-[calc(100vh-100px)] lg:overflow-y-auto">
               <div class="px-2 pb-3 mb-3 border-b border-slate-100 dark:border-slate-800">
                 <div class="flex items-center justify-between gap-2">
                   <span class="font-display font-semibold text-sm text-slate-900 dark:text-white">Admin Console</span>
@@ -2122,6 +2136,9 @@ function wireUserRowActionHandlers(container, activeTab, subParam) {
 }
 
 function wireAdminHandlers(container, activeTab, subParam = null) {
+  if (activeTab === 'monitoring') {
+    wireMonitoringHandlers(container);
+  }
   wireUserRowActionHandlers(container, activeTab, subParam);
 
   // User Directory live client-side search & filters

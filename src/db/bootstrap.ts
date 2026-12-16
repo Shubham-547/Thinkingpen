@@ -470,6 +470,58 @@ export async function ensureBaselineCatalog(): Promise<void> {
       }
     }
 
+    const viewDdlKey = 'baseline_ddl_v3';
+    const [hasViewDdl] = await db
+      .select({ key: adminSettings.key })
+      .from(adminSettings)
+      .where(eq(adminSettings.key, viewDdlKey))
+      .limit(1);
+
+    if (!hasViewDdl) {
+      try {
+        await db.execute(sql`
+          CREATE TABLE IF NOT EXISTS content_view_sessions (
+            id SERIAL PRIMARY KEY,
+            session_token_hash TEXT NOT NULL,
+            content_id INTEGER NOT NULL REFERENCES contents(id) ON DELETE CASCADE,
+            visit_key TEXT NOT NULL,
+            user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            visitor_hash TEXT,
+            referrer_source TEXT,
+            referrer_label TEXT,
+            active_seconds INTEGER NOT NULL DEFAULT 0,
+            started_at TIMESTAMP NOT NULL DEFAULT NOW(),
+            last_ping_at TIMESTAMP NOT NULL DEFAULT NOW(),
+            counted BOOLEAN NOT NULL DEFAULT false,
+            counted_at TIMESTAMP
+          )
+        `);
+        await db.execute(sql`
+          CREATE UNIQUE INDEX IF NOT EXISTS uq_cvs_token_hash
+          ON content_view_sessions(session_token_hash)
+        `);
+        await db.execute(sql`
+          CREATE UNIQUE INDEX IF NOT EXISTS uq_cvs_visit_content_counted
+          ON content_view_sessions(visit_key, content_id)
+          WHERE counted = true
+        `);
+        await db.execute(sql`
+          CREATE INDEX IF NOT EXISTS idx_cvs_content_active
+          ON content_view_sessions(content_id, counted, last_ping_at)
+        `);
+        await db.execute(sql`
+          CREATE INDEX IF NOT EXISTS idx_cvs_visit_content
+          ON content_view_sessions(visit_key, content_id, counted)
+        `);
+        await db
+          .insert(adminSettings)
+          .values({ key: viewDdlKey, value: new Date().toISOString() })
+          .onConflictDoNothing();
+      } catch {
+        // Managed Cloud SQL environments apply schema changes via Drizzle UpdateSchema (admin role)
+      }
+    }
+
     await db.insert(adminSettings).values(DEFAULT_SETTINGS).onConflictDoNothing();
 
     await syncCurriculumTaxonomy();

@@ -2055,7 +2055,7 @@ function renderAllPublicationsAnalyticsHtml(payload) {
       <!-- Search, Filters & Sort Controls -->
       <div class="${CARD_CLS} p-3 sm:p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
         <div class="relative">
-          <input type="search" id="an-all-search" value="${esc(analyticsUiState.allQuery || '')}" placeholder="Search publications..." class="w-full min-h-[38px] pl-9 pr-3 py-1.5 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100" />
+          <input type="search" id="an-all-search" value="${esc(analyticsUiState.allQuery || '')}" placeholder="Search publications..." class="w-full min-h-[38px] pl-9 pr-3 py-1.5 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 placeholder:text-slate-800 dark:placeholder:text-slate-300" />
           <svg class="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
         </div>
 

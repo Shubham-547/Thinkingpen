@@ -4,7 +4,9 @@ import {
   ensureCatalogCategories,
   esc,
   formatDate,
+  formatEngagementCount,
   formatInr,
+  formatRelativeUploadTime,
   getCachedHomeSnapshot,
   getCurrentUrlKey,
   getResponsiveImageSources,
@@ -15,7 +17,9 @@ import {
   navigateTo,
   renderContentCard,
   renderCoverImage,
+  renderEyeSvg,
   renderRecoveryCardHtml,
+  renderThumbsUpSvg,
   saveHomeSnapshot,
   showToast,
   store,
@@ -127,10 +131,10 @@ function getTypeBadgeStyle(contentType = '') {
 
 function renderHomeTrendingCard(item, idx = 0) {
   const isVideo = /video|tutorial|lecture/i.test(item.contentType || '');
-  const ratingVal = Number(item.avgRating || 0);
-  const viewsVal = Number(item.viewsCount || 0);
-  const viewsLabel =
-    viewsVal >= 1000 ? `${(viewsVal / 1000).toFixed(1).replace(/\.0$/, '')}K` : String(viewsVal);
+  const likesCount = Number(item.likesCount || 0);
+  const viewsCount = Number(item.viewsCount || 0);
+  const liked = Boolean(item.isLiked);
+  const uploadedAgo = formatRelativeUploadTime(item.publishedAt || item.createdAt);
   const badge = getTypeBadgeStyle(item.contentType);
 
   return `
@@ -155,18 +159,32 @@ function renderHomeTrendingCard(item, idx = 0) {
         </span>
       </a>
       <div class="p-2.5 sm:p-3 flex-1 flex flex-col">
-        <a href="/content/${esc(item.slug)}" class="font-bold text-[13px] sm:text-sm text-[#14143c] dark:text-white leading-snug line-clamp-2 min-h-[2.45rem] sm:min-h-[2.65rem] hover:text-[#5a1fd8] dark:hover:text-violet-300 transition-colors mb-2.5 flex-1">
+        <a href="/content/${esc(item.slug)}" class="font-bold text-[13px] sm:text-sm text-[#14143c] dark:text-white leading-snug line-clamp-2 min-h-[2.45rem] sm:min-h-[2.65rem] hover:text-[#5a1fd8] dark:hover:text-violet-300 transition-colors mb-1 flex-1">
           ${esc(item.title)}
         </a>
+        ${
+          uploadedAgo
+            ? `<div class="text-[11px] text-slate-600 dark:text-slate-400 mb-2 truncate">${esc(uploadedAgo)}</div>`
+            : ''
+        }
         <div class="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-1.5 text-[11px] sm:text-xs">
-          <div class="flex items-center gap-2 text-slate-600 dark:text-slate-400 tabular-nums min-w-0">
-            <span class="inline-flex items-center gap-1" title="Views">
-              <svg class="w-3.5 h-3.5 text-indigo-500 dark:text-indigo-400 shrink-0" fill="currentColor" viewBox="0 0 20 20"><path d="M10 12a2 2 0 100-4 2 2 0 000 4z"></path><path fill-rule="evenodd" d="M.458 10C1.732 5.943 5.522 3 10 3s8.268 2.943 9.542 7c-1.274 4.057-5.064 7-9.542 7S1.732 14.057.458 10zM14 10a4 4 0 11-8 0 4 4 0 018 0z" clip-rule="evenodd"></path></svg>
-              ${esc(viewsLabel)}
-            </span>
-            <span class="inline-flex items-center gap-1" title="Rating">
-              <svg class="w-3.5 h-3.5 text-rose-500 shrink-0" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M3.172 5.172a4 4 0 015.656 0L10 6.343l1.172-1.171a4 4 0 115.656 5.656L10 17.657l-6.828-6.829a4 4 0 010-5.656z" clip-rule="evenodd"></path></svg>
-              ${ratingVal > 0 ? ratingVal.toFixed(1) : 'New'}
+          <div class="flex items-center gap-2.5 text-slate-900 dark:text-white tabular-nums min-w-0">
+            <button
+              type="button"
+              data-sp-like-btn="${esc(item.id)}"
+              data-liked="${liked ? '1' : '0'}"
+              data-likes-count="${esc(likesCount)}"
+              aria-pressed="${liked ? 'true' : 'false'}"
+              aria-label="${liked ? 'Unlike' : 'Like'} ${esc(item.title)}"
+              class="inline-flex items-center gap-1 text-slate-900 dark:text-white hover:opacity-75 transition-opacity font-medium"
+              title="Like"
+            >
+              ${renderThumbsUpSvg(liked, 'w-3.5 h-3.5 shrink-0')}
+              <span class="sp-like-count">${esc(formatEngagementCount(likesCount))}</span>
+            </button>
+            <span class="inline-flex items-center gap-1 text-slate-900 dark:text-white font-medium" title="Views">
+              ${renderEyeSvg('w-3.5 h-3.5 shrink-0')}
+              <span data-sp-view-count="${esc(item.id)}">${esc(formatEngagementCount(viewsCount))}</span>
             </span>
           </div>
           <span class="px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums shrink-0 ${
@@ -310,8 +328,8 @@ function renderHomeMarkup(container, data) {
         .map(
           (cat, idx) => `
       <li>
-        <a href="/explore?category=${esc(cat.slug)}" class="group flex items-center justify-between gap-3 py-3 min-h-[44px] hover:text-[#5a1fd8] dark:hover:text-violet-300 transition-colors">
-          <div class="flex items-center gap-3 min-w-0">
+        <a href="/explore?category=${esc(cat.slug)}" class="group w-full flex items-center justify-between gap-2.5 py-2 min-h-[38px] hover:text-[#5a1fd8] dark:hover:text-violet-300 transition-colors">
+          <div class="flex items-center gap-2.5 min-w-0">
             <span class="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${CATEGORY_ICON_COLORS[idx % CATEGORY_ICON_COLORS.length]}">
               <svg class="w-4 h-4 sm:w-[18px] sm:h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">${getCategoryIconSvg(idx)}</svg>
             </span>
@@ -329,8 +347,8 @@ function renderHomeMarkup(container, data) {
       return Array.from({ length: 6 })
         .map(
           () => `
-          <li class="flex items-center justify-between gap-3 py-3 min-h-[52px] animate-pulse">
-            <div class="flex items-center gap-3 flex-1 min-w-0">
+          <li class="flex items-center justify-between gap-2.5 py-2 min-h-[38px] animate-pulse">
+            <div class="flex items-center gap-2.5 flex-1 min-w-0">
               <span class="w-7 h-7 rounded-lg bg-slate-200 dark:bg-slate-800 shrink-0"></span>
               <span class="h-3.5 w-32 bg-slate-200 dark:bg-slate-800 rounded"></span>
             </div>
@@ -339,7 +357,7 @@ function renderHomeMarkup(container, data) {
         )
         .join('');
     }
-    return `<li class="py-4 text-xs text-slate-600 dark:text-slate-400">Categories coming soon.</li>`;
+    return `<li class="py-3 text-xs text-slate-600 dark:text-slate-400">Categories coming soon.</li>`;
   };
 
   const popularCategories = (data.categories || []).slice(0, 6);
@@ -364,7 +382,7 @@ function renderHomeMarkup(container, data) {
             id="home-sticky-search-input"
             aria-label="Search notes, lectures, articles"
             placeholder="Search notes, lectures, articles..."
-            class="flex-1 min-w-0 bg-transparent border-0 outline-none focus:outline-none px-2.5 py-1 text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-600 dark:placeholder:text-slate-400"
+            class="flex-1 min-w-0 bg-transparent border-0 outline-none focus:outline-none px-2.5 py-1 text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-800 dark:placeholder:text-slate-300"
           />
           <button
             type="submit"
@@ -428,7 +446,7 @@ function renderHomeMarkup(container, data) {
                   id="hero-search-input"
                   aria-label="Search for notes, lectures, articles"
                   placeholder="Search for notes, lectures, articles..."
-                  class="flex-1 min-w-0 bg-transparent border-0 outline-none focus:outline-none px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-600 dark:placeholder:text-slate-400"
+                  class="flex-1 min-w-0 bg-transparent border-0 outline-none focus:outline-none px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-800 dark:placeholder:text-slate-300"
                 />
                 <button
                   type="submit"
@@ -562,12 +580,12 @@ function renderHomeMarkup(container, data) {
               </div>
             </div>
 
-            <aside class="lg:col-span-4 xl:col-span-3 bg-white dark:bg-[#111A2E] rounded-2xl border border-indigo-100/90 dark:border-slate-800 shadow-[0_8px_24px_rgba(70,80,160,0.07)] dark:shadow-none p-4 sm:p-5 flex flex-col">
-              <div class="flex items-center justify-between gap-3 mb-2 sm:mb-2.5">
+            <aside class="lg:col-span-4 xl:col-span-3 bg-white dark:bg-[#111A2E] rounded-2xl border border-indigo-100/90 dark:border-slate-800 shadow-[0_8px_24px_rgba(70,80,160,0.07)] dark:shadow-none p-4 sm:p-5 flex flex-col justify-between">
+              <div class="flex items-center justify-between gap-3 mb-1.5">
                 <h2 class="font-display text-lg sm:text-xl font-extrabold text-[#0f0f4d] dark:text-white">Popular Categories</h2>
-                <a href="/categories" class="inline-flex items-center min-h-[40px] px-1 text-xs font-bold text-[#1d4ed8] dark:text-violet-400 hover:underline whitespace-nowrap shrink-0">View All →</a>
+                <a href="/categories" class="inline-flex items-center min-h-[36px] px-1 text-xs font-bold text-[#1d4ed8] dark:text-violet-400 hover:underline whitespace-nowrap shrink-0">View All →</a>
               </div>
-              <ul id="home-categories-slot" class="divide-y divide-slate-100 dark:divide-slate-800 flex-1">
+              <ul id="home-categories-slot" class="divide-y divide-slate-100 dark:divide-slate-800">
                 ${renderCategoriesSlotHtml(popularCategories, Boolean(data._booting))}
               </ul>
             </aside>
@@ -577,7 +595,7 @@ function renderHomeMarkup(container, data) {
 
       <!-- DEEP ROYAL INDIGO TRUST & TAGLINE BAR -->
       <section class="bg-gradient-to-r from-[#17177a] via-[#261fa0] to-[#3421b5] text-white">
-        <div class="max-w-[1440px] mx-auto px-3.5 sm:px-6 lg:px-8 py-5 sm:py-6">
+        <div class="max-w-[1440px] mx-auto px-3.5 sm:px-6 lg:px-8 py-5 sm:py-6 lg:py-8 xl:py-9">
           <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4 lg:gap-6">
             <div class="grid grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-5 flex-1 lg:divide-x lg:divide-white/15">
               <div class="flex items-center gap-2 sm:gap-3">
@@ -1111,7 +1129,7 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
               value="${esc(state.q)}"
               placeholder="Search notes, lectures, chapters, topics..."
               aria-label="Search ScholarPress"
-              class="flex-1 min-w-0 bg-transparent border-0 outline-none text-sm text-slate-900 dark:text-white placeholder:text-slate-600 dark:placeholder:text-slate-400 py-1"
+              class="flex-1 min-w-0 bg-transparent border-0 outline-none text-sm text-slate-900 dark:text-white placeholder:text-slate-800 dark:placeholder:text-slate-300 py-1"
             />
             <button
               type="submit"
@@ -1245,7 +1263,7 @@ export async function renderExplorePage(container, preset = {}, { isStale = () =
             <div class="sm:col-span-2 lg:col-span-2">
               <label for="ex-chapter" class="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">Chapter / Topic</label>
               <input id="ex-chapter" type="text" value="${esc(state.chapter || state.topic)}" placeholder="Filter by chapter or topic..."
-                class="w-full min-h-[38px] px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-white placeholder:text-slate-600 dark:placeholder:text-slate-400" />
+                class="w-full min-h-[38px] px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-white placeholder:text-slate-800 dark:placeholder:text-slate-300" />
             </div>
           </div>
 

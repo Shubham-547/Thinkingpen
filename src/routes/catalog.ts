@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Router } from 'express';
 import { and, asc, count, desc, eq, ilike, inArray, isNull, ne, or, sql } from 'drizzle-orm';
-import { db } from '../db/index.ts';
+import { db, isTransientDbError } from '../db/index.ts';
 import { getCachedAdminSettingsMap } from '../db/bootstrap.ts';
 import {
   categories,
@@ -13,6 +13,8 @@ import {
   contentFiles,
   contents,
   contentTags,
+  contentViewEvents,
+  contentViewSessions,
   creatorProfiles,
   followers,
   purchases,
@@ -21,8 +23,8 @@ import {
   users,
   videoWatchProgress,
 } from '../db/schema.ts';
-import { getCache, getOrCompute, setCache } from '../lib/cache.ts';
-import { queueContentView } from '../lib/jobs.ts';
+import { getCache, getOrCompute, invalidateCatalogCache, setCache } from '../lib/cache.ts';
+import { attachUserLikeState } from '../lib/likes-helper.ts';
 import {
   getAvatarContentTypeFromKey,
   isOwnedSafeAvatarKey,
@@ -40,8 +42,12 @@ import {
 import { logSearchHistoryEntry, runSmartSearch } from '../lib/search-engine.ts';
 import {
   createSignedFileToken,
+  createSignedVisitToken,
+  generateViewSessionToken,
   getStorageRoot,
+  hashViewSessionToken,
   normalizeExternalVideoUrl,
+  verifySignedVisitToken,
 } from '../lib/security.ts';
 import {
   isYouTubeDiscoveryConfigured,
@@ -50,6 +56,112 @@ import {
 import { optionalAuth, requireAuth, type AuthRequest } from '../middleware/auth.ts';
 
 const router = Router();
+const VIEW_THRESHOLD_SECONDS = 300;
+const VISIT_COOKIE_NAME = 'sp_visit';
+
+function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const k = part.slice(0, eqIdx).trim();
+    const v = part.slice(eqIdx + 1).trim();
+    if (k) {
+      try {
+        out[k] = decodeURIComponent(v);
+      } catch {
+        out[k] = v;
+      }
+    }
+  }
+  return out;
+}
+
+function setVisitCookieHeader(req: import('express').Request, res: import('express').Response, visitToken: string) {
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  const isHttps = req.secure || forwardedProto === 'https';
+  const attrs = isHttps
+    ? `${VISIT_COOKIE_NAME}=${encodeURIComponent(visitToken)}; Path=/; HttpOnly; SameSite=None; Secure; Partitioned`
+    : `${VISIT_COOKIE_NAME}=${encodeURIComponent(visitToken)}; Path=/; HttpOnly; SameSite=Lax`;
+  res.setHeader('Set-Cookie', attrs);
+}
+
+function resolveReferrerTelemetry(req: import('express').Request, rawSrcInput: unknown) {
+  const rawSrc = String(rawSrcInput || '').trim().slice(0, 160);
+  const normSrc = rawSrc.startsWith('#/') ? rawSrc.slice(1) : rawSrc === '#' ? '/' : rawSrc;
+  const rawReferer = String(req.get('referer') || '').trim().slice(0, 300);
+  const reqHost = String(req.get('host') || '').toLowerCase();
+
+  let referrerSource = 'direct';
+  let referrerLabel = 'Direct';
+
+  if (normSrc.startsWith('/')) {
+    if (normSrc.includes('q=')) {
+      referrerSource = 'search';
+      referrerLabel = 'ScholarPress Search';
+    } else if (
+      normSrc.startsWith('/explore') ||
+      normSrc.startsWith('/notes') ||
+      normSrc.startsWith('/study-materials') ||
+      normSrc.startsWith('/pdf-library') ||
+      normSrc.startsWith('/articles') ||
+      normSrc.startsWith('/videos') ||
+      normSrc.startsWith('/poems-stories') ||
+      normSrc.startsWith('/categories')
+    ) {
+      referrerSource = 'explore';
+      referrerLabel = 'Explore Catalog';
+    } else if (normSrc.startsWith('/creator-profile') || normSrc.startsWith('/creators')) {
+      referrerSource = 'profile';
+      referrerLabel = 'Creator Profile';
+    } else if (normSrc.startsWith('/dashboard')) {
+      referrerSource = 'internal';
+      referrerLabel = 'Reader Library';
+    } else if (normSrc === '/') {
+      referrerSource = 'internal';
+      referrerLabel = 'ScholarPress Home';
+    }
+  } else if (rawReferer) {
+    try {
+      const refUrl = new URL(rawReferer);
+      const refHost = refUrl.hostname.toLowerCase().replace(/^www\./, '');
+      const cleanReqHost = reqHost.split(':')[0].replace(/^www\./, '');
+      if (refHost && refHost !== cleanReqHost) {
+        if (refHost.includes('google.')) {
+          referrerSource = 'search';
+          referrerLabel = 'Google Search';
+        } else if (refHost.includes('bing.') || refHost.includes('duckduckgo.') || refHost.includes('yahoo.')) {
+          referrerSource = 'search';
+          referrerLabel = 'Web Search';
+        } else if (refHost.includes('youtube.') || refHost === 'youtu.be') {
+          referrerSource = 'social';
+          referrerLabel = 'YouTube';
+        } else if (refHost.includes('whatsapp.') || refHost === 'wa.me' || refHost === 't.me' || refHost.includes('telegram.')) {
+          referrerSource = 'social';
+          referrerLabel = 'Messaging / Share';
+        } else if (
+          refHost.includes('instagram.') ||
+          refHost.includes('facebook.') ||
+          refHost === 'fb.com' ||
+          refHost.includes('linkedin.') ||
+          refHost === 'x.com' ||
+          refHost.includes('twitter.') ||
+          refHost.includes('reddit.')
+        ) {
+          referrerSource = 'social';
+          referrerLabel = 'Social Media';
+        } else {
+          referrerSource = 'external';
+          referrerLabel = refHost.slice(0, 60);
+        }
+      }
+    } catch {
+      // Ignore malformed referer
+    }
+  }
+  return { referrerSource, referrerLabel };
+}
 
 // ===== CURSOR ENCODING / DECODING FOR KEYSET INFINITE SCROLL =====
 interface FeedCursor {
@@ -179,12 +291,20 @@ export async function warmHomeCache(): Promise<void> {
   }
 }
 
-// GET /api/catalog/home (Single-flight deduplicated + 60s TTL cache + CDN stale-while-revalidate)
-router.get('/home', async (_req, res) => {
+// GET /api/catalog/home (Single-flight deduplicated + 60s TTL cache + per-user like hydration)
+router.get('/home', optionalAuth, async (req: AuthRequest, res) => {
   try {
     const payload = await getOrCompute('catalog:home', 60_000, buildHomeCatalogPayload);
-    res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
-    return res.json(payload);
+    const hydratedTrending = await attachUserLikeState(payload.trending || [], req.user?.id);
+    res.setHeader('Vary', 'Authorization');
+    res.setHeader(
+      'Cache-Control',
+      req.user ? 'private, no-cache' : 'public, max-age=30, stale-while-revalidate=120'
+    );
+    return res.json({
+      ...payload,
+      trending: hydratedTrending,
+    });
   } catch (error) {
     console.error('Home catalog error:', error);
     return res.status(500).json({ error: 'Unable to load homepage catalog.' });
@@ -319,12 +439,15 @@ router.get('/contents', optionalAuth, async (req: AuthRequest, res) => {
         });
       }
 
+      const hydratedSmartItems = await attachUserLikeState(smart.items || [], req.user?.id);
+      res.setHeader('Vary', 'Authorization');
       res.setHeader(
         'Cache-Control',
-        req.user ? 'private, max-age=10' : 'public, max-age=15, stale-while-revalidate=30'
+        req.user ? 'private, no-cache' : 'public, max-age=15, stale-while-revalidate=30'
       );
       return res.json({
         ...smart,
+        items: hydratedSmartItems,
         nextCursor: smart.hasMore ? `off:${offset + smart.items.length}` : null,
         historyEntryId,
         externalVideos: externalRes.items,
@@ -611,24 +734,45 @@ router.get('/contents', optionalAuth, async (req: AuthRequest, res) => {
       ? await getOrCompute(cacheKey, 20_000, computeFeed)
       : await computeFeed();
 
+    const hydratedItems = await attachUserLikeState(result.items || [], req.user?.id);
+    res.setHeader('Vary', 'Authorization');
     res.setHeader(
       'Cache-Control',
-      req.user ? 'private, max-age=15' : 'public, max-age=20, stale-while-revalidate=60'
+      req.user ? 'private, no-cache' : 'public, max-age=20, stale-while-revalidate=60'
     );
-    return res.json(result);
+    return res.json({
+      ...result,
+      items: hydratedItems,
+    });
   } catch (error) {
     console.error('Search contents error:', error);
     return res.status(500).json({ error: 'Unable to search content catalog.' });
   }
 });
 
-// GET /api/catalog/contents/:slugOrId (Cached shared content + 1 consolidated user-state query + async batched view count)
+// GET /api/catalog/contents/:slugOrId (Single-trip metadata + single-trip consolidated user state + stage timing)
 router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) => {
+  const reqStart = performance.now();
+  let baseDbMs = 0;
+  let userStateDbMs = 0;
+  const requestId = req.requestId || crypto.randomUUID().slice(0, 12);
+
   try {
     const param = String(req.params.slugOrId).trim().slice(0, 140);
     const isNumeric = /^\d+$/.test(param);
 
+    type BaseFileRow = {
+      id: number;
+      fileType: string;
+      originalName: string;
+      mimeType: string;
+      sizeBytes: number;
+      isPreview: boolean;
+      externalVideoUrl: string | null;
+    };
+
     const loadBaseDetail = async () => {
+      const t0 = performance.now();
       const [row] = await db
         .select({
           content: {
@@ -673,152 +817,92 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
           creatorName: users.name,
           creatorBio: users.bio,
           creatorAvatar: users.avatarUrl,
+          creatorDisplayName: creatorProfiles.displayName,
+          creatorTagline: creatorProfiles.tagline,
+          creatorExpertise: creatorProfiles.expertise,
+          creatorVerified: creatorProfiles.verified,
+          creatorFollowerCount: creatorProfiles.followerCount,
+          creatorTotalSales: creatorProfiles.totalSales,
+          tagsJson: sql<string[]>`COALESCE((SELECT json_agg(t.tag) FROM content_tags t WHERE t.content_id = ${contents.id}), '[]'::json)`,
+          filesJson: sql<BaseFileRow[]>`COALESCE((
+            SELECT json_agg(
+              json_build_object(
+                'id', f.id,
+                'fileType', f.file_type,
+                'originalName', f.original_name,
+                'mimeType', f.mime_type,
+                'sizeBytes', f.size_bytes,
+                'isPreview', f.is_preview,
+                'externalVideoUrl', f.external_video_url
+              )
+              ORDER BY f.id ASC
+            )
+            FROM content_files f
+            WHERE f.content_id = ${contents.id}
+          ), '[]'::json)`,
         })
         .from(contents)
         .innerJoin(users, eq(contents.creatorId, users.id))
         .leftJoin(categories, eq(contents.categoryId, categories.id))
         .leftJoin(subjects, eq(contents.subjectId, subjects.id))
+        .leftJoin(creatorProfiles, eq(creatorProfiles.userId, contents.creatorId))
         .where(isNumeric ? eq(contents.id, Number(param)) : eq(contents.slug, param))
         .limit(1);
 
+      baseDbMs = performance.now() - t0;
       if (!row) return null;
-      const item = row.content;
 
-      const [creatorProfileRows, tagsRows, fileRows] = await Promise.all([
-        db
-          .select()
-          .from(creatorProfiles)
-          .where(eq(creatorProfiles.userId, item.creatorId))
-          .limit(1),
-        db
-          .select({ tag: contentTags.tag })
-          .from(contentTags)
-          .where(eq(contentTags.contentId, item.id)),
-        db.select().from(contentFiles).where(eq(contentFiles.contentId, item.id)),
-      ]);
+      const parsedTags = Array.isArray(row.tagsJson) ? row.tagsJson : [];
+      const parsedFiles = Array.isArray(row.filesJson) ? row.filesJson : [];
 
       return {
         row,
-        creatorProfile: creatorProfileRows[0] || null,
-        tagsRows,
-        fileRows,
+        creatorProfile: {
+          displayName: row.creatorDisplayName,
+          tagline: row.creatorTagline,
+          expertise: row.creatorExpertise,
+          verified: Boolean(row.creatorVerified),
+          followerCount: Number(row.creatorFollowerCount || 0),
+          totalSales: Number(row.creatorTotalSales || 0),
+        },
+        tags: parsedTags.map((tag) => ({ tag })),
+        fileRows: parsedFiles,
       };
     };
 
-    const detail = await getOrCompute(`catalog:detail_meta:${param}`, 20_000, loadBaseDetail);
+    const detail = await getOrCompute(`catalog:detail_meta:${param}`, 30_000, loadBaseDetail);
     if (!detail) {
-      return res.status(404).json({ error: 'Publication not found.' });
+      return res.status(404).json({ error: 'Publication not found.', requestId });
     }
 
-    const { row, creatorProfile, tagsRows, fileRows } = detail;
+    const { row, creatorProfile, tags: tagsRows, fileRows } = detail;
     const item = row.content;
+
+    // Warm sibling key (slug <-> id) so cross-links reuse the same metadata cache
+    if (isNumeric && item.slug) {
+      setCache(`catalog:detail_meta:${item.slug}`, detail, 30_000);
+    } else if (!isNumeric) {
+      setCache(`catalog:detail_meta:${item.id}`, detail, 30_000);
+    }
+
     const isOwner = req.user?.id === item.creatorId;
     const isAdmin = req.user?.role === 'admin';
 
     if ((item.status !== 'approved' || item.deletedAt) && !isOwner && !isAdmin) {
-      return res.status(404).json({ error: 'Publication is not currently available.' });
+      return res.status(404).json({ error: 'Publication is not currently available.', requestId });
     }
     if (item.visibility === 'private' && !isOwner && !isAdmin) {
-      return res.status(404).json({ error: 'Publication not found.' });
+      return res.status(404).json({ error: 'Publication not found.', requestId });
     }
     if (item.visibility === 'members' && !req.user && !isOwner && !isAdmin) {
       return res.status(401).json({
         error: 'This publication is exclusive to registered ScholarPress members. Please sign in to view.',
         membersOnly: true,
+        requestId,
       });
     }
 
-    // Non-blocking batched view increment + timestamped telemetry (flushed in bulk every 5s; zero write lock on GET)
-    const rawSrc = String(req.query.src || '').trim().slice(0, 160);
-    const normSrc = rawSrc.startsWith('#/') ? rawSrc.slice(1) : rawSrc === '#' ? '/' : rawSrc;
-    const rawReferer = String(req.get('referer') || '').trim().slice(0, 300);
-    const reqHost = String(req.get('host') || '').toLowerCase();
-
-    let referrerSource: string = 'direct';
-    let referrerLabel: string = 'Direct';
-
-    if (normSrc.startsWith('/')) {
-      if (normSrc.includes('q=')) {
-        referrerSource = 'search';
-        referrerLabel = 'ScholarPress Search';
-      } else if (
-        normSrc.startsWith('/explore') ||
-        normSrc.startsWith('/notes') ||
-        normSrc.startsWith('/study-materials') ||
-        normSrc.startsWith('/pdf-library') ||
-        normSrc.startsWith('/articles') ||
-        normSrc.startsWith('/videos') ||
-        normSrc.startsWith('/poems-stories') ||
-        normSrc.startsWith('/categories')
-      ) {
-        referrerSource = 'explore';
-        referrerLabel = 'Explore Catalog';
-      } else if (normSrc.startsWith('/creator-profile') || normSrc.startsWith('/creators')) {
-        referrerSource = 'profile';
-        referrerLabel = 'Creator Profile';
-      } else if (normSrc.startsWith('/dashboard')) {
-        referrerSource = 'internal';
-        referrerLabel = 'Reader Library';
-      } else if (normSrc === '/') {
-        referrerSource = 'internal';
-        referrerLabel = 'ScholarPress Home';
-      }
-    } else if (rawReferer) {
-      try {
-        const refUrl = new URL(rawReferer);
-        const refHost = refUrl.hostname.toLowerCase().replace(/^www\./, '');
-        const cleanReqHost = reqHost.split(':')[0].replace(/^www\./, '');
-        if (refHost && refHost !== cleanReqHost) {
-          if (refHost.includes('google.')) {
-            referrerSource = 'search';
-            referrerLabel = 'Google Search';
-          } else if (refHost.includes('bing.') || refHost.includes('duckduckgo.') || refHost.includes('yahoo.')) {
-            referrerSource = 'search';
-            referrerLabel = 'Web Search';
-          } else if (refHost.includes('youtube.') || refHost === 'youtu.be') {
-            referrerSource = 'social';
-            referrerLabel = 'YouTube';
-          } else if (refHost.includes('whatsapp.') || refHost === 'wa.me' || refHost === 't.me' || refHost.includes('telegram.')) {
-            referrerSource = 'social';
-            referrerLabel = 'Messaging / Share';
-          } else if (
-            refHost.includes('instagram.') ||
-            refHost.includes('facebook.') ||
-            refHost === 'fb.com' ||
-            refHost.includes('linkedin.') ||
-            refHost === 'x.com' ||
-            refHost.includes('twitter.') ||
-            refHost.includes('reddit.')
-          ) {
-            referrerSource = 'social';
-            referrerLabel = 'Social Media';
-          } else {
-            referrerSource = 'external';
-            referrerLabel = refHost.slice(0, 60);
-          }
-        }
-      } catch {
-        // Ignore malformed referer
-      }
-    }
-
-    const visitorIdentity = req.user?.id
-      ? `u:${req.user.id}`
-      : `anon:${req.ip || '0.0.0.0'}:${String(req.headers['user-agent'] || '').slice(0, 120)}`;
-    const visitorHash = crypto.createHash('sha256').update(visitorIdentity).digest('hex').slice(0, 24);
-
-    if (item.status === 'approved' && !item.deletedAt) {
-      queueContentView(item.id, {
-        userId: req.user?.id ?? null,
-        visitorHash,
-        referrerSource,
-        referrerLabel,
-      });
-    } else {
-      queueContentView(item.id);
-    }
-
-    // Consolidate all 4 per-user state lookups + discussion/related + authorized body loading
+    // Views are ONLY counted via POST /api/catalog/views/start + /views/ping after >= 5 minutes of genuine active viewing.
     let hasPurchased = false;
     let isBookmarked = false;
     let isLiked = false;
@@ -852,10 +936,15 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
       contentType: string;
       priceInr: string;
       isFree: boolean;
+      viewsCount: number;
+      likesCount: number;
       avgRating: string;
+      publishedAt: Date | null;
+      createdAt: Date;
       creatorName: string;
     }> = [];
     let bodyContent: { bodyHtml: string | null; detailedDescriptionHtml: string | null } | null = null;
+    let relatedWithLikes: Array<Record<string, unknown>> = [];
 
     let watchProgress: {
       watchedSeconds: number;
@@ -866,7 +955,7 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
     } | null = null;
 
     const loadUnlockedBody = () =>
-      getOrCompute(`catalog:detail_body:${item.id}`, 20_000, async () => {
+      getOrCompute(`catalog:detail_body:${item.id}`, 30_000, async () => {
         const [b] = await db
           .select({
             bodyHtml: contents.bodyHtml,
@@ -879,7 +968,7 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
       });
 
     const loadDiscussionAndRelated = () =>
-      getOrCompute(`catalog:detail_disc:${item.id}`, 20_000, async () => {
+      getOrCompute(`catalog:detail_disc:${item.id}`, 30_000, async () => {
         const [cRows, rRows, relRows] = await Promise.all([
           db
             .select({
@@ -923,7 +1012,11 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
               contentType: contents.contentType,
               priceInr: contents.priceInr,
               isFree: contents.isFree,
+              viewsCount: contents.viewsCount,
+              likesCount: contents.likesCount,
               avgRating: contents.avgRating,
+              publishedAt: contents.publishedAt,
+              createdAt: contents.createdAt,
               creatorName: sql<string>`COALESCE(NULLIF(TRIM(${contents.authorName}), ''), ${users.name})`,
             })
             .from(contents)
@@ -944,8 +1037,17 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
       });
 
     if (req.user) {
+      const userT0 = performance.now();
       const guaranteedAccess = Boolean(item.isFree || isOwner || isAdmin);
-      const [stateResult, wpRows, discRes, preloadedBody] = await Promise.all([
+      const cachedDisc = getCache<{
+        commentRows: typeof commentRows;
+        reviewRows: typeof reviewRows;
+        related: typeof related;
+      }>(`catalog:detail_disc:${item.id}`);
+      const knownRelatedIds = cachedDisc ? cachedDisc.related.map((r) => r.id) : null;
+
+      // Single consolidated round-trip for purchase/bookmark/like/follow/watchProgress (+ liked related IDs when disc cache is warm)
+      const [stateResult, discRes, preloadedBody] = await Promise.all([
         db.execute(sql`
           SELECT
             EXISTS (
@@ -963,40 +1065,68 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
             EXISTS (
               SELECT 1 FROM followers
               WHERE follower_id = ${req.user.id} AND creator_id = ${item.creatorId}
-            ) AS is_following
+            ) AS is_following,
+            (
+              SELECT row_to_json(w)
+              FROM (
+                SELECT
+                  watched_seconds AS "watchedSeconds",
+                  duration_seconds AS "durationSeconds",
+                  last_position_seconds AS "lastPositionSeconds",
+                  progress_percent AS "progressPercent",
+                  completed
+                FROM video_watch_progress
+                WHERE user_id = ${req.user.id} AND content_id = ${item.id}
+                LIMIT 1
+              ) w
+            ) AS watch_progress,
+            ${
+              knownRelatedIds && knownRelatedIds.length > 0
+                ? sql`COALESCE(ARRAY(SELECT l.content_id FROM likes l WHERE l.user_id = ${req.user.id} AND l.content_id = ANY(${sql.raw(`ARRAY[${knownRelatedIds.filter((id) => Number.isInteger(id) && id > 0).join(',')}]::int[]`)})), ARRAY[]::int[])`
+                : sql`NULL::int[]`
+            } AS liked_related_ids
         `),
-        db
-          .select({
-            watchedSeconds: videoWatchProgress.watchedSeconds,
-            durationSeconds: videoWatchProgress.durationSeconds,
-            lastPositionSeconds: videoWatchProgress.lastPositionSeconds,
-            progressPercent: videoWatchProgress.progressPercent,
-            completed: videoWatchProgress.completed,
-          })
-          .from(videoWatchProgress)
-          .where(
-            and(
-              eq(videoWatchProgress.userId, req.user.id),
-              eq(videoWatchProgress.contentId, item.id)
-            )
-          )
-          .limit(1),
-        loadDiscussionAndRelated(),
+        cachedDisc ? Promise.resolve(cachedDisc) : loadDiscussionAndRelated(),
         guaranteedAccess ? loadUnlockedBody() : Promise.resolve(null),
       ]);
+
       const st = (stateResult.rows?.[0] || {}) as Record<string, unknown>;
       hasPurchased = Boolean(st.has_purchased);
       isBookmarked = Boolean(st.is_bookmarked);
       isLiked = Boolean(st.is_liked);
       isFollowingCreator = Boolean(st.is_following);
-      watchProgress = wpRows[0] || null;
+      watchProgress = (st.watch_progress as typeof watchProgress) || null;
       commentRows = discRes.commentRows;
       reviewRows = discRes.reviewRows;
       related = discRes.related;
       bodyContent = preloadedBody;
+
+      const mappedRelated = related.map((r) => ({
+        ...r,
+        coverImageUrl: resolvePublicCoverUrl(r.id, r.coverImageUrl),
+      }));
+
       if (!guaranteedAccess && hasPurchased) {
-        bodyContent = await loadUnlockedBody();
+        if (Array.isArray(st.liked_related_ids)) {
+          const likedSet = new Set((st.liked_related_ids as number[]).map(Number));
+          relatedWithLikes = mappedRelated.map((r) => ({ ...r, isLiked: likedSet.has(r.id) }));
+          bodyContent = await loadUnlockedBody();
+        } else {
+          const [unlocked, hydratedRelated] = await Promise.all([
+            loadUnlockedBody(),
+            attachUserLikeState(mappedRelated, req.user.id),
+          ]);
+          bodyContent = unlocked;
+          relatedWithLikes = hydratedRelated;
+        }
+      } else if (Array.isArray(st.liked_related_ids)) {
+        const likedSet = new Set((st.liked_related_ids as number[]).map(Number));
+        relatedWithLikes = mappedRelated.map((r) => ({ ...r, isLiked: likedSet.has(r.id) }));
+      } else if (mappedRelated.length > 0) {
+        relatedWithLikes = await attachUserLikeState(mappedRelated, req.user.id);
       }
+
+      userStateDbMs = performance.now() - userT0;
     }
 
     const isAuthenticated = Boolean(req.user);
@@ -1029,12 +1159,23 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
 
     const customAuthor = (item.authorName || '').trim();
     const effectiveAuthorName = customAuthor || creatorProfile?.displayName || row.creatorName;
+    const totalMs = performance.now() - reqStart;
 
+    res.setHeader(
+      'Server-Timing',
+      `base;dur=${baseDbMs.toFixed(1)},user;dur=${userStateDbMs.toFixed(1)},total;dur=${totalMs.toFixed(1)}`
+    );
     res.setHeader('Vary', 'Authorization');
     if (!isAuthenticated) {
       res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
     } else {
       res.setHeader('Cache-Control', 'private, no-cache');
+    }
+
+    if (totalMs > 1200) {
+      console.warn(
+        `[catalog:slow-detail] reqId=${requestId} slug=${item.slug} auth=${isAuthenticated} baseMs=${baseDbMs.toFixed(1)} userMs=${userStateDbMs.toFixed(1)} totalMs=${totalMs.toFixed(1)}`
+      );
     }
 
     return res.json({
@@ -1065,7 +1206,7 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
         priceInr: item.priceInr,
         isFree: item.isFree,
         status: item.status,
-        viewsCount: item.viewsCount + 1,
+        viewsCount: item.viewsCount,
         likesCount: item.likesCount,
         purchasesCount: item.purchasesCount,
         avgRating: item.avgRating,
@@ -1097,9 +1238,7 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
       files: safeFiles,
       comments: isAuthenticated ? commentRows : [],
       reviews: isAuthenticated ? reviewRows : [],
-      related: isAuthenticated
-        ? related.map((r) => ({ ...r, coverImageUrl: resolvePublicCoverUrl(r.id, r.coverImageUrl) }))
-        : [],
+      related: isAuthenticated ? relatedWithLikes : [],
       userState: {
         isBookmarked,
         isLiked,
@@ -1108,8 +1247,344 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
       },
     });
   } catch (error) {
-    console.error('Content detail error:', error);
-    return res.status(500).json({ error: 'Unable to load publication details.' });
+    const isTransient = isTransientDbError(error);
+    console.error(
+      `[catalog:detail-error] reqId=${requestId} transient=${isTransient}:`,
+      error instanceof Error ? error.message : error
+    );
+    if (isTransient) {
+      return res.status(503).json({
+        error: 'ScholarPress database is momentarily busy. Please retry.',
+        code: 'DB_UNAVAILABLE',
+        retryable: true,
+        requestId,
+      });
+    }
+    return res.status(500).json({
+      error: 'Unable to load publication details.',
+      code: 'DETAIL_LOAD_FAILED',
+      requestId,
+    });
+  }
+});
+
+// POST /api/catalog/views/start (Begin a server-tracked active viewing session; 5 minutes required to count)
+router.post('/views/start', optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    const contentId = Number(req.body?.contentId);
+    if (!Number.isInteger(contentId) || contentId <= 0) {
+      return res.status(400).json({ error: 'Valid contentId is required.' });
+    }
+
+    const [contentRow] = await db
+      .select({
+        id: contents.id,
+        creatorId: contents.creatorId,
+        status: contents.status,
+        deletedAt: contents.deletedAt,
+        visibility: contents.visibility,
+        viewsCount: contents.viewsCount,
+      })
+      .from(contents)
+      .where(eq(contents.id, contentId))
+      .limit(1);
+
+    if (!contentRow || contentRow.status !== 'approved' || contentRow.deletedAt) {
+      return res.status(404).json({ error: 'Publication not found.' });
+    }
+
+    const isOwner = req.user?.id === contentRow.creatorId;
+    const isAdmin = req.user?.role === 'admin';
+    if (contentRow.visibility === 'private' && !isOwner && !isAdmin) {
+      return res.status(404).json({ error: 'Publication not found.' });
+    }
+    if (contentRow.visibility === 'members' && !req.user && !isOwner && !isAdmin) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+
+    const cookies = parseCookieHeader(req.headers.cookie);
+    const forceNewVisit = req.headers['x-sp-new-visit'] === '1';
+    const existingCookieVisitId = !forceNewVisit ? verifySignedVisitToken(cookies[VISIT_COOKIE_NAME]) : null;
+    const headerVisitRaw = typeof req.headers['x-sp-visit'] === 'string' ? req.headers['x-sp-visit'] : '';
+    const existingHeaderVisitId = !forceNewVisit ? verifySignedVisitToken(headerVisitRaw) : null;
+
+    const visitId = existingCookieVisitId || existingHeaderVisitId || crypto.randomBytes(16).toString('hex');
+    const visitToken = createSignedVisitToken(visitId);
+    setVisitCookieHeader(req, res, visitToken);
+
+    const visitKey = req.user?.id ? `u:${req.user.id}:${visitId}` : `g:${visitId}`;
+
+    const [existingCounted] = await db
+      .select({ id: contentViewSessions.id, activeSeconds: contentViewSessions.activeSeconds })
+      .from(contentViewSessions)
+      .where(
+        and(
+          eq(contentViewSessions.visitKey, visitKey),
+          eq(contentViewSessions.contentId, contentId),
+          eq(contentViewSessions.counted, true)
+        )
+      )
+      .limit(1);
+
+    if (existingCounted) {
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({
+        sessionId: null,
+        sessionToken: null,
+        visitToken,
+        activeSeconds: existingCounted.activeSeconds,
+        alreadyCountedInVisit: true,
+        thresholdSeconds: VIEW_THRESHOLD_SECONDS,
+        viewsCount: contentRow.viewsCount,
+      });
+    }
+
+    const sessionToken = generateViewSessionToken();
+    const sessionTokenHash = hashViewSessionToken(sessionToken);
+    const visitorIdentity = req.user?.id
+      ? `u:${req.user.id}`
+      : `anon:${req.ip || '0.0.0.0'}:${String(req.headers['user-agent'] || '').slice(0, 120)}`;
+    const visitorHash = crypto.createHash('sha256').update(visitorIdentity).digest('hex').slice(0, 24);
+    const { referrerSource, referrerLabel } = resolveReferrerTelemetry(req, req.body?.src);
+
+    const [inserted] = await db
+      .insert(contentViewSessions)
+      .values({
+        sessionTokenHash,
+        contentId,
+        visitKey,
+        userId: req.user?.id ?? null,
+        visitorHash,
+        referrerSource,
+        referrerLabel,
+        activeSeconds: 0,
+        counted: false,
+      })
+      .returning({ id: contentViewSessions.id });
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      sessionId: inserted.id,
+      sessionToken,
+      visitToken,
+      activeSeconds: 0,
+      alreadyCountedInVisit: false,
+      thresholdSeconds: VIEW_THRESHOLD_SECONDS,
+      viewsCount: contentRow.viewsCount,
+    });
+  } catch (error) {
+    console.error('View start error:', error);
+    return res.status(500).json({ error: 'Unable to initialize viewing session.' });
+  }
+});
+
+// POST /api/catalog/views/ping (Server-validated active engagement ping; counts view ONLY once >= 300s active & wall-clock)
+router.post('/views/ping', optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    const sessionId = Number(req.body?.sessionId);
+    const rawSessionToken = typeof req.body?.sessionToken === 'string' ? req.body.sessionToken.trim() : '';
+    if (!Number.isInteger(sessionId) || sessionId <= 0 || rawSessionToken.length < 16) {
+      return res.status(400).json({ error: 'Invalid view session parameters.' });
+    }
+
+    const isVisible = req.body?.isVisible === true;
+    const isActive = req.body?.isActive === true;
+    const rawDelta = Math.max(0, Math.min(35, Math.floor(Number(req.body?.activeDeltaSec || 0))));
+
+    const [sessionRow] = await db
+      .select()
+      .from(contentViewSessions)
+      .where(eq(contentViewSessions.id, sessionId))
+      .limit(1);
+
+    if (!sessionRow) {
+      return res.status(404).json({ error: 'View session not found.' });
+    }
+
+    const expectedHashBuf = Buffer.from(sessionRow.sessionTokenHash, 'hex');
+    const providedHashBuf = Buffer.from(hashViewSessionToken(rawSessionToken), 'hex');
+    if (
+      expectedHashBuf.length !== providedHashBuf.length ||
+      !crypto.timingSafeEqual(expectedHashBuf, providedHashBuf)
+    ) {
+      return res.status(403).json({ error: 'Invalid view session token.' });
+    }
+
+    if (sessionRow.userId !== null && req.user && sessionRow.userId !== req.user.id) {
+      return res.status(403).json({ error: 'Session user mismatch.' });
+    }
+
+    if (sessionRow.counted) {
+      const [cRow] = await db
+        .select({ viewsCount: contents.viewsCount })
+        .from(contents)
+        .where(eq(contents.id, sessionRow.contentId))
+        .limit(1);
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({
+        activeSeconds: sessionRow.activeSeconds,
+        counted: true,
+        justCounted: false,
+        alreadyCountedInVisit: true,
+        thresholdSeconds: VIEW_THRESHOLD_SECONDS,
+        viewsCount: cRow?.viewsCount ?? 0,
+      });
+    }
+
+    const now = new Date();
+    const lastPingMs = new Date(sessionRow.lastPingAt).getTime();
+    const startedMs = new Date(sessionRow.startedAt).getTime();
+    const wallSinceLastSec = Math.max(0, (now.getTime() - lastPingMs) / 1000);
+    const totalWallSinceStartSec = Math.max(0, (now.getTime() - startedMs) / 1000);
+
+    let acceptedDelta = 0;
+    if (isVisible && isActive && rawDelta > 0) {
+      const serverAllowedSinceLast = Math.min(35, Math.floor(wallSinceLastSec) + 1);
+      acceptedDelta = Math.min(rawDelta, serverAllowedSinceLast);
+    }
+
+    // Mathematical anti-spoof cap: cumulative activeSeconds can never exceed real wall-clock time since startedAt
+    const maxPossibleActive = Math.floor(totalWallSinceStartSec);
+    const newActiveSeconds = Math.max(
+      sessionRow.activeSeconds,
+      Math.min(maxPossibleActive, sessionRow.activeSeconds + acceptedDelta)
+    );
+
+    const qualifiesForView =
+      newActiveSeconds >= VIEW_THRESHOLD_SECONDS &&
+      totalWallSinceStartSec >= VIEW_THRESHOLD_SECONDS - 2;
+
+    if (!qualifiesForView) {
+      await db
+        .update(contentViewSessions)
+        .set({
+          activeSeconds: newActiveSeconds,
+          lastPingAt: now,
+        })
+        .where(and(eq(contentViewSessions.id, sessionId), eq(contentViewSessions.counted, false)));
+
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({
+        activeSeconds: newActiveSeconds,
+        counted: false,
+        justCounted: false,
+        alreadyCountedInVisit: false,
+        thresholdSeconds: VIEW_THRESHOLD_SECONDS,
+      });
+    }
+
+    const txOutcome = await db.transaction(async (tx) => {
+      const [alreadyInVisit] = await tx
+        .select({ id: contentViewSessions.id })
+        .from(contentViewSessions)
+        .where(
+          and(
+            eq(contentViewSessions.visitKey, sessionRow.visitKey),
+            eq(contentViewSessions.contentId, sessionRow.contentId),
+            eq(contentViewSessions.counted, true)
+          )
+        )
+        .limit(1);
+
+      if (alreadyInVisit) {
+        await tx
+          .update(contentViewSessions)
+          .set({ activeSeconds: newActiveSeconds, lastPingAt: now })
+          .where(eq(contentViewSessions.id, sessionId));
+        const [cRow] = await tx
+          .select({ viewsCount: contents.viewsCount })
+          .from(contents)
+          .where(eq(contents.id, sessionRow.contentId))
+          .limit(1);
+        return {
+          counted: true,
+          justCounted: false,
+          alreadyCountedInVisit: true,
+          viewsCount: cRow?.viewsCount ?? 0,
+        };
+      }
+
+      try {
+        const marked = await tx
+          .update(contentViewSessions)
+          .set({
+            activeSeconds: newActiveSeconds,
+            lastPingAt: now,
+            counted: true,
+            countedAt: now,
+          })
+          .where(and(eq(contentViewSessions.id, sessionId), eq(contentViewSessions.counted, false)))
+          .returning({ id: contentViewSessions.id });
+
+        if (marked.length === 0) {
+          const [cRow] = await tx
+            .select({ viewsCount: contents.viewsCount })
+            .from(contents)
+            .where(eq(contents.id, sessionRow.contentId))
+            .limit(1);
+          return {
+            counted: true,
+            justCounted: false,
+            alreadyCountedInVisit: true,
+            viewsCount: cRow?.viewsCount ?? 0,
+          };
+        }
+
+        const [updatedContent] = await tx
+          .update(contents)
+          .set({ viewsCount: sql`${contents.viewsCount} + 1` })
+          .where(eq(contents.id, sessionRow.contentId))
+          .returning({ viewsCount: contents.viewsCount });
+
+        await tx.insert(contentViewEvents).values({
+          contentId: sessionRow.contentId,
+          userId: sessionRow.userId,
+          visitorHash: sessionRow.visitorHash,
+          referrerSource: sessionRow.referrerSource,
+          referrerLabel: sessionRow.referrerLabel,
+        });
+
+        return {
+          counted: true,
+          justCounted: true,
+          alreadyCountedInVisit: false,
+          viewsCount: updatedContent?.viewsCount ?? 0,
+        };
+      } catch (err: unknown) {
+        const pgCode = (err as { code?: string })?.code;
+        if (pgCode === '23505') {
+          const [cRow] = await tx
+            .select({ viewsCount: contents.viewsCount })
+            .from(contents)
+            .where(eq(contents.id, sessionRow.contentId))
+            .limit(1);
+          return {
+            counted: true,
+            justCounted: false,
+            alreadyCountedInVisit: true,
+            viewsCount: cRow?.viewsCount ?? 0,
+          };
+        }
+        throw err;
+      }
+    });
+
+    if (txOutcome.justCounted) {
+      invalidateCatalogCache();
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      activeSeconds: newActiveSeconds,
+      counted: txOutcome.counted,
+      justCounted: txOutcome.justCounted,
+      alreadyCountedInVisit: txOutcome.alreadyCountedInVisit,
+      thresholdSeconds: VIEW_THRESHOLD_SECONDS,
+      viewsCount: txOutcome.viewsCount,
+    });
+  } catch (error) {
+    console.error('View ping error:', error);
+    return res.status(500).json({ error: 'Unable to update viewing session.' });
   }
 });
 
@@ -1308,8 +1783,21 @@ router.get('/files/:fileId', optionalAuth, async (req: AuthRequest, res) => {
 
     return res.sendFile(deliverPath);
   } catch (error) {
-    console.error('Protected file access error:', error);
-    return res.status(500).json({ error: 'Unable to deliver requested file.' });
+    const requestId = req.requestId || '';
+    const isTransient = isTransientDbError(error);
+    console.error(
+      `[catalog:file-error] reqId=${requestId} transient=${isTransient}:`,
+      error instanceof Error ? error.message : error
+    );
+    if (isTransient) {
+      return res.status(503).json({
+        error: 'Storage or database service is temporarily busy. Please retry.',
+        code: 'STORAGE_OR_DB_UNAVAILABLE',
+        retryable: true,
+        requestId,
+      });
+    }
+    return res.status(500).json({ error: 'Unable to deliver requested file.', requestId });
   }
 });
 
@@ -1467,7 +1955,14 @@ router.get('/covers/:id', optionalAuth, async (req: AuthRequest, res) => {
     );
     return res.sendFile(variant.filePath);
   } catch (error) {
-    console.error('Cover image delivery error:', error);
+    const isTransient = isTransientDbError(error);
+    console.error(
+      `[catalog:cover-error] reqId=${req.requestId || ''} transient=${isTransient}:`,
+      error instanceof Error ? error.message : error
+    );
+    if (isTransient) {
+      return res.status(503).json({ error: 'Cover service temporarily busy.', retryable: true });
+    }
     return res.status(404).json({ error: 'Cover image unavailable.' });
   }
 });
@@ -1614,7 +2109,14 @@ router.get('/avatars/:id', async (req, res) => {
     );
     return res.sendFile(variant.filePath);
   } catch (error) {
-    console.error('Avatar delivery error:', error);
+    const isTransient = isTransientDbError(error);
+    console.error(
+      `[catalog:avatar-error] transient=${isTransient}:`,
+      error instanceof Error ? error.message : error
+    );
+    if (isTransient) {
+      return res.status(503).json({ error: 'Avatar service temporarily busy.', retryable: true });
+    }
     return res.status(404).json({ error: 'Avatar unavailable.' });
   }
 });
@@ -1715,6 +2217,7 @@ router.get('/creators/:id', optionalAuth, async (req: AuthRequest, res) => {
           reviewsCount: contents.reviewsCount,
           readingTimeMins: contents.readingTimeMins,
           publishedAt: contents.publishedAt,
+          createdAt: contents.createdAt,
           categoryName: categories.name,
         })
         .from(contents)
@@ -1744,16 +2247,20 @@ router.get('/creators/:id', optionalAuth, async (req: AuthRequest, res) => {
     }
 
     const fallbackName = creator.displayName || creator.name;
-    const enrichedWorks = works.map((w) => ({
-      ...w,
-      shortDescription:
-        w.shortDescription && w.shortDescription.length > 280
-          ? `${w.shortDescription.slice(0, 277)}...`
-          : w.shortDescription,
-      coverImageUrl: resolvePublicCoverUrl(w.id, w.coverImageUrl),
-      creatorName: (w.authorName || '').trim() || fallbackName,
-    }));
+    const enrichedWorks = await attachUserLikeState(
+      works.map((w) => ({
+        ...w,
+        shortDescription:
+          w.shortDescription && w.shortDescription.length > 280
+            ? `${w.shortDescription.slice(0, 277)}...`
+            : w.shortDescription,
+        coverImageUrl: resolvePublicCoverUrl(w.id, w.coverImageUrl),
+        creatorName: (w.authorName || '').trim() || fallbackName,
+      })),
+      req.user?.id
+    );
 
+    res.setHeader('Vary', 'Authorization');
     res.setHeader(
       'Cache-Control',
       req.user ? 'private, no-cache' : 'public, max-age=20, stale-while-revalidate=60'

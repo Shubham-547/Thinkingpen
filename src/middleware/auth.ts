@@ -10,6 +10,7 @@ export type DbUser = typeof users.$inferSelect;
 
 export interface AuthRequest extends Request {
   user?: DbUser;
+  requestId?: string;
 }
 
 // Single immutable Primary Super Admin — can only be changed directly in source code.

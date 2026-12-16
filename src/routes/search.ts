@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { and, desc, eq, isNull } from 'drizzle-orm';
-import { db } from '../db/index.ts';
+import { db, isTransientDbError } from '../db/index.ts';
 import {
   contents,
   recommendationEvents,
@@ -10,6 +10,7 @@ import {
 } from '../db/schema.ts';
 import { getOrCompute } from '../lib/cache.ts';
 import { isGeminiEmbeddingsConfigured } from '../lib/embeddings.ts';
+import { attachUserLikeState, getUserLikedContentIds } from '../lib/likes-helper.ts';
 import {
   getContinueWatching,
   getHomePersonalizedRecommendations,
@@ -115,9 +116,15 @@ searchRouter.get('/', optionalAuth, async (req: AuthRequest, res) => {
       });
     }
 
+    const hydratedItems = Array.isArray(searchRes.items)
+      ? await attachUserLikeState(searchRes.items, req.user?.id)
+      : [];
+
+    res.setHeader('Vary', 'Authorization');
     res.setHeader('Cache-Control', 'private, max-age=10');
     return res.json({
       ...searchRes,
+      items: hydratedItems,
       historyEntryId,
       externalVideos: externalRes.items,
       features: {
@@ -264,11 +271,21 @@ discoveryRouter.get('/videos/:id/related', optionalAuth, async (req: AuthRequest
     const buildPayload = async (userId?: number) => {
       const item = await getOrCompute(`catalog:related_src:${contentId}`, 45_000, resolveApprovedSource);
       if (!item) return null;
+      const boundedExternal = includeExternal
+        ? Promise.race([
+            searchExternalEducationalVideos(item.title, 4).catch(() => ({
+              enabled: true,
+              items: [],
+            })),
+            new Promise<{ enabled: boolean; items: [] }>((resolve) =>
+              setTimeout(() => resolve({ enabled: true, items: [] }), 1800)
+            ),
+          ])
+        : Promise.resolve({ enabled: isYouTubeDiscoveryConfigured(), items: [] });
+
       const [recs, externalRes] = await Promise.all([
         getVideoRecommendations(contentId, userId),
-        includeExternal
-          ? searchExternalEducationalVideos(item.title, 4)
-          : Promise.resolve({ enabled: isYouTubeDiscoveryConfigured(), items: [] }),
+        boundedExternal,
       ]);
       return {
         ...recs,
@@ -289,15 +306,53 @@ discoveryRouter.get('/videos/:id/related', optionalAuth, async (req: AuthRequest
       return res.status(404).json({ error: 'Content not found.' });
     }
 
+    const allRecIds: number[] = [];
+    for (const arr of [
+      payload.continueLearning,
+      payload.moreOnChapter,
+      payload.nextLearningStep,
+      payload.otherTeachers,
+      payload.relatedVideos,
+      payload.recommendedForYou,
+    ]) {
+      if (Array.isArray(arr)) {
+        for (const it of arr) allRecIds.push(it.id);
+      }
+    }
+    const likedRecIds = await getUserLikedContentIds(req.user?.id, allRecIds);
+    const mapLiked = <T extends { id: number }>(arr?: T[]) =>
+      Array.isArray(arr) ? arr.map((it) => ({ ...it, isLiked: likedRecIds.has(it.id) })) : [];
+
     res.setHeader('Vary', 'Authorization');
     res.setHeader(
       'Cache-Control',
-      req.user ? 'private, max-age=15' : 'public, max-age=30, stale-while-revalidate=60'
+      req.user ? 'private, no-cache' : 'public, max-age=30, stale-while-revalidate=60'
     );
-    return res.json(payload);
+    return res.json({
+      ...payload,
+      continueLearning: mapLiked(payload.continueLearning),
+      moreOnChapter: mapLiked(payload.moreOnChapter),
+      nextLearningStep: mapLiked(payload.nextLearningStep),
+      otherTeachers: mapLiked(payload.otherTeachers),
+      relatedVideos: mapLiked(payload.relatedVideos),
+      recommendedForYou: mapLiked(payload.recommendedForYou),
+    });
   } catch (error) {
-    console.error('Related videos error:', error);
-    return res.status(500).json({ error: 'Unable to load related educational videos.' });
+    const requestId = req.requestId || '';
+    const isTransient = isTransientDbError(error);
+    console.error(
+      `[search:related-error] reqId=${requestId} transient=${isTransient}:`,
+      error instanceof Error ? error.message : error
+    );
+    if (isTransient) {
+      return res.status(503).json({
+        error: 'Recommendations are temporarily busy. Please retry.',
+        code: 'DB_UNAVAILABLE',
+        retryable: true,
+        requestId,
+      });
+    }
+    return res.status(500).json({ error: 'Unable to load related educational videos.', requestId });
   }
 });
 
@@ -310,11 +365,17 @@ discoveryRouter.get('/recommendations', optionalAuth, async (req: AuthRequest, r
       req.user?.id ? getContinueWatching(req.user.id, 4) : Promise.resolve([]),
     ]);
 
-    res.setHeader('Cache-Control', 'private, max-age=15');
+    const likedSet = await getUserLikedContentIds(req.user?.id, [
+      ...homeRecs.items.map((i) => i.id),
+      ...continueWatching.map((i) => i.id),
+    ]);
+
+    res.setHeader('Vary', 'Authorization');
+    res.setHeader('Cache-Control', req.user ? 'private, no-cache' : 'private, max-age=15');
     return res.json({
       personalized: homeRecs.personalized,
-      items: homeRecs.items,
-      continueWatching,
+      items: homeRecs.items.map((i) => ({ ...i, isLiked: likedSet.has(i.id) })),
+      continueWatching: continueWatching.map((i) => ({ ...i, isLiked: likedSet.has(i.id) })),
     });
   } catch (error) {
     console.error('Home recommendations error:', error);
@@ -327,7 +388,8 @@ discoveryRouter.get('/continue-watching', requireAuth, async (req: AuthRequest, 
   try {
     const limit = Math.min(12, Math.max(1, Number(req.query.limit || 6)));
     const items = await getContinueWatching(req.user!.id, limit);
-    return res.json({ items });
+    const hydrated = await attachUserLikeState(items, req.user!.id);
+    return res.json({ items: hydrated });
   } catch (error) {
     console.error('Continue watching error:', error);
     return res.status(500).json({ error: 'Unable to load continue watching list.' });

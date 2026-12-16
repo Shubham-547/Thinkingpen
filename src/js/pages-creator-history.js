@@ -489,7 +489,7 @@ export function renderCreatorHistoryHtml(payload) {
               value="${esc(historyPageState.q)}"
               placeholder="Search content..."
               autocomplete="off"
-              class="w-full min-h-[42px] pl-10 pr-9 py-2 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-[#5a1fd8] dark:focus:border-sky-400"
+              class="w-full min-h-[42px] pl-10 pr-9 py-2 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 placeholder:text-slate-800 dark:placeholder:text-slate-300 focus:outline-none focus:border-[#5a1fd8] dark:focus:border-sky-400"
             />
             <button
               type="button"

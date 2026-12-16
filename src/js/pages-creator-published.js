@@ -161,7 +161,7 @@ export function renderPublishedContentSectionHtml(payload) {
             id="pub-search-input"
             value="${esc(publishedListState.q)}"
             placeholder="Search published content by title, subject, category, or tags..."
-            class="w-full min-h-[44px] pl-10 pr-10 py-2 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-[#0F2547] dark:focus:border-sky-400"
+            class="w-full min-h-[44px] pl-10 pr-10 py-2 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 placeholder:text-slate-800 dark:placeholder:text-slate-300 focus:outline-none focus:border-[#0F2547] dark:focus:border-sky-400"
           />
           ${
             publishedListState.q

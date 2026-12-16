@@ -17,6 +17,7 @@ import {
   users,
 } from '../db/schema.ts';
 import { invalidateCatalogCache } from '../lib/cache.ts';
+import { getUserLikedContentIds } from '../lib/likes-helper.ts';
 import { resolvePublicCoverUrl } from '../lib/media.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
 
@@ -75,19 +76,22 @@ router.post('/likes/:contentId', requireAuth, async (req: AuthRequest, res) => {
         .returning({ id: likes.id });
 
       if (deleted.length > 0) {
-        await tx
+        const [updated] = await tx
           .update(contents)
           .set({ likesCount: sql`GREATEST(0, ${contents.likesCount} - 1)` })
-          .where(eq(contents.id, contentId));
-        return { liked: false, found: true };
+          .where(eq(contents.id, contentId))
+          .returning({ likesCount: contents.likesCount });
+        return { liked: false, found: true, likesCount: Number(updated?.likesCount ?? 0) };
       }
 
       const [contentExists] = await tx
-        .select({ id: contents.id })
+        .select({ id: contents.id, likesCount: contents.likesCount, deletedAt: contents.deletedAt })
         .from(contents)
         .where(eq(contents.id, contentId))
         .limit(1);
-      if (!contentExists) return { liked: false, found: false };
+      if (!contentExists || contentExists.deletedAt) {
+        return { liked: false, found: false, likesCount: 0 };
+      }
 
       const inserted = await tx
         .insert(likes)
@@ -96,17 +100,19 @@ router.post('/likes/:contentId', requireAuth, async (req: AuthRequest, res) => {
         .returning({ id: likes.id });
 
       if (inserted.length > 0) {
-        await tx
+        const [updated] = await tx
           .update(contents)
           .set({ likesCount: sql`${contents.likesCount} + 1` })
-          .where(eq(contents.id, contentId));
+          .where(eq(contents.id, contentId))
+          .returning({ likesCount: contents.likesCount });
+        return { liked: true, found: true, likesCount: Number(updated?.likesCount ?? 0) };
       }
-      return { liked: true, found: true };
+      return { liked: true, found: true, likesCount: Number(contentExists.likesCount ?? 0) };
     });
 
     if (!result.found) return res.status(404).json({ error: 'Publication not found.' });
     invalidateCatalogCache();
-    return res.json({ liked: result.liked });
+    return res.json({ liked: result.liked, likesCount: result.likesCount });
   } catch (error) {
     console.error('Like toggle error:', error);
     return res.status(500).json({ error: 'Unable to update like.' });
@@ -472,7 +478,11 @@ router.get('/user-dashboard', requireAuth, async (req: AuthRequest, res) => {
             contentType: contents.contentType,
             priceInr: contents.priceInr,
             isFree: contents.isFree,
+            viewsCount: contents.viewsCount,
+            likesCount: contents.likesCount,
             avgRating: contents.avgRating,
+            publishedAt: contents.publishedAt,
+            createdAt: contents.createdAt,
             categoryName: categories.name,
             creatorName: users.name,
           })
@@ -527,6 +537,11 @@ router.get('/user-dashboard', requireAuth, async (req: AuthRequest, res) => {
           .limit(100),
       ]);
 
+    const likedBookmarkedIds = await getUserLikedContentIds(
+      userId,
+      bookmarkedItems.map((b) => b.contentId)
+    );
+
     return res.json({
       purchases: purchasedItems.map((p) => ({
         ...p,
@@ -535,6 +550,7 @@ router.get('/user-dashboard', requireAuth, async (req: AuthRequest, res) => {
       bookmarks: bookmarkedItems.map((b) => ({
         ...b,
         coverImageUrl: resolvePublicCoverUrl(b.contentId, b.coverImageUrl),
+        isLiked: likedBookmarkedIds.has(b.contentId),
       })),
       following: followingCreators,
       notifications: userNotifications,

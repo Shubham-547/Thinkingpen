@@ -3,6 +3,7 @@ import {
   apiFetch,
   esc,
   getCurrentUrlKey,
+  invalidateClientCache,
   loadGlobalCatalogMeta,
   loadStoredSessionToken,
   logoutAll,
@@ -14,6 +15,7 @@ import {
   showToast,
   store,
   subscribeStore,
+  syncContentLikeStateInDom,
   updatePageSeo,
 } from './js/api.js';
 import {
@@ -32,16 +34,41 @@ let loadedAuthMod = null;
 let loadedLoginMod = null;
 let loadedTrackerMod = null;
 let trackerPromise = null;
+
+async function importChunkWithRetry(loader) {
+  try {
+    return await loader();
+  } catch (firstErr) {
+    await new Promise((r) => setTimeout(r, 250));
+    try {
+      return await loader();
+    } catch {
+      const err = new Error('A page module could not be downloaded. Please retry or reload.');
+      err.cause = firstErr;
+      err.code = 'CHUNK_LOAD_FAILED';
+      throw err;
+    }
+  }
+}
+
 const loadPublicPages = () =>
-  loadedPublicMod ? Promise.resolve(loadedPublicMod) : import('./js/pages-public.js').then((m) => (loadedPublicMod = m));
+  loadedPublicMod
+    ? Promise.resolve(loadedPublicMod)
+    : importChunkWithRetry(() => import('./js/pages-public.js')).then((m) => (loadedPublicMod = m));
 const loadReaderPages = () =>
-  loadedReaderMod ? Promise.resolve(loadedReaderMod) : import('./js/pages-reader.js').then((m) => (loadedReaderMod = m));
+  loadedReaderMod
+    ? Promise.resolve(loadedReaderMod)
+    : importChunkWithRetry(() => import('./js/pages-reader.js')).then((m) => (loadedReaderMod = m));
 const loadAuthUserPages = () =>
-  loadedAuthMod ? Promise.resolve(loadedAuthMod) : import('./js/pages-auth-user.js').then((m) => (loadedAuthMod = m));
+  loadedAuthMod
+    ? Promise.resolve(loadedAuthMod)
+    : importChunkWithRetry(() => import('./js/pages-auth-user.js')).then((m) => (loadedAuthMod = m));
 const loadLoginPages = () =>
-  loadedLoginMod ? Promise.resolve(loadedLoginMod) : import('./js/page-login.js').then((m) => (loadedLoginMod = m));
-const loadCreatorPages = () => import('./js/pages-creator.js');
-const loadAdminPages = () => import('./js/pages-admin.js');
+  loadedLoginMod
+    ? Promise.resolve(loadedLoginMod)
+    : importChunkWithRetry(() => import('./js/page-login.js')).then((m) => (loadedLoginMod = m));
+const loadCreatorPages = () => importChunkWithRetry(() => import('./js/pages-creator.js'));
+const loadAdminPages = () => importChunkWithRetry(() => import('./js/pages-admin.js'));
 
 function ensureTrackerStarted() {
   if (!store.user) return null;
@@ -99,6 +126,125 @@ let activePasswordResetToken = '';
 let headerSearchCleanup = null;
 let lastHeaderSignature = '';
 let globalNavInitialized = false;
+
+// ===== REAL BROWSER WEB VITALS & SPA TRANSITION TELEMETRY =====
+let hasCompletedInitialRouteRender = false;
+const spaTelemetryCooldowns = new Map();
+
+function postTelemetryVitals(payload) {
+  try {
+    const body = JSON.stringify(payload);
+    if (navigator.sendBeacon) {
+      const blob = new Blob([body], { type: 'application/json' });
+      navigator.sendBeacon('/api/telemetry/vitals', blob);
+      return;
+    }
+    fetch('/api/telemetry/vitals', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      keepalive: true,
+    }).catch(() => {});
+  } catch {}
+}
+
+function initHardLoadWebVitals() {
+  if (typeof window === 'undefined' || typeof PerformanceObserver === 'undefined') return;
+  const hardLoadRoute = getRoutePath();
+  let fcpMs = null;
+  let lcpMs = null;
+  const interactionMaxById = new Map();
+  let sent = false;
+
+  const observeType = (type, cb) => {
+    try {
+      if (
+        Array.isArray(PerformanceObserver.supportedEntryTypes) &&
+        !PerformanceObserver.supportedEntryTypes.includes(type)
+      ) {
+        return null;
+      }
+      const obs = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) cb(entry);
+      });
+      obs.observe(type === 'event' ? { type, buffered: true, durationThreshold: 40 } : { type, buffered: true });
+      return obs;
+    } catch {
+      return null;
+    }
+  };
+
+  const paintObs = observeType('paint', (entry) => {
+    if (entry.name === 'first-contentful-paint') {
+      fcpMs = Math.round(entry.startTime);
+    }
+  });
+  const lcpObs = observeType('largest-contentful-paint', (entry) => {
+    lcpMs = Math.round(entry.startTime);
+  });
+  const eventObs = observeType('event', (entry) => {
+    const id = entry.interactionId;
+    if (!id || id <= 0) return;
+    const prev = interactionMaxById.get(id) || 0;
+    if (entry.duration > prev) {
+      interactionMaxById.set(id, entry.duration);
+    }
+  });
+
+  const computeLifecycleInp = () => {
+    if (interactionMaxById.size === 0) return null;
+    const values = Array.from(interactionMaxById.values()).sort((a, b) => b - a);
+    const idx = Math.min(values.length - 1, Math.floor(values.length * 0.02));
+    return Math.round(values[idx]);
+  };
+
+  const flushHardLoadVitals = () => {
+    if (sent) return;
+    sent = true;
+    try {
+      paintObs?.disconnect();
+      lcpObs?.disconnect();
+      eventObs?.disconnect();
+    } catch {}
+
+    const nav = performance.getEntriesByType?.('navigation')?.[0];
+    const ttfbMs =
+      nav && nav.responseStart > 0 && nav.requestStart >= 0
+        ? Math.round(Math.max(0, nav.responseStart - nav.requestStart))
+        : null;
+    const loadMs =
+      nav && nav.loadEventEnd > 0 && nav.fetchStart >= 0
+        ? Math.round(Math.max(0, nav.loadEventEnd - nav.fetchStart))
+        : null;
+
+    postTelemetryVitals({
+      type: 'hard_load',
+      route: hardLoadRoute,
+      ttfbMs,
+      fcpMs,
+      lcpMs,
+      inpMs: computeLifecycleInp(),
+      loadMs,
+    });
+  };
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushHardLoadVitals();
+  });
+  window.addEventListener('pagehide', flushHardLoadVitals, { once: true });
+}
+
+function reportSpaTransition(routePath, renderMs) {
+  const now = Date.now();
+  const prev = spaTelemetryCooldowns.get(routePath) || 0;
+  if (now - prev < 5000) return;
+  spaTelemetryCooldowns.set(routePath, now);
+  postTelemetryVitals({
+    type: 'spa_transition',
+    route: routePath,
+    spaRenderMs: Math.max(0, Math.round(renderMs)),
+  });
+}
 
 function captureAndScrubPasswordResetToken() {
   const pathName = window.location.pathname;
@@ -407,7 +553,7 @@ function renderHeaderHtml() {
         <!-- Right Zone: Desktop Compact Search + Auth / User Controls -->
         <div class="flex items-center gap-1.5 sm:gap-2 xl:gap-2.5 shrink-0">
           <form id="header-search-form" role="search" class="hidden xl:flex items-center bg-white dark:bg-[#111A2E] rounded-full h-10 2xl:h-11 xl:w-44 2xl:w-56 pl-3.5 2xl:pl-4 pr-2 2xl:pr-3 border border-indigo-100 dark:border-slate-700 shadow-[0_3px_10px_rgba(80,80,160,0.08)] dark:shadow-none shrink-0">
-            <input type="search" id="header-search-input" aria-label="Search notes, lectures, and resources" placeholder="Search notes, lectures..." class="flex-1 min-w-0 bg-transparent border-0 outline-none text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-600 dark:placeholder:text-slate-400" />
+            <input type="search" id="header-search-input" aria-label="Search notes, lectures, and resources" placeholder="Search notes, lectures..." class="flex-1 min-w-0 bg-transparent border-0 outline-none text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-800 dark:placeholder:text-slate-300" />
             <button type="submit" aria-label="Search" class="min-w-[34px] min-h-[34px] flex items-center justify-center text-slate-700 dark:text-slate-300 hover:text-[#5a1fd8] shrink-0">
               <svg class="w-4 h-4" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
             </button>
@@ -514,45 +660,45 @@ function renderMobileBottomNavHtml() {
 function renderFooterHtml() {
   return `
     <footer class="mt-auto bg-white dark:bg-[#0F172A] border-t border-slate-200 dark:border-slate-800 pb-16 md:pb-0">
-      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-7 sm:py-9">
         <div class="grid grid-cols-2 md:grid-cols-4 gap-6 sm:gap-8 text-sm">
           <div class="col-span-2 md:col-span-1">
             <a href="/" class="font-display text-xl font-bold text-[#0f0f4d] dark:text-white">ScholarPress</a>
-            <p class="text-xs text-slate-600 dark:text-slate-400 mt-2.5 leading-relaxed">
+            <p class="text-xs text-slate-600 dark:text-slate-400 mt-2 leading-relaxed">
               An open-access and monetized educational publishing marketplace for study notes, PDFs, research papers, lectures, poems, and stories.
             </p>
           </div>
           <div>
-            <div class="text-xs font-semibold text-slate-900 dark:text-white mb-2.5">Library</div>
-            <ul class="space-y-1 text-xs text-slate-600 dark:text-slate-400">
-              <li><a href="/explore" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Explore All Content</a></li>
-              <li><a href="/notes" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Educational Notes</a></li>
-              <li><a href="/pdf-library" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">PDF Library</a></li>
-              <li><a href="/articles" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Articles &amp; Papers</a></li>
-              <li><a href="/videos" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Video Lectures</a></li>
-              <li><a href="/poems-stories" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Poems &amp; Stories</a></li>
+            <div class="text-xs font-semibold text-slate-900 dark:text-white mb-2">Library</div>
+            <ul class="space-y-0.5 text-xs text-slate-600 dark:text-slate-400">
+              <li><a href="/explore" class="inline-flex items-center min-h-[28px] py-0.5 leading-snug hover:text-[#5a1fd8] dark:hover:text-white">Explore All Content</a></li>
+              <li><a href="/notes" class="inline-flex items-center min-h-[28px] py-0.5 leading-snug hover:text-[#5a1fd8] dark:hover:text-white">Educational Notes</a></li>
+              <li><a href="/pdf-library" class="inline-flex items-center min-h-[28px] py-0.5 leading-snug hover:text-[#5a1fd8] dark:hover:text-white">PDF Library</a></li>
+              <li><a href="/articles" class="inline-flex items-center min-h-[28px] py-0.5 leading-snug hover:text-[#5a1fd8] dark:hover:text-white">Articles &amp; Papers</a></li>
+              <li><a href="/videos" class="inline-flex items-center min-h-[28px] py-0.5 leading-snug hover:text-[#5a1fd8] dark:hover:text-white">Video Lectures</a></li>
+              <li><a href="/poems-stories" class="inline-flex items-center min-h-[28px] py-0.5 leading-snug hover:text-[#5a1fd8] dark:hover:text-white">Poems &amp; Stories</a></li>
             </ul>
           </div>
           <div>
-            <div class="text-xs font-semibold text-slate-900 dark:text-white mb-2.5">Publishing</div>
-            <ul class="space-y-1 text-xs text-slate-600 dark:text-slate-400">
-              <li><a href="#/become-creator" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Become a Creator</a></li>
-              <li><a href="/creators" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Creator Directory</a></li>
-              <li><a href="/categories" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Categories &amp; Subjects</a></li>
-              <li><a href="/about" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">About Us</a></li>
-              <li><a href="/contact" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Contact Editorial Desk</a></li>
+            <div class="text-xs font-semibold text-slate-900 dark:text-white mb-2">Publishing</div>
+            <ul class="space-y-0.5 text-xs text-slate-600 dark:text-slate-400">
+              <li><a href="#/become-creator" class="inline-flex items-center min-h-[28px] py-0.5 leading-snug hover:text-[#5a1fd8] dark:hover:text-white">Become a Creator</a></li>
+              <li><a href="/creators" class="inline-flex items-center min-h-[28px] py-0.5 leading-snug hover:text-[#5a1fd8] dark:hover:text-white">Creator Directory</a></li>
+              <li><a href="/categories" class="inline-flex items-center min-h-[28px] py-0.5 leading-snug hover:text-[#5a1fd8] dark:hover:text-white">Categories &amp; Subjects</a></li>
+              <li><a href="/about" class="inline-flex items-center min-h-[28px] py-0.5 leading-snug hover:text-[#5a1fd8] dark:hover:text-white">About Us</a></li>
+              <li><a href="/contact" class="inline-flex items-center min-h-[28px] py-0.5 leading-snug hover:text-[#5a1fd8] dark:hover:text-white">Contact Editorial Desk</a></li>
             </ul>
           </div>
           <div class="col-span-2 sm:col-span-1">
-            <div class="text-xs font-semibold text-slate-900 dark:text-white mb-2.5">Policies &amp; Safeguards</div>
-            <ul class="space-y-1 text-xs text-slate-600 dark:text-slate-400">
-              <li><a href="/terms" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Terms &amp; Creator Agreement</a></li>
-              <li><a href="/privacy" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Privacy Policy</a></li>
-              <li><a href="/copyright" class="inline-flex items-center min-h-[36px] py-1 hover:text-[#5a1fd8] dark:hover:text-white">Copyright &amp; Refund Policy</a></li>
+            <div class="text-xs font-semibold text-slate-900 dark:text-white mb-2">Policies &amp; Safeguards</div>
+            <ul class="space-y-0.5 text-xs text-slate-600 dark:text-slate-400">
+              <li><a href="/terms" class="inline-flex items-center min-h-[28px] py-0.5 leading-snug hover:text-[#5a1fd8] dark:hover:text-white">Terms &amp; Creator Agreement</a></li>
+              <li><a href="/privacy" class="inline-flex items-center min-h-[28px] py-0.5 leading-snug hover:text-[#5a1fd8] dark:hover:text-white">Privacy Policy</a></li>
+              <li><a href="/copyright" class="inline-flex items-center min-h-[28px] py-0.5 leading-snug hover:text-[#5a1fd8] dark:hover:text-white">Copyright &amp; Refund Policy</a></li>
             </ul>
           </div>
         </div>
-        <div class="mt-7 pt-5 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400 text-center sm:text-left">
+        <div class="mt-6 pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400 text-center sm:text-left">
           <span>© ${new Date().getFullYear()} ScholarPress Publishing Platform. All rights reserved.</span>
           <span>INR Payments powered by modular Razorpay architecture</span>
         </div>
@@ -859,6 +1005,7 @@ function wireHeaderEvents() {
 }
 
 let routeSeq = 0;
+let activeRouteAbortController = null;
 
 function syncRouteSeoMeta(path) {
   const routeSeoMap = {
@@ -1026,7 +1173,16 @@ function syncRouteSeoMeta(path) {
 
 async function routeCurrentView() {
   const mySeq = ++routeSeq;
-  const isStale = () => mySeq !== routeSeq;
+  if (activeRouteAbortController) {
+    try {
+      activeRouteAbortController.abort();
+    } catch {}
+  }
+  const routeController = new AbortController();
+  activeRouteAbortController = routeController;
+  const isStale = () => mySeq !== routeSeq || routeController.signal.aborted;
+  const spaRenderStart = typeof performance !== 'undefined' ? performance.now() : 0;
+  const isSpaTransition = hasCompletedInitialRouteRender;
   const main = document.getElementById('page-root');
   if (!main) return;
 
@@ -1229,7 +1385,7 @@ async function routeCurrentView() {
       const slug = path.slice('/content/'.length);
       const { renderContentDetailPage } = await loadReaderPages();
       if (isStale()) return;
-      await renderContentDetailPage(main, slug, { isStale });
+      await renderContentDetailPage(main, slug, { isStale, signal: routeController.signal });
     } else if (['/about', '/contact', '/terms', '/privacy', '/copyright'].includes(path)) {
       const { renderStaticPage } = await loadPublicPages();
       if (isStale()) return;
@@ -1308,6 +1464,17 @@ async function routeCurrentView() {
 
     if (isStale()) return;
 
+    if (!hasCompletedInitialRouteRender) {
+      hasCompletedInitialRouteRender = true;
+    } else if (isSpaTransition && spaRenderStart > 0) {
+      const targetPath = path;
+      requestAnimationFrame(() => {
+        if (!isStale()) {
+          reportSpaTransition(targetPath, performance.now() - spaRenderStart);
+        }
+      });
+    }
+
     // Restore saved scroll position for non-Explore routes if previously visited via Back
     if (!isExploreFeedRoute && routeScrollPositions.has(nextUrlKey)) {
       const savedY = routeScrollPositions.get(nextUrlKey);
@@ -1323,25 +1490,26 @@ async function routeCurrentView() {
       }
     }
   } catch (err) {
+    if (isStale() || err?.name === 'AbortError') return;
     console.error('Navigation route render error:', err);
-    if (!isStale()) {
-      main.innerHTML = renderRecoveryCardHtml({
-        title: 'Unable to load page',
-        message: err?.message || 'Unexpected navigation error.',
-        retryId: 'sp-route-retry',
-        showRetry: true,
-        showBack: true,
-        catalogHref: '/explore',
-        catalogLabel: 'Browse Catalog',
-        homeHref: '/',
-      });
-      document.getElementById('sp-route-retry')?.addEventListener('click', () => routeCurrentView());
-    }
+    main.innerHTML = renderRecoveryCardHtml({
+      title: 'Unable to load page',
+      message: err?.message || 'Unexpected navigation error.',
+      retryId: 'sp-route-retry',
+      showRetry: true,
+      showBack: true,
+      catalogHref: '/explore',
+      catalogLabel: 'Browse Catalog',
+      homeHref: '/',
+      requestId: err?.requestId || '',
+    });
+    document.getElementById('sp-route-retry')?.addEventListener('click', () => routeCurrentView());
   }
 }
 
 async function bootstrap() {
   initGlobalNavigation();
+  initHardLoadWebVitals();
   renderShell();
   loadStoredSessionToken();
 
@@ -1369,10 +1537,14 @@ async function bootstrap() {
   const initialPath = getRoutePath();
   applyReferrerPolicyForRoute(initialPath);
   const needsAuthBeforeRender = isPrivateRoute(initialPath);
+  const hasStoredTokenOnDetailOrAuth =
+    Boolean(store.sessionToken) &&
+    !needsAuthBeforeRender &&
+    (initialPath.startsWith('/content/') || initialPath === '/login' || initialPath === '/signup');
 
-  // Render Home & public routes IMMEDIATELY (0ms startup delay, zero extra network calls)
+  // Render Home & public routes IMMEDIATELY unless an active session token exists on /content/ (avoids duplicate guest+auth fetches)
   let initialRouted = false;
-  if (!needsAuthBeforeRender) {
+  if (!needsAuthBeforeRender && !hasStoredTokenOnDetailOrAuth) {
     initialRouted = true;
     store.authReady = true;
     routeCurrentView();
@@ -1503,9 +1675,36 @@ async function bootstrap() {
 // Global Full-Screen Image Viewer Delegation:
 // Clicking any cover page, content page, thumbnail, or preview image anywhere on the site
 // opens the pure-black gesture-driven full-screen image viewer (pinch zoom, pan, swipe, double-tap).
-document.addEventListener('click', (e) => {
+document.addEventListener('click', async (e) => {
   const target = e.target;
   if (!(target instanceof Element)) return;
+
+  // Global Card Thumbs-Up Like Toggle Delegation
+  const likeBtn = target.closest('[data-sp-like-btn]');
+  if (likeBtn) {
+    e.preventDefault();
+    e.stopPropagation();
+    const contentId = Number(likeBtn.dataset.spLikeBtn);
+    if (!Number.isInteger(contentId) || contentId <= 0) return;
+    if (!store.user) {
+      showToast('Please sign in to like this publication.', 'info');
+      navigateTo('#/login');
+      return;
+    }
+    if (likeBtn.dataset.loading === '1') return;
+    likeBtn.dataset.loading = '1';
+    try {
+      const res = await apiFetch(`/api/community/likes/${contentId}`, { method: 'POST' });
+      syncContentLikeStateInDom(contentId, Boolean(res.liked), Number(res.likesCount ?? 0));
+      invalidateClientCache();
+    } catch (err) {
+      showToast(err.message || 'Unable to update like.', 'error');
+    } finally {
+      delete likeBtn.dataset.loading;
+    }
+    return;
+  }
+
   // Ignore clicks inside the viewer itself, interactive buttons (like remove-file X), or active rich-text editor
   if (
     target.closest('#sp-image-lightbox') ||

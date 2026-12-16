@@ -1,6 +1,8 @@
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 import {
+  bigint,
   boolean,
+  date,
   index,
   integer,
   jsonb,
@@ -888,6 +890,211 @@ export const copyrightDeclarations = pgTable(
     uniqueIndex('uq_copyright_decl_content_type').on(table.contentId, table.declarationType),
     index('idx_copyright_decl_content').on(table.contentId),
     index('idx_copyright_decl_creator').on(table.creatorId),
+  ]
+);
+
+// 39. Content View Sessions (Server-verified 5-minute active viewing & per-visit deduplication)
+export const contentViewSessions = pgTable(
+  'content_view_sessions',
+  {
+    id: serial('id').primaryKey(),
+    sessionTokenHash: text('session_token_hash').notNull(),
+    contentId: integer('content_id')
+      .references(() => contents.id, { onDelete: 'cascade' })
+      .notNull(),
+    visitKey: text('visit_key').notNull(),
+    userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+    visitorHash: text('visitor_hash'),
+    referrerSource: text('referrer_source'),
+    referrerLabel: text('referrer_label'),
+    activeSeconds: integer('active_seconds').notNull().default(0),
+    startedAt: timestamp('started_at').defaultNow().notNull(),
+    lastPingAt: timestamp('last_ping_at').defaultNow().notNull(),
+    counted: boolean('counted').notNull().default(false),
+    countedAt: timestamp('counted_at'),
+  },
+  (table) => [
+    uniqueIndex('uq_cvs_token_hash').on(table.sessionTokenHash),
+    uniqueIndex('uq_cvs_visit_content_counted')
+      .on(table.visitKey, table.contentId)
+      .where(sql`${table.counted} = true`),
+    index('idx_cvs_content_active').on(table.contentId, table.counted, table.lastPingAt),
+    index('idx_cvs_visit_content').on(table.visitKey, table.contentId, table.counted),
+  ]
+);
+
+// 40. Monitoring System Snapshots (Environment-scoped time-series samples; 7-day retention)
+export const monitoringSystemSnapshots = pgTable(
+  'monitoring_system_snapshots',
+  {
+    id: serial('id').primaryKey(),
+    environment: text('environment').notNull(),
+    recordedAt: timestamp('recorded_at').defaultNow().notNull(),
+    processCpuPct: numeric('process_cpu_pct', { precision: 6, scale: 2 }),
+    processRssBytes: bigint('process_rss_bytes', { mode: 'number' }),
+    processHeapUsedBytes: bigint('process_heap_used_bytes', { mode: 'number' }),
+    processHeapTotalBytes: bigint('process_heap_total_bytes', { mode: 'number' }),
+    processHeapLimitBytes: bigint('process_heap_limit_bytes', { mode: 'number' }),
+    eventLoopP95Ms: numeric('event_loop_p95_ms', { precision: 10, scale: 2 }),
+    containerMemUsedBytes: bigint('container_mem_used_bytes', { mode: 'number' }),
+    containerMemLimitBytes: bigint('container_mem_limit_bytes', { mode: 'number' }),
+    activeUsersCount: integer('active_users_count').notNull().default(0),
+    apiReqPerMin: integer('api_req_per_min').notNull().default(0),
+    apiAvgMs: numeric('api_avg_ms', { precision: 10, scale: 2 }),
+    apiP95Ms: numeric('api_p95_ms', { precision: 10, scale: 2 }),
+    apiErrorCount: integer('api_error_count').notNull().default(0),
+    apiBytesIn: bigint('api_bytes_in', { mode: 'number' }).notNull().default(0),
+    apiBytesOut: bigint('api_bytes_out', { mode: 'number' }).notNull().default(0),
+    originStaticBytesOut: bigint('origin_static_bytes_out', { mode: 'number' }).notNull().default(0),
+    dbSizeBytes: bigint('db_size_bytes', { mode: 'number' }),
+    dbActiveConns: integer('db_active_conns'),
+    tigrisTrackedBytes: bigint('tigris_tracked_bytes', { mode: 'number' }),
+    tigrisLatencyMs: integer('tigris_latency_ms'),
+  },
+  (table) => [
+    index('idx_mon_snap_env_recorded').on(table.environment, table.recordedAt),
+  ]
+);
+
+// 41. Monitoring Telemetry Rollups (Hourly route, static origin, page Web Vitals, storage rollups; 30-day retention)
+export const monitoringTelemetryRollups = pgTable(
+  'monitoring_telemetry_rollups',
+  {
+    id: serial('id').primaryKey(),
+    environment: text('environment').notNull(),
+    bucketHour: timestamp('bucket_hour').notNull(),
+    kind: text('kind').notNull(), // 'api' | 'origin_static' | 'page_hard' | 'page_spa' | 'storage_op'
+    routeKey: text('route_key').notNull(),
+    method: text('method').notNull().default('GET'),
+    hitCount: integer('hit_count').notNull().default(0),
+    error4xx: integer('error_4xx').notNull().default(0),
+    error5xx: integer('error_5xx').notNull().default(0),
+    timeoutCount: integer('timeout_count').notNull().default(0),
+    latencySumMs: bigint('latency_sum_ms', { mode: 'number' }).notNull().default(0),
+    latencyMaxMs: integer('latency_max_ms').notNull().default(0),
+    latencyBuckets: jsonb('latency_buckets').$type<number[]>().notNull(),
+    bytesIn: bigint('bytes_in', { mode: 'number' }).notNull().default(0),
+    bytesOut: bigint('bytes_out', { mode: 'number' }).notNull().default(0),
+    vitalsTtfbSamples: integer('vitals_ttfb_samples').notNull().default(0),
+    vitalsTtfbSumMs: bigint('vitals_ttfb_sum_ms', { mode: 'number' }).notNull().default(0),
+    vitalsFcpSamples: integer('vitals_fcp_samples').notNull().default(0),
+    vitalsFcpSumMs: bigint('vitals_fcp_sum_ms', { mode: 'number' }).notNull().default(0),
+    vitalsLcpSamples: integer('vitals_lcp_samples').notNull().default(0),
+    vitalsLcpSumMs: bigint('vitals_lcp_sum_ms', { mode: 'number' }).notNull().default(0),
+    vitalsInpSamples: integer('vitals_inp_samples').notNull().default(0),
+    vitalsInpSumMs: bigint('vitals_inp_sum_ms', { mode: 'number' }).notNull().default(0),
+    vitalsLoadSamples: integer('vitals_load_samples').notNull().default(0),
+    vitalsLoadSumMs: bigint('vitals_load_sum_ms', { mode: 'number' }).notNull().default(0),
+  },
+  (table) => [
+    uniqueIndex('uq_mon_rollup_env_bucket').on(
+      table.environment,
+      table.bucketHour,
+      table.kind,
+      table.routeKey,
+      table.method
+    ),
+    index('idx_mon_rollup_env_kind_hour').on(table.environment, table.kind, table.bucketHour),
+  ]
+);
+
+// 42. Monitoring User Daily Usage (IST calendar day rollup; 30-day retention)
+export const monitoringUserDailyUsage = pgTable(
+  'monitoring_user_daily_usage',
+  {
+    id: serial('id').primaryKey(),
+    environment: text('environment').notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    usageDate: date('usage_date', { mode: 'string' }).notNull(),
+    apiRequests: integer('api_requests').notNull().default(0),
+    errorRequests: integer('error_requests').notNull().default(0),
+    bytesIn: bigint('bytes_in', { mode: 'number' }).notNull().default(0),
+    bytesOut: bigint('bytes_out', { mode: 'number' }).notNull().default(0),
+    handlerDurationMs: bigint('handler_duration_ms', { mode: 'number' }).notNull().default(0),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_mon_user_daily_env_user_date').on(
+      table.environment,
+      table.userId,
+      table.usageDate
+    ),
+    index('idx_mon_user_daily_env_date').on(table.environment, table.usageDate),
+  ]
+);
+
+// 43. Monitoring Alert Rules (Seeded and configured independently per environment)
+export const monitoringAlertRules = pgTable(
+  'monitoring_alert_rules',
+  {
+    id: serial('id').primaryKey(),
+    environment: text('environment').notNull(),
+    ruleKey: text('rule_key').notNull(),
+    title: text('title').notNull(),
+    service: text('service').notNull(),
+    metricKey: text('metric_key').notNull(),
+    operator: text('operator').notNull(),
+    warningThreshold: numeric('warning_threshold', { precision: 14, scale: 2 }).notNull(),
+    criticalThreshold: numeric('critical_threshold', { precision: 14, scale: 2 }).notNull(),
+    unit: text('unit').notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    updatedBy: integer('updated_by').references(() => users.id, { onDelete: 'set null' }),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_mon_alert_rules_env_key').on(table.environment, table.ruleKey),
+  ]
+);
+
+// 44. Monitoring Alert Events (Environment-scoped alert state transitions; 30-day resolved retention)
+export const monitoringAlertEvents = pgTable(
+  'monitoring_alert_events',
+  {
+    id: serial('id').primaryKey(),
+    environment: text('environment').notNull(),
+    ruleKey: text('rule_key').notNull(),
+    severity: text('severity').notNull(),
+    status: text('status').notNull().default('open'), // 'open' | 'acknowledged' | 'resolved'
+    service: text('service').notNull(),
+    title: text('title').notNull(),
+    message: text('message').notNull(),
+    metricValue: numeric('metric_value', { precision: 14, scale: 2 }),
+    thresholdValue: numeric('threshold_value', { precision: 14, scale: 2 }),
+    acknowledgedBy: integer('acknowledged_by').references(() => users.id, { onDelete: 'set null' }),
+    acknowledgedAt: timestamp('acknowledged_at'),
+    resolvedBy: integer('resolved_by').references(() => users.id, { onDelete: 'set null' }),
+    resolvedAt: timestamp('resolved_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_mon_alerts_env_status_created').on(
+      table.environment,
+      table.status,
+      table.createdAt
+    ),
+    index('idx_mon_alerts_env_rule_status').on(table.environment, table.ruleKey, table.status),
+  ]
+);
+
+// 45. Monitoring Logs (Allowlisted diagnostic events; 14-day + 5,000-row cap per environment)
+export const monitoringLogs = pgTable(
+  'monitoring_logs',
+  {
+    id: serial('id').primaryKey(),
+    environment: text('environment').notNull(),
+    severity: text('severity').notNull(), // 'info' | 'warn' | 'error' | 'critical'
+    service: text('service').notNull(),
+    category: text('category').notNull(),
+    code: text('code'),
+    message: text('message').notNull(),
+    metaJson: jsonb('meta_json'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_mon_logs_env_created').on(table.environment, table.createdAt),
+    index('idx_mon_logs_env_sev_svc').on(table.environment, table.severity, table.service),
   ]
 );
 

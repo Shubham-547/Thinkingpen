@@ -132,7 +132,7 @@
           <div id="home-sticky-search-bar" class="hidden xl:hidden fixed top-14 sm:top-[68px] inset-x-0 z-30 bg-[#eaf1ff]/95 dark:bg-[#0B1120]/95 backdrop-blur-md border-b border-indigo-100/90 dark:border-slate-800 px-3.5 sm:px-6 py-2 shadow-sm">
             <form id="home-sticky-search-form" class="max-w-2xl mx-auto flex items-center bg-white dark:bg-[#111A2E] border border-indigo-200/80 dark:border-slate-700 rounded-full p-1 shadow-xs">
               <svg class="w-4 h-4 text-slate-600 ml-3 shrink-0" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
-              <input type="search" id="home-sticky-search-input" aria-label="Search notes, lectures, articles" placeholder="Search notes, lectures, articles..." class="flex-1 min-w-0 bg-transparent border-0 outline-none focus:outline-none px-2.5 py-1 text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-600 dark:placeholder:text-slate-400" />
+              <input type="search" id="home-sticky-search-input" aria-label="Search notes, lectures, articles" placeholder="Search notes, lectures, articles..." class="flex-1 min-w-0 bg-transparent border-0 outline-none focus:outline-none px-2.5 py-1 text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-800 dark:placeholder:text-slate-300" />
               <button type="submit" class="min-h-[38px] px-4 py-1 text-xs font-bold rounded-full bg-gradient-to-r from-[#5a1fd8] to-[#7429e8] text-white shadow-xs whitespace-nowrap shrink-0">Search</button>
             </form>
           </div>
@@ -178,7 +178,7 @@
                       id="hero-search-input"
                       aria-label="Search for notes, lectures, articles"
                       placeholder="Search for notes, lectures, articles..."
-                      class="flex-1 min-w-0 bg-transparent border-0 outline-none focus:outline-none px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-600 dark:placeholder:text-slate-400"
+                      class="flex-1 min-w-0 bg-transparent border-0 outline-none focus:outline-none px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-800 dark:placeholder:text-slate-300"
                     />
                     <button type="submit" class="min-h-[40px] sm:min-h-[44px] px-4 sm:px-7 py-1.5 sm:py-2 text-xs sm:text-sm font-bold rounded-full bg-gradient-to-r from-[#5a1fd8] to-[#7429e8] hover:from-[#4a14c4] hover:to-[#6320d4] text-white shadow-sm transition-colors whitespace-nowrap shrink-0">Search</button>
                   </form>
@@ -275,18 +275,18 @@
                   </div>
                 </div>
 
-                <aside class="lg:col-span-4 xl:col-span-3 bg-white dark:bg-[#111A2E] rounded-2xl border border-indigo-100/90 dark:border-slate-800 shadow-[0_8px_24px_rgba(70,80,160,0.07)] dark:shadow-none p-4 sm:p-5 flex flex-col">
-                  <div class="flex items-center justify-between gap-3 mb-2 sm:mb-2.5">
+                <aside class="lg:col-span-4 xl:col-span-3 bg-white dark:bg-[#111A2E] rounded-2xl border border-indigo-100/90 dark:border-slate-800 shadow-[0_8px_24px_rgba(70,80,160,0.07)] dark:shadow-none p-4 sm:p-5 flex flex-col justify-between">
+                  <div class="flex items-center justify-between gap-3 mb-1.5">
                     <h2 class="font-display text-lg sm:text-xl font-extrabold text-[#0f0f4d] dark:text-white">Popular Categories</h2>
-                    <a href="/categories" class="inline-flex items-center min-h-[40px] px-1 text-xs font-bold text-[#1d4ed8] dark:text-violet-400 hover:underline whitespace-nowrap shrink-0">View All →</a>
+                    <a href="/categories" class="inline-flex items-center min-h-[36px] px-1 text-xs font-bold text-[#1d4ed8] dark:text-violet-400 hover:underline whitespace-nowrap shrink-0">View All →</a>
                   </div>
-                  <ul id="home-categories-slot" class="divide-y divide-slate-100 dark:divide-slate-800 flex-1">
-                    <li class="flex items-center justify-between gap-3 py-3 min-h-[52px] animate-pulse"><div class="flex items-center gap-3 flex-1 min-w-0"><span class="w-7 h-7 rounded-lg bg-slate-200 dark:bg-slate-800 shrink-0"></span><span class="h-3.5 w-32 bg-slate-200 dark:bg-slate-800 rounded"></span></div><span class="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 shrink-0"></span></li>
-                    <li class="flex items-center justify-between gap-3 py-3 min-h-[52px] animate-pulse"><div class="flex items-center gap-3 flex-1 min-w-0"><span class="w-7 h-7 rounded-lg bg-slate-200 dark:bg-slate-800 shrink-0"></span><span class="h-3.5 w-32 bg-slate-200 dark:bg-slate-800 rounded"></span></div><span class="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 shrink-0"></span></li>
-                    <li class="flex items-center justify-between gap-3 py-3 min-h-[52px] animate-pulse"><div class="flex items-center gap-3 flex-1 min-w-0"><span class="w-7 h-7 rounded-lg bg-slate-200 dark:bg-slate-800 shrink-0"></span><span class="h-3.5 w-32 bg-slate-200 dark:bg-slate-800 rounded"></span></div><span class="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 shrink-0"></span></li>
-                    <li class="flex items-center justify-between gap-3 py-3 min-h-[52px] animate-pulse"><div class="flex items-center gap-3 flex-1 min-w-0"><span class="w-7 h-7 rounded-lg bg-slate-200 dark:bg-slate-800 shrink-0"></span><span class="h-3.5 w-32 bg-slate-200 dark:bg-slate-800 rounded"></span></div><span class="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 shrink-0"></span></li>
-                    <li class="flex items-center justify-between gap-3 py-3 min-h-[52px] animate-pulse"><div class="flex items-center gap-3 flex-1 min-w-0"><span class="w-7 h-7 rounded-lg bg-slate-200 dark:bg-slate-800 shrink-0"></span><span class="h-3.5 w-32 bg-slate-200 dark:bg-slate-800 rounded"></span></div><span class="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 shrink-0"></span></li>
-                    <li class="flex items-center justify-between gap-3 py-3 min-h-[52px] animate-pulse"><div class="flex items-center gap-3 flex-1 min-w-0"><span class="w-7 h-7 rounded-lg bg-slate-200 dark:bg-slate-800 shrink-0"></span><span class="h-3.5 w-32 bg-slate-200 dark:bg-slate-800 rounded"></span></div><span class="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 shrink-0"></span></li>
+                  <ul id="home-categories-slot" class="divide-y divide-slate-100 dark:divide-slate-800">
+                    <li class="flex items-center justify-between gap-2.5 py-2 min-h-[38px] animate-pulse"><div class="flex items-center gap-2.5 flex-1 min-w-0"><span class="w-7 h-7 rounded-lg bg-slate-200 dark:bg-slate-800 shrink-0"></span><span class="h-3.5 w-32 bg-slate-200 dark:bg-slate-800 rounded"></span></div><span class="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 shrink-0"></span></li>
+                    <li class="flex items-center justify-between gap-2.5 py-2 min-h-[38px] animate-pulse"><div class="flex items-center gap-2.5 flex-1 min-w-0"><span class="w-7 h-7 rounded-lg bg-slate-200 dark:bg-slate-800 shrink-0"></span><span class="h-3.5 w-32 bg-slate-200 dark:bg-slate-800 rounded"></span></div><span class="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 shrink-0"></span></li>
+                    <li class="flex items-center justify-between gap-2.5 py-2 min-h-[38px] animate-pulse"><div class="flex items-center gap-2.5 flex-1 min-w-0"><span class="w-7 h-7 rounded-lg bg-slate-200 dark:bg-slate-800 shrink-0"></span><span class="h-3.5 w-32 bg-slate-200 dark:bg-slate-800 rounded"></span></div><span class="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 shrink-0"></span></li>
+                    <li class="flex items-center justify-between gap-2.5 py-2 min-h-[38px] animate-pulse"><div class="flex items-center gap-2.5 flex-1 min-w-0"><span class="w-7 h-7 rounded-lg bg-slate-200 dark:bg-slate-800 shrink-0"></span><span class="h-3.5 w-32 bg-slate-200 dark:bg-slate-800 rounded"></span></div><span class="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 shrink-0"></span></li>
+                    <li class="flex items-center justify-between gap-2.5 py-2 min-h-[38px] animate-pulse"><div class="flex items-center gap-2.5 flex-1 min-w-0"><span class="w-7 h-7 rounded-lg bg-slate-200 dark:bg-slate-800 shrink-0"></span><span class="h-3.5 w-32 bg-slate-200 dark:bg-slate-800 rounded"></span></div><span class="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 shrink-0"></span></li>
+                    <li class="flex items-center justify-between gap-2.5 py-2 min-h-[38px] animate-pulse"><div class="flex items-center gap-2.5 flex-1 min-w-0"><span class="w-7 h-7 rounded-lg bg-slate-200 dark:bg-slate-800 shrink-0"></span><span class="h-3.5 w-32 bg-slate-200 dark:bg-slate-800 rounded"></span></div><span class="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 shrink-0"></span></li>
                   </ul>
                 </aside>
               </section>
@@ -294,7 +294,7 @@
           </div>
 
           <section class="bg-gradient-to-r from-[#17177a] via-[#261fa0] to-[#3421b5] text-white">
-            <div class="max-w-[1440px] mx-auto px-3.5 sm:px-6 lg:px-8 py-5 sm:py-6">
+            <div class="max-w-[1440px] mx-auto px-3.5 sm:px-6 lg:px-8 py-5 sm:py-6 lg:py-8 xl:py-9">
               <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4 lg:gap-6">
                 <div class="grid grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-5 flex-1 lg:divide-x lg:divide-white/15">
                   <div class="flex items-center gap-2 sm:gap-3">

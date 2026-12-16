@@ -4,16 +4,23 @@ import {
   formatBytes,
   formatDate,
   formatDurationShort,
+  formatEngagementCount,
   formatInr,
+  formatRelativeUploadTime,
   getAuthToken,
+  invalidateClientCache,
   openImageLightbox,
   openModal,
   renderContentCard,
   renderCoverImage,
+  renderEyeSvg,
   renderRecoveryCardHtml,
+  renderThumbsUpSvg,
   resolveVideoEmbed,
   showToast,
   store,
+  syncContentLikeStateInDom,
+  syncContentViewCountInDom,
   updatePageSeo,
 } from './api.js';
 
@@ -32,8 +39,82 @@ function loadTrackerMod() {
 let activeScrollHandler = null;
 let activeProtectionCleanup = null;
 let activeVideoProgressCleanup = null;
+let activeViewCounterCleanup = null;
+let activeReaderAbortController = null;
+
+function renderPublicationSkeletonHtml() {
+  return `
+    <div id="sp-content-skeleton" class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 animate-pulse" aria-busy="true" aria-label="Loading publication">
+      <div class="h-3.5 w-48 sm:w-64 rounded bg-slate-200 dark:bg-slate-800 mb-5 sm:mb-6"></div>
+      <div class="sp-sk-grid grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-10 items-start">
+        <div class="sp-sk-main lg:col-span-8 space-y-6 sm:space-y-8 min-w-0">
+          <div class="sp-sk-card bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            <div class="sp-sk-cover w-full aspect-[16/8] sm:aspect-[16/7] bg-slate-200 dark:bg-slate-800"></div>
+            <div class="p-4 sm:p-8 space-y-4">
+              <div class="flex flex-wrap gap-2">
+                <div class="h-3 w-20 rounded bg-slate-200 dark:bg-slate-800"></div>
+                <div class="h-3 w-24 rounded bg-slate-200 dark:bg-slate-800"></div>
+                <div class="h-3 w-16 rounded bg-slate-200 dark:bg-slate-800"></div>
+              </div>
+              <div class="h-7 sm:h-9 w-11/12 rounded bg-slate-200 dark:bg-slate-800"></div>
+              <div class="h-7 sm:h-9 w-2/3 rounded bg-slate-200 dark:bg-slate-800"></div>
+              <div class="space-y-2 pt-1">
+                <div class="h-4 w-full rounded bg-slate-100 dark:bg-slate-800/70"></div>
+                <div class="h-4 w-5/6 rounded bg-slate-100 dark:bg-slate-800/70"></div>
+              </div>
+              <div class="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4">
+                <div class="flex items-center gap-3">
+                  <div class="h-3.5 w-28 rounded bg-slate-200 dark:bg-slate-800"></div>
+                  <div class="h-3.5 w-16 rounded bg-slate-200 dark:bg-slate-800"></div>
+                  <div class="h-3.5 w-20 rounded bg-slate-200 dark:bg-slate-800"></div>
+                </div>
+                <div class="flex items-center gap-2">
+                  <div class="h-10 w-16 rounded-lg bg-slate-200 dark:bg-slate-800"></div>
+                  <div class="h-10 w-24 rounded-lg bg-slate-200 dark:bg-slate-800"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-8 space-y-3.5">
+            <div class="h-5 w-44 rounded bg-slate-200 dark:bg-slate-800 mb-4"></div>
+            <div class="h-4 w-full rounded bg-slate-100 dark:bg-slate-800/70"></div>
+            <div class="h-4 w-11/12 rounded bg-slate-100 dark:bg-slate-800/70"></div>
+            <div class="h-4 w-4/5 rounded bg-slate-100 dark:bg-slate-800/70"></div>
+            <div class="h-4 w-9/12 rounded bg-slate-100 dark:bg-slate-800/70"></div>
+          </div>
+        </div>
+        <aside class="sp-sk-side lg:col-span-4 space-y-6">
+          <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
+            <div class="h-3.5 w-28 rounded bg-slate-200 dark:bg-slate-800"></div>
+            <div class="h-8 w-24 rounded bg-slate-200 dark:bg-slate-800"></div>
+            <div class="h-11 w-full rounded-lg bg-slate-200 dark:bg-slate-800"></div>
+            <div class="space-y-2 pt-2">
+              <div class="h-3.5 w-full rounded bg-slate-100 dark:bg-slate-800/70"></div>
+              <div class="h-3.5 w-3/4 rounded bg-slate-100 dark:bg-slate-800/70"></div>
+            </div>
+          </div>
+          <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-3">
+            <div class="flex items-center gap-3">
+              <div class="w-11 h-11 rounded-full bg-slate-200 dark:bg-slate-800 shrink-0"></div>
+              <div class="flex-1 space-y-2">
+                <div class="h-4 w-32 rounded bg-slate-200 dark:bg-slate-800"></div>
+                <div class="h-3 w-24 rounded bg-slate-100 dark:bg-slate-800/70"></div>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  `;
+}
 
 export function cleanupReaderProgress() {
+  if (activeReaderAbortController) {
+    try {
+      activeReaderAbortController.abort();
+    } catch {}
+    activeReaderAbortController = null;
+  }
   trackerModResolved?.clearTrackedContent?.();
   if (activeScrollHandler) {
     window.removeEventListener('scroll', activeScrollHandler);
@@ -47,13 +128,34 @@ export function cleanupReaderProgress() {
     activeVideoProgressCleanup();
     activeVideoProgressCleanup = null;
   }
+  if (activeViewCounterCleanup) {
+    activeViewCounterCleanup();
+    activeViewCounterCleanup = null;
+  }
   const bar = document.getElementById('reading-progress-bar');
   if (bar) bar.remove();
 }
 
-export async function renderContentDetailPage(container, slug, { isStale = () => false } = {}) {
+export async function renderContentDetailPage(
+  container,
+  slug,
+  { isStale = () => false, signal, skipCache = false } = {}
+) {
   cleanupReaderProgress();
-  container.innerHTML = `<div class="max-w-6xl mx-auto px-4 py-14 text-sm text-slate-500">Loading publication...</div>`;
+  const readerController = new AbortController();
+  activeReaderAbortController = readerController;
+  let onOuterAbort = null;
+  if (signal) {
+    if (signal.aborted) {
+      readerController.abort(signal.reason);
+      return;
+    }
+    onOuterAbort = () => readerController.abort(signal.reason);
+    signal.addEventListener('abort', onOuterAbort, { once: true });
+  }
+  const isViewStale = () => isStale() || readerController.signal.aborted || !container.isConnected;
+
+  container.innerHTML = renderPublicationSkeletonHtml();
 
   try {
     const prevUrl =
@@ -63,13 +165,13 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
     const detailUrl = prevUrl
       ? `/api/catalog/contents/${encodeURIComponent(slug)}?src=${encodeURIComponent(prevUrl)}`
       : `/api/catalog/contents/${encodeURIComponent(slug)}`;
-    const data = await apiFetch(detailUrl);
-    if (isStale() || !container.isConnected) return;
+    const data = await apiFetch(detailUrl, { signal: readerController.signal, skipCache });
+    if (isViewStale()) return;
     const c = data.content;
     const creator = data.creator;
     const files = data.files || [];
     const authToken = await getAuthToken();
-    if (isStale() || !container.isConnected) return;
+    if (isViewStale()) return;
 
     if (store.user && !store.user.isSuperAdmin) {
       loadTrackerMod()
@@ -207,27 +309,40 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
                   <div class="flex items-center gap-x-4 gap-y-1.5 flex-wrap tabular-nums">
                     <span>By <a href="/creator-profile/${creator.id}" class="font-semibold text-slate-900 dark:text-white hover:underline">${esc(displayAuthorName)}</a></span>
                     ${c.publisherName ? `<span>Published by <strong class="font-semibold text-slate-800 dark:text-slate-200">${esc(c.publisherName)}</strong></span>` : ''}
-                    <span>${formatDate(c.publishedAt || c.createdAt)}</span>
-                    <span>${c.viewsCount} views</span>
+                    <span title="${esc(formatDate(c.publishedAt || c.createdAt))}">${esc(formatRelativeUploadTime(c.publishedAt || c.createdAt) || formatDate(c.publishedAt || c.createdAt))}</span>
+                    <span class="inline-flex items-center gap-1.5 text-slate-900 dark:text-white font-medium" title="Views">
+                      ${renderEyeSvg('w-4 h-4 shrink-0')}
+                      <span id="rd-view-count" data-content-id="${esc(c.id)}">${esc(formatEngagementCount(c.viewsCount))}</span>
+                    </span>
                     <span>★ ${Number(c.avgRating || 0) > 0 ? Number(c.avgRating).toFixed(1) : 'Unrated'} (${c.reviewsCount})</span>
                   </div>
 
                   <div class="flex flex-wrap items-center gap-2">
-                    <button type="button" id="rd-like-btn" class="min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                      isLiked
-                        ? 'border-[#0F2547] bg-[#0F2547] text-white dark:bg-sky-500 dark:border-sky-500 dark:text-slate-950'
-                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                    }">
-                      ${isLiked ? 'Liked' : 'Like'} (<span id="rd-like-count" class="tabular-nums">${likesCount}</span>)
+                    <button
+                      type="button"
+                      id="rd-like-btn"
+                      data-content-id="${esc(c.id)}"
+                      data-liked="${isLiked ? '1' : '0'}"
+                      data-likes-count="${esc(likesCount)}"
+                      aria-pressed="${isLiked ? 'true' : 'false'}"
+                      aria-label="${isLiked ? 'Unlike' : 'Like'} ${esc(c.title)}"
+                      class="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                        isLiked
+                          ? 'border-slate-900 dark:border-white bg-slate-900/5 dark:bg-white/10 text-slate-900 dark:text-white'
+                          : 'border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                      }"
+                    >
+                      ${renderThumbsUpSvg(isLiked, 'w-4 h-4 shrink-0')}
+                      <span id="rd-like-count" class="tabular-nums">${esc(formatEngagementCount(likesCount))}</span>
                     </button>
-                    <button type="button" id="rd-bookmark-btn" class="min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    <button type="button" id="rd-bookmark-btn" class="min-h-[40px] px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                       isBookmarked
                         ? 'border-[#0F2547] text-[#0F2547] dark:border-sky-400 dark:text-sky-400'
                         : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
                     }">
                       ${isBookmarked ? 'Bookmarked' : 'Bookmark'}
                     </button>
-                    <button type="button" id="rd-report-btn" class="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 whitespace-nowrap shrink-0">
+                    <button type="button" id="rd-report-btn" class="min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 whitespace-nowrap shrink-0">
                       Report
                     </button>
                   </div>
@@ -957,26 +1072,26 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
     document.getElementById('sidebar-buy-btn')?.addEventListener('click', startCheckout);
     document.getElementById('mobile-buy-btn')?.addEventListener('click', startCheckout);
 
-    // Wire Like
+    // Wire Like (YouTube-style Thumbs-Up toggle synced across all DOM cards)
     document.getElementById('rd-like-btn')?.addEventListener('click', async () => {
       if (!store.user) {
-        showToast('Sign in to like publications.', 'info');
+        showToast('Please sign in to like publications.', 'info');
         window.location.hash = '#/login';
         return;
       }
+      const btn = document.getElementById('rd-like-btn');
+      if (!btn || btn.dataset.loading === '1') return;
+      btn.dataset.loading = '1';
       try {
         const res = await apiFetch(`/api/community/likes/${c.id}`, { method: 'POST' });
-        isLiked = res.liked;
-        likesCount = Math.max(0, likesCount + (isLiked ? 1 : -1));
-        const btn = document.getElementById('rd-like-btn');
-        btn.innerHTML = `${isLiked ? 'Liked' : 'Like'} (<span id="rd-like-count" class="tabular-nums">${likesCount}</span>)`;
-        btn.className = `min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-          isLiked
-            ? 'border-[#0F2547] bg-[#0F2547] text-white dark:bg-sky-500 dark:border-sky-500 dark:text-slate-950'
-            : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-        }`;
+        isLiked = Boolean(res.liked);
+        likesCount = Number(res.likesCount ?? Math.max(0, likesCount + (isLiked ? 1 : -1)));
+        syncContentLikeStateInDom(c.id, isLiked, likesCount);
+        invalidateClientCache();
       } catch (err) {
-        showToast(err.message, 'error');
+        showToast(err.message || 'Unable to update like.', 'error');
+      } finally {
+        if (btn) delete btn.dataset.loading;
       }
     });
 
@@ -1098,7 +1213,7 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
           },
         });
         showToast('Review published.', 'success');
-        renderContentDetailPage(container, slug);
+        renderContentDetailPage(container, slug, { isStale, signal, skipCache: true });
       } catch (err) {
         showToast(err.message, 'error');
       }
@@ -1115,7 +1230,7 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
           body: { body },
         });
         showToast('Comment posted.', 'success');
-        renderContentDetailPage(container, slug);
+        renderContentDetailPage(container, slug, { isStale, signal, skipCache: true });
       } catch (err) {
         showToast(err.message, 'error');
       }
@@ -1141,26 +1256,39 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
             body: { body, parentId },
           });
           showToast('Reply posted.', 'success');
-          renderContentDetailPage(container, slug);
+          renderContentDetailPage(container, slug, { isStale, signal, skipCache: true });
         } catch (err) {
           showToast(err.message, 'error');
         }
       });
     });
 
-    // Attach genuine video playback & progress tracking + load categorized recommendations
+    // Shared active playback flag for 5-minute active view counting + video progress tracking
+    const playbackState = { isVideoPlaying: false };
     if (c.hasAccess && videoFiles.length > 0) {
       activeVideoProgressCleanup = attachVideoWatchTracking({
         contentId: c.id,
         savedProgress: data.userState?.watchProgress || null,
         isLoggedIn: Boolean(store.user),
+        onPlaybackChange: (playing) => {
+          playbackState.isVideoPlaying = Boolean(playing);
+        },
       });
     }
-    loadReaderRecommendations(c.id, data.related || []);
+    activeViewCounterCleanup = attachActiveViewCounter({
+      contentId: c.id,
+      src: prevUrl,
+      playbackState,
+    });
+    loadReaderRecommendations(c.id, data.related || [], { signal: readerController.signal });
   } catch (err) {
-    if (isStale() || !container.isConnected) return;
+    if (isViewStale() || err?.name === 'AbortError') return;
     const isMembersOnly = err?.status === 401 || Boolean(err?.data?.membersOnly);
     const isNotFound = err?.status === 404;
+    const isTimeout = err?.name === 'TimeoutError' || err?.status === 504;
+    const isServiceBusy = err?.status === 503 || err?.status === 502 || err?.code === 'DB_UNAVAILABLE';
+    const isNetworkOffline = err?.name === 'TypeError';
+
     if (isMembersOnly || isNotFound) {
       updatePageSeo({
         title: isMembersOnly ? 'Members-Only Publication | ScholarPress' : 'Publication Not Found | ScholarPress',
@@ -1169,26 +1297,44 @@ export async function renderContentDetailPage(container, slug, { isStale = () =>
         robots: 'noindex, nofollow',
       });
     }
+
+    const recoveryTitle = isMembersOnly
+      ? 'Members-Only Publication'
+      : isNotFound
+      ? 'Publication not found'
+      : isTimeout
+      ? 'Publication request timed out'
+      : isServiceBusy
+      ? 'ScholarPress is momentarily busy'
+      : 'Unable to load publication';
+
+    const recoveryMsg = isTimeout
+      ? 'The publication took too long to respond. Your session is safe — please tap Retry.'
+      : isNetworkOffline
+      ? 'Network connection looks interrupted. Check your connection and tap Retry.'
+      : err?.message || 'The server encountered a temporary error while loading this publication.';
+
     container.innerHTML = renderRecoveryCardHtml({
-      title: isMembersOnly
-        ? 'Members-Only Publication'
-        : isNotFound
-        ? 'Publication not found'
-        : 'Unable to load publication',
-      message: err?.message || 'The server encountered a temporary error while loading this publication.',
+      title: recoveryTitle,
+      message: recoveryMsg,
       retryId: 'rd-recovery-retry',
       showRetry: !isMembersOnly && !isNotFound,
       showBack: true,
       catalogHref: '/explore',
       catalogLabel: 'Return to Catalog',
       homeHref: '/',
+      requestId: err?.requestId || '',
       extraHtml: isMembersOnly
         ? `<a href="#/login" class="min-h-[42px] inline-flex items-center justify-center px-5 py-2 text-xs sm:text-sm font-semibold rounded-lg bg-[#6D28D9] hover:bg-[#5B21B6] text-white transition-colors">Sign In to View</a>`
         : '',
     });
     document.getElementById('rd-recovery-retry')?.addEventListener('click', () => {
-      renderContentDetailPage(container, slug, { isStale });
+      renderContentDetailPage(container, slug, { isStale, signal, skipCache: true });
     });
+  } finally {
+    if (signal && onOuterAbort) {
+      signal.removeEventListener('abort', onOuterAbort);
+    }
   }
 }
 
@@ -1242,7 +1388,7 @@ function ensureYouTubeIframeApi() {
   return ytApiLoadPromise;
 }
 
-function attachVideoWatchTracking({ contentId, savedProgress, isLoggedIn }) {
+function attachVideoWatchTracking({ contentId, savedProgress, isLoggedIn, onPlaybackChange }) {
   let cleanedUp = false;
   let lastSentPos = Number(savedProgress?.lastPositionSeconds || 0);
   let lastPosition = Number(savedProgress?.lastPositionSeconds || 0);
@@ -1307,6 +1453,7 @@ function attachVideoWatchTracking({ contentId, savedProgress, isLoggedIn }) {
   // HTML5 <video> tracking
   const html5Video = document.getElementById('sp-html5-video-0');
   let onTimeUpdate = null;
+  let onPlay = null;
   let onPause = null;
   let onEnded = null;
   let onLoadedMeta = null;
@@ -1317,22 +1464,29 @@ function attachVideoWatchTracking({ contentId, savedProgress, isLoggedIn }) {
         totalDuration = Math.round(html5Video.duration);
       }
     };
+    onPlay = () => {
+      onPlaybackChange?.(true);
+    };
     onTimeUpdate = () => {
       const pos = html5Video.currentTime || 0;
       const dur = Number.isFinite(html5Video.duration) ? html5Video.duration : totalDuration;
       sendProgress({ position: pos, duration: dur });
     };
     onPause = () => {
+      onPlaybackChange?.(false);
       const pos = html5Video.currentTime || 0;
       const dur = Number.isFinite(html5Video.duration) ? html5Video.duration : totalDuration;
       if (pos > 1) sendProgress({ position: pos, duration: dur, force: true });
     };
     onEnded = () => {
+      onPlaybackChange?.(false);
       const dur = Number.isFinite(html5Video.duration) ? html5Video.duration : totalDuration;
       sendProgress({ position: dur || lastPosition, duration: dur, completedEvent: true, force: true });
     };
 
     html5Video.addEventListener('loadedmetadata', onLoadedMeta);
+    html5Video.addEventListener('play', onPlay);
+    html5Video.addEventListener('playing', onPlay);
     html5Video.addEventListener('timeupdate', onTimeUpdate);
     html5Video.addEventListener('pause', onPause);
     html5Video.addEventListener('ended', onEnded);
@@ -1362,6 +1516,7 @@ function attachVideoWatchTracking({ contentId, savedProgress, isLoggedIn }) {
               if (cleanedUp || !ytPlayer) return;
               const state = event.data;
               if (state === YT.PlayerState?.PLAYING) {
+                onPlaybackChange?.(true);
                 clearInterval(ytPollTimer);
                 ytPollTimer = setInterval(() => {
                   try {
@@ -1371,6 +1526,7 @@ function attachVideoWatchTracking({ contentId, savedProgress, isLoggedIn }) {
                   } catch {}
                 }, 5000);
               } else if (state === YT.PlayerState?.PAUSED) {
+                onPlaybackChange?.(false);
                 clearInterval(ytPollTimer);
                 try {
                   const pos = ytPlayer.getCurrentTime?.() || 0;
@@ -1378,6 +1534,7 @@ function attachVideoWatchTracking({ contentId, savedProgress, isLoggedIn }) {
                   if (pos > 1) sendProgress({ position: pos, duration: dur, force: true });
                 } catch {}
               } else if (state === YT.PlayerState?.ENDED) {
+                onPlaybackChange?.(false);
                 clearInterval(ytPollTimer);
                 try {
                   const dur = ytPlayer.getDuration?.() || totalDuration;
@@ -1503,11 +1660,16 @@ function attachVideoWatchTracking({ contentId, savedProgress, isLoggedIn }) {
 
   return () => {
     cleanedUp = true;
+    onPlaybackChange?.(false);
     clearInterval(ytPollTimer);
     document.removeEventListener('visibilitychange', onVisChange);
     window.removeEventListener('beforeunload', onBeforeUnload);
     if (html5Video) {
       if (onLoadedMeta) html5Video.removeEventListener('loadedmetadata', onLoadedMeta);
+      if (onPlay) {
+        html5Video.removeEventListener('play', onPlay);
+        html5Video.removeEventListener('playing', onPlay);
+      }
       if (onTimeUpdate) html5Video.removeEventListener('timeupdate', onTimeUpdate);
       if (onPause) html5Video.removeEventListener('pause', onPause);
       if (onEnded) html5Video.removeEventListener('ended', onEnded);
@@ -1521,13 +1683,358 @@ function attachVideoWatchTracking({ contentId, savedProgress, isLoggedIn }) {
   };
 }
 
-async function loadReaderRecommendations(contentId, fallbackRelated = []) {
+const SP_TAB_ID_KEY = 'sp_tab_id_v1';
+const SP_TAB_VISIT_KEY = 'sp_tab_visit_token';
+const SP_OPEN_TABS_KEY = 'sp_open_tabs_v1';
+const SP_SHARED_VISIT_KEY = 'sp_shared_visit_token_v1';
+let spVisitSyncInitialized = false;
+let spTabHeartbeatTimer = null;
+
+function getOrCreateTabId() {
+  try {
+    let tid = sessionStorage.getItem(SP_TAB_ID_KEY);
+    if (!tid) {
+      tid = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      sessionStorage.setItem(SP_TAB_ID_KEY, tid);
+    }
+    return tid;
+  } catch {
+    return `mem-${Date.now().toString(36)}`;
+  }
+}
+
+function pruneAndReadOpenTabs(now = Date.now()) {
+  try {
+    const raw = localStorage.getItem(SP_OPEN_TABS_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    const out = {};
+    if (parsed && typeof parsed === 'object') {
+      for (const [k, ts] of Object.entries(parsed)) {
+        if (typeof ts === 'number' && now - ts < 45_000) {
+          out[k] = ts;
+        }
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function initSiteVisitCoordinator() {
+  if (typeof window === 'undefined' || spVisitSyncInitialized) return;
+  spVisitSyncInitialized = true;
+  const tabId = getOrCreateTabId();
+
+  const registerHeartbeat = () => {
+    try {
+      const now = Date.now();
+      const map = pruneAndReadOpenTabs(now);
+      map[tabId] = now;
+      localStorage.setItem(SP_OPEN_TABS_KEY, JSON.stringify(map));
+    } catch {}
+  };
+
+  registerHeartbeat();
+  spTabHeartbeatTimer = setInterval(registerHeartbeat, 10_000);
+  window.addEventListener('focus', registerHeartbeat, { passive: true });
+  document.addEventListener('visibilitychange', registerHeartbeat, { passive: true });
+  window.addEventListener('pagehide', () => {
+    try {
+      const map = pruneAndReadOpenTabs();
+      delete map[tabId];
+      localStorage.setItem(SP_OPEN_TABS_KEY, JSON.stringify(map));
+    } catch {}
+  });
+
+  if (typeof BroadcastChannel !== 'undefined') {
+    try {
+      const ch = new BroadcastChannel('sp_visit_sync');
+      ch.addEventListener('message', (ev) => {
+        if (ev?.data?.type === 'who-has-visit') {
+          try {
+            const tok = sessionStorage.getItem(SP_TAB_VISIT_KEY);
+            if (tok) ch.postMessage({ type: 'here-is-visit', visitToken: tok });
+          } catch {}
+        } else if (ev?.data?.type === 'here-is-visit' && ev.data.visitToken) {
+          try {
+            if (!sessionStorage.getItem(SP_TAB_VISIT_KEY)) {
+              sessionStorage.setItem(SP_TAB_VISIT_KEY, ev.data.visitToken);
+            }
+          } catch {}
+        }
+      });
+    } catch {}
+  }
+}
+
+async function resolveVisitHeadersForStart() {
+  initSiteVisitCoordinator();
+  const tabId = getOrCreateTabId();
+  try {
+    let tabToken = sessionStorage.getItem(SP_TAB_VISIT_KEY);
+    if (tabToken) {
+      return { visitToken: tabToken, isNewVisit: false };
+    }
+
+    const now = Date.now();
+    const openTabs = pruneAndReadOpenTabs(now);
+    const hasSiblingTabs = Object.keys(openTabs).some((id) => id !== tabId);
+
+    if (hasSiblingTabs) {
+      const sharedRaw = localStorage.getItem(SP_SHARED_VISIT_KEY);
+      if (sharedRaw) {
+        try {
+          const parsed = JSON.parse(sharedRaw);
+          if (parsed?.token && now - Number(parsed.ts || 0) < 12 * 3600_000) {
+            sessionStorage.setItem(SP_TAB_VISIT_KEY, parsed.token);
+            return { visitToken: parsed.token, isNewVisit: false };
+          }
+        } catch {}
+      }
+      if (typeof BroadcastChannel !== 'undefined') {
+        const reply = await new Promise((resolve) => {
+          let done = false;
+          try {
+            const ch = new BroadcastChannel('sp_visit_sync');
+            const timer = setTimeout(() => {
+              if (done) return;
+              done = true;
+              ch.close();
+              resolve(null);
+            }, 90);
+            ch.addEventListener('message', (ev) => {
+              if (!done && ev?.data?.type === 'here-is-visit' && ev.data.visitToken) {
+                done = true;
+                clearTimeout(timer);
+                ch.close();
+                resolve(ev.data.visitToken);
+              }
+            });
+            ch.postMessage({ type: 'who-has-visit' });
+          } catch {
+            resolve(null);
+          }
+        });
+        if (reply) {
+          sessionStorage.setItem(SP_TAB_VISIT_KEY, reply);
+          return { visitToken: reply, isNewVisit: false };
+        }
+      }
+      return { visitToken: null, isNewVisit: false };
+    }
+
+    return { visitToken: null, isNewVisit: true };
+  } catch {
+    return { visitToken: null, isNewVisit: false };
+  }
+}
+
+function storeVisitTokenAcrossOpenSite(visitToken) {
+  if (!visitToken) return;
+  try {
+    sessionStorage.setItem(SP_TAB_VISIT_KEY, visitToken);
+    localStorage.setItem(SP_SHARED_VISIT_KEY, JSON.stringify({ token: visitToken, ts: Date.now() }));
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel('sp_visit_sync');
+      ch.postMessage({ type: 'here-is-visit', visitToken });
+      ch.close();
+    }
+  } catch {}
+}
+
+function attachActiveViewCounter({ contentId, src = '', playbackState = { isVideoPlaying: false } }) {
+  let cleanedUp = false;
+  let sessionId = null;
+  let sessionToken = null;
+  let alreadyCounted = false;
+  let thresholdSeconds = 300;
+  let serverConfirmedActive = 0;
+  let pendingActiveMs = 0;
+  let lastTickMs = Date.now();
+  let lastActivityAt = Date.now();
+  let lastMouseTrackAt = 0;
+  let pingInFlight = false;
+  let tickTimer = null;
+
+  const ACTIVE_GRACE_MS = 90_000;
+
+  const markActivity = () => {
+    if (cleanedUp) return;
+    lastActivityAt = Date.now();
+  };
+  const onMouseMove = () => {
+    const now = Date.now();
+    if (now - lastMouseTrackAt > 3000) {
+      lastMouseTrackAt = now;
+      lastActivityAt = now;
+    }
+  };
+
+  const sendPing = async ({ isVisible, isActive, keepalive = false } = {}) => {
+    if (!sessionId || !sessionToken || alreadyCounted) return;
+    if (pingInFlight && !keepalive) return;
+
+    const deltaSec = Math.min(35, Math.floor(pendingActiveMs / 1000));
+    if (deltaSec <= 0 && isVisible && !keepalive) return;
+
+    pendingActiveMs = Math.max(0, pendingActiveMs - deltaSec * 1000);
+    pingInFlight = true;
+    try {
+      const authToken = await getAuthToken();
+      const resp = await fetch('/api/catalog/views/ping', {
+        method: 'POST',
+        credentials: 'include',
+        keepalive,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({
+          sessionId,
+          sessionToken,
+          activeDeltaSec: deltaSec,
+          isVisible: Boolean(isVisible),
+          isActive: Boolean(isActive),
+        }),
+      });
+      if (!resp.ok) {
+        pendingActiveMs += deltaSec * 1000;
+        return;
+      }
+      const data = await resp.json();
+      if (typeof data.activeSeconds === 'number') {
+        serverConfirmedActive = data.activeSeconds;
+      }
+      if (data.counted || data.alreadyCountedInVisit) {
+        alreadyCounted = true;
+        if (tickTimer) {
+          clearInterval(tickTimer);
+          tickTimer = null;
+        }
+      }
+      if (data.justCounted && typeof data.viewsCount === 'number') {
+        syncContentViewCountInDom(contentId, data.viewsCount);
+        invalidateClientCache();
+      }
+    } catch {
+      pendingActiveMs += deltaSec * 1000;
+    } finally {
+      pingInFlight = false;
+    }
+  };
+
+  const onVisibilityChange = () => {
+    if (cleanedUp) return;
+    lastTickMs = Date.now();
+    if (document.visibilityState === 'hidden') {
+      sendPing({ isVisible: false, isActive: false, keepalive: true });
+    } else {
+      markActivity();
+    }
+  };
+
+  const onPageHide = () => {
+    if (!cleanedUp && sessionId && sessionToken && !alreadyCounted) {
+      sendPing({ isVisible: document.visibilityState === 'visible', isActive: false, keepalive: true });
+    }
+  };
+
+  window.addEventListener('pointerdown', markActivity, { passive: true });
+  window.addEventListener('keydown', markActivity, { passive: true });
+  window.addEventListener('wheel', markActivity, { passive: true });
+  window.addEventListener('touchstart', markActivity, { passive: true });
+  window.addEventListener('scroll', markActivity, { passive: true });
+  window.addEventListener('mousemove', onMouseMove, { passive: true });
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  window.addEventListener('pagehide', onPageHide);
+
+  (async () => {
+    try {
+      const { visitToken, isNewVisit } = await resolveVisitHeadersForStart();
+      if (cleanedUp) return;
+      const authToken = await getAuthToken();
+      if (cleanedUp) return;
+      const headers = { 'Content-Type': 'application/json' };
+      if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
+      if (visitToken) headers['X-SP-Visit'] = visitToken;
+      if (isNewVisit) headers['X-SP-New-Visit'] = '1';
+
+      const resp = await fetch('/api/catalog/views/start', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({ contentId, src }),
+      });
+      if (!resp.ok || cleanedUp) return;
+      const data = await resp.json();
+      if (cleanedUp) return;
+
+      if (data.visitToken) {
+        storeVisitTokenAcrossOpenSite(data.visitToken);
+      }
+      if (typeof data.thresholdSeconds === 'number' && data.thresholdSeconds > 0) {
+        thresholdSeconds = data.thresholdSeconds;
+      }
+      if (data.alreadyCountedInVisit || !data.sessionId || !data.sessionToken) {
+        alreadyCounted = true;
+        return;
+      }
+
+      sessionId = data.sessionId;
+      sessionToken = data.sessionToken;
+      serverConfirmedActive = Number(data.activeSeconds || 0);
+      lastTickMs = Date.now();
+
+      tickTimer = setInterval(() => {
+        if (cleanedUp || alreadyCounted) return;
+        const now = Date.now();
+        const elapsedMs = Math.max(0, Math.min(2000, now - lastTickMs));
+        lastTickMs = now;
+
+        const isVisible = document.visibilityState === 'visible';
+        const isUserActive = playbackState.isVideoPlaying || now - lastActivityAt <= ACTIVE_GRACE_MS;
+
+        if (isVisible && isUserActive) {
+          pendingActiveMs += elapsedMs;
+        }
+
+        const totalEstSec = serverConfirmedActive + Math.floor(pendingActiveMs / 1000);
+        if (pendingActiveMs >= 20_000 || (totalEstSec >= thresholdSeconds && pendingActiveMs >= 1000)) {
+          sendPing({ isVisible, isActive: isUserActive });
+        }
+      }, 1000);
+    } catch {}
+  })();
+
+  return () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    if (tickTimer) {
+      clearInterval(tickTimer);
+      tickTimer = null;
+    }
+    window.removeEventListener('pointerdown', markActivity);
+    window.removeEventListener('keydown', markActivity);
+    window.removeEventListener('wheel', markActivity);
+    window.removeEventListener('touchstart', markActivity);
+    window.removeEventListener('scroll', markActivity);
+    window.removeEventListener('mousemove', onMouseMove);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    window.removeEventListener('pagehide', onPageHide);
+    if (sessionId && sessionToken && !alreadyCounted && pendingActiveMs >= 1000) {
+      sendPing({ isVisible: document.visibilityState === 'visible', isActive: false, keepalive: true });
+    }
+  };
+}
+
+async function loadReaderRecommendations(contentId, fallbackRelated = [], { signal } = {}) {
   const slot = document.getElementById('rd-recommendations-slot');
   if (!slot) return;
 
   try {
-    const data = await apiFetch(`/api/videos/${contentId}/related?includeExternal=1`);
-    if (!slot.isConnected) return;
+    const data = await apiFetch(`/api/videos/${contentId}/related?includeExternal=1`, { signal });
+    if (!slot.isConnected || signal?.aborted) return;
 
     const sections = [
       { key: 'continueLearning', title: 'Continue Learning', items: data.continueLearning || [] },
@@ -1632,8 +2139,8 @@ async function loadReaderRecommendations(contentId, fallbackRelated = []) {
     document.querySelectorAll('#rd-complete-next-list .rd-rec-link').forEach((link) => {
       link.addEventListener('click', () => trackClick(link.dataset.recId, 'postComplete'));
     });
-  } catch {
-    if (!slot.isConnected) return;
+  } catch (err) {
+    if (err?.name === 'AbortError' || signal?.aborted || !slot.isConnected) return;
     if (fallbackRelated?.length) {
       slot.innerHTML = `
         <section class="mt-10 sm:mt-16 pt-8 sm:pt-10 border-t border-slate-200 dark:border-slate-800">

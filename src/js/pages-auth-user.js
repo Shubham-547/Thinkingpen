@@ -3401,7 +3401,7 @@ export async function renderUserDashboardPage(container, activeTab = 'overview')
           <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
             <div class="flex flex-col items-center text-center gap-3 pb-5 border-b border-slate-100 dark:border-slate-800">
               <div class="relative inline-block">
-                <button type="button" id="profile-avatar-view-btn" aria-label="View profile photo" title="View profile photo" class="w-[130px] h-[130px] sm:w-[145px] sm:h-[145px] lg:w-[155px] lg:h-[155px] rounded-full overflow-hidden flex items-center justify-center border-2 border-slate-200 dark:border-slate-700 shadow-sm hover:ring-4 hover:ring-[#0F2547]/15 dark:hover:ring-sky-400/25 transition-all focus:outline-none focus-visible:ring-4 focus-visible:ring-[#0F2547]/30 dark:focus-visible:ring-sky-400/40 cursor-pointer">
+                <button type="button" id="profile-avatar-view-btn" aria-label="View profile photo" title="View profile photo" class="w-[130px] h-[130px] sm:w-[145px] sm:h-[145px] lg:w-[168px] lg:h-[168px] xl:w-[176px] xl:h-[176px] rounded-full overflow-hidden flex items-center justify-center border-2 border-slate-200 dark:border-slate-700 shadow-sm hover:ring-4 hover:ring-[#0F2547]/15 dark:hover:ring-sky-400/25 transition-all focus:outline-none focus-visible:ring-4 focus-visible:ring-[#0F2547]/30 dark:focus-visible:ring-sky-400/40 cursor-pointer">
                   <span id="profile-avatar-visual" class="w-full h-full rounded-full overflow-hidden flex items-center justify-center">
                     ${renderUserAvatarInnerHtml(u, 'text-4xl sm:text-5xl')}
                   </span>
@@ -3588,9 +3588,9 @@ export async function renderUserDashboardPage(container, activeTab = 'overview')
 
     container.innerHTML = `
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
-        <div class="flex flex-col lg:flex-row gap-5 lg:gap-8">
-          <aside class="lg:w-60 shrink-0">
-            <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-3 sm:p-4">
+        <div class="flex flex-col lg:flex-row lg:items-start gap-5 lg:gap-8">
+          <aside class="lg:w-60 shrink-0 lg:sticky lg:top-[84px] lg:self-start">
+            <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-3 sm:p-4 lg:max-h-[calc(100vh-100px)] lg:overflow-y-auto">
               <div class="flex items-center justify-between gap-3 px-2 sm:px-3 pb-2.5 mb-2.5 border-b border-slate-100 dark:border-slate-800">
                 <div class="min-w-0">
                   <div class="font-semibold text-sm text-slate-900 dark:text-white truncate">${esc(store.user.name)}</div>

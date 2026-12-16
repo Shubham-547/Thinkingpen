@@ -596,7 +596,7 @@ export function renderDraftContentSectionHtml(payload) {
             value="${esc(draftsListState.q)}"
             placeholder="Search content..."
             autocomplete="off"
-            class="w-full min-h-[44px] pl-10 pr-10 py-2 text-sm rounded-full sm:rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111A2E] text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-[#5a1fd8] dark:focus:border-sky-400"
+            class="w-full min-h-[44px] pl-10 pr-10 py-2 text-sm rounded-full sm:rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111A2E] text-slate-900 dark:text-slate-100 placeholder:text-slate-800 dark:placeholder:text-slate-300 focus:outline-none focus:border-[#5a1fd8] dark:focus:border-sky-400"
           />
           <button
             type="button"
