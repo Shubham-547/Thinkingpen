@@ -29,9 +29,12 @@
     <meta name="twitter:image" content="https://scholarpress.onrender.com/scholarpress-app-icon.png" />
     <meta name="theme-color" content="#5a1fd8" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <link rel="icon" type="image/png" sizes="96x96" href="/assets/aistudio/scholarpress-favicon-96x96.png" />
+    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+    <link rel="shortcut icon" href="/favicon.ico" />
     <link rel="icon" type="image/png" sizes="48x48" href="/assets/aistudio/scholarpress-favicon-48x48.png" />
-    <link rel="icon" type="image/png" sizes="120x120" href="/assets/aistudio/scholarpress_consent_logo_120x120_b400783a.png" />
+    <link rel="icon" type="image/png" sizes="96x96" href="/assets/aistudio/scholarpress-favicon-96x96.png" />
+    <link rel="icon" type="image/png" sizes="144x144" href="/assets/aistudio/scholarpress-favicon-144x144.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/assets/aistudio/scholarpress-icon-192x192.png" />
     <link rel="apple-touch-icon" href="/scholarpress-app-icon.png" />
     <script type="application/ld+json">
       {
@@ -41,7 +44,12 @@
             "@type": "Organization",
             "name": "ScholarPress",
             "url": "https://scholarpress.onrender.com/",
-            "logo": "https://scholarpress.onrender.com/scholarpress-app-icon.png"
+            "logo": {
+              "@type": "ImageObject",
+              "url": "https://scholarpress.onrender.com/scholarpress-app-icon.png",
+              "width": 1024,
+              "height": 1024
+            }
           },
           {
             "@type": "WebSite",

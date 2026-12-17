@@ -2597,6 +2597,13 @@ async function startServer() {
   });
 
   // Serve public root icon assets with 30-day SWR cache lifetime in both dev and production
+  app.get('/favicon.ico', (_req, res) => {
+    res.setHeader('Content-Type', 'image/x-icon');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=2592000, stale-while-revalidate=86400');
+    return res.sendFile(path.resolve(process.cwd(), 'public/favicon.ico'));
+  });
+
   app.get('/scholarpress-app-icon.png', (_req, res) => {
     res.setHeader('Content-Type', 'image/png');
     res.setHeader('Cache-Control', 'public, max-age=2592000, stale-while-revalidate=86400');
