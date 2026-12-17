@@ -462,7 +462,7 @@ function renderHeaderHtml() {
           <svg class="w-4 h-4" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
         </button>
         <button type="button" id="theme-toggle-btn" aria-label="Toggle light and dark theme" title="${isDark ? 'Switch to light mode' : 'Switch to dark mode'}"
-          class="hidden sm:flex min-w-[38px] min-h-[38px] 2xl:min-w-[40px] 2xl:min-h-[40px] items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors shrink-0">
+          class="hidden sm:flex min-w-[38px] min-h-[38px] 2xl:min-w-[40px] 2xl:min-h-[40px] items-center justify-center rounded-full text-slate-600 dark:text-white hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors shrink-0">
           ${themeIcon}
         </button>
         <button type="button" id="user-menu-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="user-menu-dropdown" class="flex items-center gap-1.5 sm:gap-2 px-2 sm:px-2.5 2xl:px-3 py-1 sm:py-1.5 min-h-[34px] sm:min-h-[38px] 2xl:min-h-[40px] rounded-full border border-indigo-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-indigo-50/70 dark:hover:bg-slate-800 text-xs font-semibold text-[#0f0f4d] dark:text-white transition-colors whitespace-nowrap shrink-0">
@@ -499,7 +499,7 @@ function renderHeaderHtml() {
           <svg class="w-4 h-4" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
         </button>
         <button type="button" id="theme-toggle-btn" aria-label="Toggle light and dark theme" title="${isDark ? 'Switch to light mode' : 'Switch to dark mode'}"
-          class="hidden sm:flex min-w-[38px] min-h-[38px] 2xl:min-w-[40px] 2xl:min-h-[40px] items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors shrink-0">
+          class="hidden sm:flex min-w-[38px] min-h-[38px] 2xl:min-w-[40px] 2xl:min-h-[40px] items-center justify-center rounded-full text-slate-600 dark:text-white hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors shrink-0">
           ${themeIcon}
         </button>
         <!-- Mobile matches Image 1 (Login filled purple, Sign Up outlined); Desktop matches Image 2 (Login outlined, Sign Up filled purple) -->
@@ -552,9 +552,9 @@ function renderHeaderHtml() {
 
         <!-- Right Zone: Desktop Compact Search + Auth / User Controls -->
         <div class="flex items-center gap-1.5 sm:gap-2 xl:gap-2.5 shrink-0">
-          <form id="header-search-form" role="search" class="hidden xl:flex items-center bg-white dark:bg-[#111A2E] rounded-full h-10 2xl:h-11 xl:w-44 2xl:w-56 pl-3.5 2xl:pl-4 pr-2 2xl:pr-3 border border-indigo-100 dark:border-slate-700 shadow-[0_3px_10px_rgba(80,80,160,0.08)] dark:shadow-none shrink-0">
-            <input type="search" id="header-search-input" aria-label="Search notes, lectures, and resources" placeholder="Search notes, lectures..." class="flex-1 min-w-0 bg-transparent border-0 outline-none text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-800 dark:placeholder:text-slate-300" />
-            <button type="submit" aria-label="Search" class="min-w-[34px] min-h-[34px] flex items-center justify-center text-slate-700 dark:text-slate-300 hover:text-[#5a1fd8] shrink-0">
+          <form id="header-search-form" role="search" class="hidden xl:flex items-center bg-white rounded-full h-10 2xl:h-11 xl:w-44 2xl:w-56 pl-3.5 2xl:pl-4 pr-2 2xl:pr-3 border border-indigo-100 shadow-[0_3px_10px_rgba(80,80,160,0.08)] shrink-0">
+            <input type="search" id="header-search-input" aria-label="Search notes, lectures, and resources" placeholder="Search notes, lectures..." class="flex-1 min-w-0 bg-white border-0 outline-none text-xs text-slate-900 placeholder:text-slate-800" />
+            <button type="submit" aria-label="Search" class="min-w-[34px] min-h-[34px] flex items-center justify-center text-slate-700 hover:text-[#5a1fd8] shrink-0">
               <svg class="w-4 h-4" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
             </button>
           </form>
@@ -581,7 +581,7 @@ function renderHeaderHtml() {
           <a href="/explore" class="mobile-nav-link flex items-center min-h-[40px] px-3 rounded-lg bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-medium">Explore All</a>
           <a href="/categories" class="mobile-nav-link flex items-center min-h-[40px] px-3 rounded-lg bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-medium">Categories</a>
           <a href="/pdf-library" class="mobile-nav-link flex items-center min-h-[40px] px-3 rounded-lg bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-medium">PDF Library</a>
-          <button type="button" id="mobile-drawer-theme-btn" class="flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-medium text-left">
+          <button type="button" id="mobile-drawer-theme-btn" class="flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-white font-medium text-left">
             ${themeIcon}<span>${isDark ? 'Light Mode' : 'Dark Mode'}</span>
           </button>
         </div>

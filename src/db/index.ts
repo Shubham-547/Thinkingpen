@@ -16,11 +16,13 @@ export const createPool = () => {
     );
     const commonConfig = {
       max: maxConnections,
-      idleTimeoutMillis: 20_000,
+      idleTimeoutMillis: 10_000,
+      maxLifetimeSeconds: 300,
       connectionTimeoutMillis: 10_000,
       statement_timeout: 15_000,
       query_timeout: 15_000,
       keepAlive: true,
+      keepAliveInitialDelayMillis: 10_000,
       allowExitOnIdle: false,
     };
 
@@ -43,7 +45,16 @@ export const createPool = () => {
     global._postgresPool = new Pool(poolConfig);
 
     global._postgresPool.on('error', (err) => {
-      console.error('Unexpected error on idle SQL pool client:', err);
+      // pg-pool already evicts and closes the idle client before emitting 'error'.
+      // Transient idle socket drops (e.g. Cloud SQL / proxy idle sweeps) are normal and recover automatically on next query.
+      if (isTransientDbError(err)) {
+        return;
+      }
+      const errObj = err as { code?: unknown; message?: unknown };
+      console.error('Unexpected error on idle SQL pool client:', {
+        code: errObj?.code ?? 'UNKNOWN',
+        message: String(errObj?.message || err),
+      });
     });
   }
   return global._postgresPool;
