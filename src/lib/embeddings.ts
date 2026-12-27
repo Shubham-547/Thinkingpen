@@ -1,16 +1,12 @@
 import crypto from 'node:crypto';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { GoogleGenAI } from '@google/genai';
-import { db } from '../db/index.ts';
-import {
-  categories,
-  contentEmbeddings,
-  contents,
-  contentTags,
-  subjects,
-  users,
-} from '../db/schema.ts';
 import { LruCache } from './dsa.ts';
+import {
+  getContentEmbeddingMongo,
+  listContentIdsMissingEmbeddingsMongo,
+  loadContentEmbeddingSourceMongo,
+  upsertContentEmbeddingMongo,
+} from '../db/mongo/index.ts';
 
 const GEMINI_EMBED_MODEL = 'gemini-embedding-2';
 const LOCAL_VECTOR_DIM = 128;
@@ -586,71 +582,20 @@ function buildContentEmbeddingDocument(row: {
  */
 export async function syncContentEmbedding(contentId: number): Promise<void> {
   try {
-    const [row] = await db
-      .select({
-        id: contents.id,
-        title: contents.title,
-        shortDescription: contents.shortDescription,
-        authorName: contents.authorName,
-        publisherName: contents.publisherName,
-        contentType: contents.contentType,
-        language: contents.language,
-        classLevel: contents.classLevel,
-        chapter: contents.chapter,
-        topic: contents.topic,
-        chapterOrder: contents.chapterOrder,
-        studyLabel: contents.studyLabel,
-        status: contents.status,
-        deletedAt: contents.deletedAt,
-        creatorName: users.name,
-        categoryName: categories.name,
-        subjectName: subjects.name,
-      })
-      .from(contents)
-      .innerJoin(users, eq(contents.creatorId, users.id))
-      .leftJoin(categories, eq(contents.categoryId, categories.id))
-      .leftJoin(subjects, eq(contents.subjectId, subjects.id))
-      .where(eq(contents.id, contentId))
-      .limit(1);
-
+    const jobStartedAt = new Date();
     const allowedStatuses = new Set(['approved', 'draft', 'pending', 'changes_requested', 'rejected']);
-    if (!row || row.deletedAt || !allowedStatuses.has(row.status)) {
-      return;
-    }
-
-    const tagsRows = await db
-      .select({ tag: contentTags.tag })
-      .from(contentTags)
-      .where(eq(contentTags.contentId, contentId));
-
-    const docInfo = buildContentEmbeddingDocument({
-      ...row,
-      tags: tagsRows.map((t) => t.tag),
-    });
-
     const desiredModel = isGeminiEmbeddingsConfigured() ? GEMINI_EMBED_MODEL : 'local-edu-v1';
 
-    const [existing] = await db
-      .select({
-        metadataHash: contentEmbeddings.metadataHash,
-        embeddingModel: contentEmbeddings.embeddingModel,
-      })
-      .from(contentEmbeddings)
-      .where(eq(contentEmbeddings.contentId, contentId))
-      .limit(1);
-
-    if (
-      existing &&
-      existing.metadataHash === docInfo.metadataHash &&
-      existing.embeddingModel === desiredModel
-    ) {
+    const source = await loadContentEmbeddingSourceMongo(contentId);
+    if (!source || source.deletedAt || !allowedStatuses.has(source.status)) return;
+    const docInfo = buildContentEmbeddingDocument(source);
+    const existing = await getContentEmbeddingMongo(contentId);
+    if (existing && existing.metadataHash === docInfo.metadataHash && existing.embeddingModel === desiredModel) {
       return;
     }
-
     const fallbackVector = computeLocalSemanticVector(docInfo.normalizedDoc);
     let primaryVector = fallbackVector;
     let usedModel = 'local-edu-v1';
-
     const ai = getGenAiClient();
     if (ai) {
       try {
@@ -667,66 +612,28 @@ export async function syncContentEmbedding(contentId: number): Promise<void> {
         console.warn(`Gemini embedding skipped for content ${contentId}:`, (err as Error).message);
       }
     }
-
-    await db
-      .insert(contentEmbeddings)
-      .values({
-        contentId,
-        metadataHash: docInfo.metadataHash,
-        embeddingModel: usedModel,
-        dimensions: primaryVector.length,
-        vectorJson: primaryVector,
-        fallbackVectorJson: fallbackVector,
-        normalizedDoc: docInfo.normalizedDoc,
-        extractedMeta: docInfo.extractedMeta as unknown as Record<string, unknown>,
-        updatedAt: new Date(),
-      })
-      .onConflictDoUpdate({
-        target: contentEmbeddings.contentId,
-        set: {
-          metadataHash: docInfo.metadataHash,
-          embeddingModel: usedModel,
-          dimensions: primaryVector.length,
-          vectorJson: primaryVector,
-          fallbackVectorJson: fallbackVector,
-          normalizedDoc: docInfo.normalizedDoc,
-          extractedMeta: docInfo.extractedMeta as unknown as Record<string, unknown>,
-          updatedAt: new Date(),
-        },
-      });
+    await upsertContentEmbeddingMongo({
+      contentId,
+      metadataHash: docInfo.metadataHash,
+      embeddingModel: usedModel,
+      vector: primaryVector,
+      fallbackVector,
+      normalizedDoc: docInfo.normalizedDoc,
+      extractedMeta: docInfo.extractedMeta as unknown as Record<string, unknown>,
+      jobStartedAt,
+    });
   } catch (err) {
     console.warn(`syncContentEmbedding(${contentId}) warning:`, (err as Error).message);
   }
 }
 
 export async function backfillMissingEmbeddings(): Promise<number> {
-  const approvedRows = await db
-    .select({ id: contents.id })
-    .from(contents)
-    .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt)));
-
-  if (approvedRows.length === 0) return 0;
-  const ids = approvedRows.map((r) => r.id);
-
-  const existing = await db
-    .select({
-      contentId: contentEmbeddings.contentId,
-      embeddingModel: contentEmbeddings.embeddingModel,
-    })
-    .from(contentEmbeddings)
-    .where(inArray(contentEmbeddings.contentId, ids));
-
   const desiredModel = isGeminiEmbeddingsConfigured() ? GEMINI_EMBED_MODEL : 'local-edu-v1';
-  const upToDate = new Set(
-    existing.filter((e) => e.embeddingModel === desiredModel).map((e) => e.contentId)
-  );
-
+  const missingIds = await listContentIdsMissingEmbeddingsMongo(desiredModel);
   let indexed = 0;
-  for (const id of ids) {
-    if (!upToDate.has(id)) {
-      await syncContentEmbedding(id);
-      indexed += 1;
-    }
+  for (const id of missingIds) {
+    await syncContentEmbedding(id);
+    indexed += 1;
   }
   return indexed;
 }

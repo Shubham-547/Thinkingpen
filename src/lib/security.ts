@@ -1,21 +1,48 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 
-const SESSION_SECRET = (() => {
-  const configured = (process.env.SESSION_SECRET || '').trim();
-  if (configured && configured.length >= 16) return configured;
-  if (process.env.NODE_ENV === 'production') {
-    console.warn(
-      '[SECURITY WARNING] SESSION_SECRET is unset or shorter than 16 chars in production; generating an ephemeral per-boot CSPRNG secret.'
-    );
-    return crypto.randomBytes(48).toString('hex');
+export const MIN_PRODUCTION_SESSION_SECRET_BYTES = 32;
+
+const OBVIOUS_PLACEHOLDER_SECRET_RE = /^(change[-_]?me|placeholder|replace[-_]?me|example|<.+>)/i;
+
+export function resolveSessionSecret(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = (env.SESSION_SECRET || '').trim();
+  const isProd = String(env.NODE_ENV || '').trim().toLowerCase() === 'production';
+
+  if (isProd) {
+    if (!configured) {
+      throw new Error(
+        'SESSION_SECRET must be explicitly configured in production (minimum 32 bytes).'
+      );
+    }
+    if (OBVIOUS_PLACEHOLDER_SECRET_RE.test(configured)) {
+      throw new Error(
+        'SESSION_SECRET cannot use a placeholder value in production.'
+      );
+    }
+    if (Buffer.byteLength(configured, 'utf8') < MIN_PRODUCTION_SESSION_SECRET_BYTES) {
+      throw new Error(
+        `SESSION_SECRET must contain at least ${MIN_PRODUCTION_SESSION_SECRET_BYTES} bytes in production.`
+      );
+    }
+    return configured;
   }
+
+  if (configured && configured.length >= 16) return configured;
   // Stable dev-only secret derived from local workspace path (never reusing DB passwords)
   return crypto
     .createHash('sha256')
     .update(`scholarpress-local-dev:${process.cwd()}`)
     .digest('hex');
-})();
+}
+
+export function assertProductionSessionSecret(env: NodeJS.ProcessEnv = process.env): void {
+  if (String(env.NODE_ENV || '').trim().toLowerCase() === 'production') {
+    resolveSessionSecret(env);
+  }
+}
+
+const SESSION_SECRET = resolveSessionSecret();
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');

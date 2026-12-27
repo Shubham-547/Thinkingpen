@@ -28,14 +28,36 @@ function getConfiguredFromHeader(senderName = 'ScholarPress'): string {
   return `${senderName} <${senderEmail}>`;
 }
 
-function isLoadTestMailMockEnabled(): boolean {
-  if (process.env.ENABLE_LOAD_TEST_MAIL_MOCK !== '1' || process.env.OTP_TEST_MODE !== 'mock') {
+/**
+ * Strict fail-closed guard: load-test mail mocking is permitted ONLY in explicit
+ * non-production environments and NEVER on MongoDB production configs.
+ */
+export function isLoadTestMailMockEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.ENABLE_LOAD_TEST_MAIL_MOCK !== '1' || env.OTP_TEST_MODE !== 'mock') {
     return false;
   }
-  const dbUrl = String(process.env.DATABASE_URL || '');
-  if (dbUrl.includes('dpg-dbuogom7bikc73aipjkg')) {
+
+  const nodeEnv = String(env.NODE_ENV || '').trim().toLowerCase();
+  const monitoringEnv = String(env.MONITORING_ENV || '').trim().toLowerCase();
+  if (nodeEnv === 'production' || monitoringEnv === 'production' || monitoringEnv === 'prod') {
     return false;
   }
+  if (String(env.RENDER || '').trim().toLowerCase() === 'true') {
+    return false;
+  }
+
+  const mongoUri = String(env.MONGODB_URI || '').trim().toLowerCase();
+  const mongoDbName = String(env.MONGODB_DB_NAME || '').trim().toLowerCase();
+  if (
+    mongoUri.startsWith('mongodb+srv://') &&
+    nodeEnv !== 'test'
+  ) {
+    return false;
+  }
+  if (mongoDbName.includes('prod') || mongoDbName.includes('live')) {
+    return false;
+  }
+
   return true;
 }
 

@@ -1,18 +1,22 @@
 import crypto from 'node:crypto';
-import { and, eq, sql } from 'drizzle-orm';
-import { db } from '../db/index.ts';
+import { getMongoCollection } from '../db/mongo/client.ts';
+import { MONGO_COLLECTIONS } from '../db/mongo/collections.ts';
 import {
-  adminSettings,
-  commissionRecords,
-  contents,
-  creatorProfiles,
-  creatorWallets,
-  notifications,
-  payments,
-  purchases,
-  transactions,
-} from '../db/schema.ts';
-import { getCachedAdminSettingsMap } from '../db/bootstrap.ts';
+  claimRefundLeaseMongo,
+  finalizeRefundMongo,
+  FinanceConflictError,
+  getContentCommissionMetaMongo,
+  getCreatorCommissionMetaMongo,
+  getDefaultCommissionSettingMongo,
+  matchRazorpayRefundCandidates,
+  persistGatewayRefundedMongo,
+  persistGatewayRefundOutcomeMongo,
+  REFUND_MAX_RECONCILE_PAGES,
+  settleVerifiedPaymentMongo,
+  toPaymentApiDto,
+  type RazorpayRefundItem,
+  type SettlementContentInfo,
+} from '../db/mongo/index.ts';
 import { invalidateCatalogCache } from './cache.ts';
 
 export interface GatewayConfig {
@@ -22,32 +26,105 @@ export interface GatewayConfig {
   currency: 'INR';
   configured: boolean;
   webhookConfigured: boolean;
+  sandboxAllowed: boolean;
+  checkoutAvailable: boolean;
 }
 
-export function getPaymentGatewayConfig(): GatewayConfig {
-  const keyId = process.env.RAZORPAY_KEY_ID?.trim() || '';
-  const keySecret = process.env.RAZORPAY_KEY_SECRET?.trim() || '';
+export class PaymentUnavailableError extends Error {
+  public readonly httpStatus = 503;
+  public readonly code: string;
+
+  constructor(
+    message = 'Paid checkout is temporarily unavailable because live payment credentials are not configured.',
+    code = 'PAYMENT_GATEWAY_UNAVAILABLE'
+  ) {
+    super(message);
+    this.name = 'PaymentUnavailableError';
+    this.code = code;
+  }
+}
+
+export function isProductionPaymentMode(env: NodeJS.ProcessEnv = process.env): boolean {
+  return String(env.NODE_ENV || '').trim().toLowerCase() === 'production';
+}
+
+export function isSandboxCheckoutAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !isProductionPaymentMode(env);
+}
+
+export function getPaymentGatewayConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig {
+  const keyId = env.RAZORPAY_KEY_ID?.trim() || '';
+  const keySecret = env.RAZORPAY_KEY_SECRET?.trim() || '';
+  const webhookConfigured = Boolean(env.RAZORPAY_WEBHOOK_SECRET?.trim());
   const configured = Boolean(keyId && keySecret);
   const mode: 'live' | 'sandbox' =
     configured && !keyId.startsWith('rzp_test_') ? 'live' : 'sandbox';
+  const sandboxAllowed = isSandboxCheckoutAllowed(env);
+  const checkoutAvailable = isProductionPaymentMode(env)
+    ? mode === 'live' && configured && webhookConfigured
+    : true;
   return {
     provider: 'razorpay',
     mode,
-    keyId: configured ? keyId : null,
+    keyId: configured && (sandboxAllowed || mode === 'live') ? keyId : null,
     currency: 'INR',
     configured,
-    webhookConfigured: Boolean(process.env.RAZORPAY_WEBHOOK_SECRET?.trim()),
+    webhookConfigured,
+    sandboxAllowed,
+    checkoutAvailable,
   };
+}
+
+/**
+ * In production (NODE_ENV=production), paid checkout must fail closed unless live
+ * Razorpay API credentials (non-test keyId + keySecret) and webhook secret are configured.
+ */
+export function assertProductionPaymentGatewayReady(
+  env: NodeJS.ProcessEnv = process.env
+): GatewayConfig {
+  const cfg = getPaymentGatewayConfig(env);
+  if (!isProductionPaymentMode(env)) {
+    return cfg;
+  }
+  if (!cfg.configured) {
+    throw new PaymentUnavailableError(
+      'Paid checkout is temporarily unavailable because live Razorpay credentials are not configured.',
+      'PAYMENT_GATEWAY_UNAVAILABLE'
+    );
+  }
+  if (cfg.mode !== 'live') {
+    throw new PaymentUnavailableError(
+      'Paid checkout is unavailable because test/sandbox Razorpay keys are not permitted in production.',
+      'PAYMENT_SANDBOX_FORBIDDEN'
+    );
+  }
+  if (!cfg.keyId) {
+    throw new PaymentUnavailableError(
+      'Paid checkout is temporarily unavailable because live Razorpay credentials are not configured.',
+      'PAYMENT_GATEWAY_UNAVAILABLE'
+    );
+  }
+  if (!cfg.webhookConfigured) {
+    throw new PaymentUnavailableError(
+      'Paid checkout is temporarily unavailable because the Razorpay webhook secret is not configured.',
+      'PAYMENT_WEBHOOK_UNCONFIGURED'
+    );
+  }
+  return cfg;
 }
 
 const EPHEMERAL_SANDBOX_SECRET = crypto.randomBytes(32).toString('hex');
 
 function getSigningSecret(): string {
-  return (
-    process.env.RAZORPAY_KEY_SECRET?.trim() ||
-    process.env.SESSION_SECRET?.trim() ||
-    EPHEMERAL_SANDBOX_SECRET
-  );
+  const razorpaySecret = process.env.RAZORPAY_KEY_SECRET?.trim() || '';
+  if (razorpaySecret) return razorpaySecret;
+  if (isProductionPaymentMode()) {
+    throw new PaymentUnavailableError(
+      'Payment signature verification is unavailable because live Razorpay credentials are not configured.',
+      'PAYMENT_GATEWAY_UNAVAILABLE'
+    );
+  }
+  return process.env.SESSION_SECRET?.trim() || EPHEMERAL_SANDBOX_SECRET;
 }
 
 export async function createRazorpayOrder(params: {
@@ -55,7 +132,7 @@ export async function createRazorpayOrder(params: {
   receipt: string;
   notes: Record<string, string>;
 }): Promise<{ orderId: string; mode: 'live' | 'sandbox'; keyId: string | null }> {
-  const cfg = getPaymentGatewayConfig();
+  const cfg = assertProductionPaymentGatewayReady();
   const amountPaise = Math.round(params.amountInr * 100);
 
   if (cfg.configured && cfg.keyId) {
@@ -86,7 +163,13 @@ export async function createRazorpayOrder(params: {
     return { orderId: order.id, mode: cfg.mode, keyId: cfg.keyId };
   }
 
-  // Sandbox / Test mode when gateway credentials are not yet supplied
+  // Sandbox / Test mode is strictly limited to non-production (dev/staging)
+  if (!isSandboxCheckoutAllowed()) {
+    throw new PaymentUnavailableError(
+      'Sandbox checkout orders are disabled in production.',
+      'PAYMENT_SANDBOX_FORBIDDEN'
+    );
+  }
   const orderId = `order_sandbox_${crypto.randomBytes(8).toString('hex')}`;
   return { orderId, mode: 'sandbox', keyId: null };
 }
@@ -192,78 +275,224 @@ export async function verifyAndCaptureRazorpayPayment(params: {
   }
 }
 
-async function issueRazorpayApiRefund(params: {
+export interface RazorpayRefundListResult {
+  items: RazorpayRefundItem[];
+  paginationComplete: boolean;
+  skipped?: boolean;
+  isSandbox?: boolean;
+  malformed?: boolean;
+  credentialsMissing?: boolean;
+  reason?: string;
+}
+
+export async function getRazorpayPaymentRefunds(params: {
   providerPaymentId: string;
-  amountInr: number;
-  receiptNumber: string;
-  reason: string;
-}): Promise<string | null> {
+  maxPages?: number;
+}): Promise<RazorpayRefundListResult> {
+  if (!params.providerPaymentId) {
+    return {
+      items: [],
+      paginationComplete: false,
+      malformed: true,
+      reason: 'Missing Razorpay providerPaymentId for refund reconciliation.',
+    };
+  }
+  if (params.providerPaymentId.startsWith('pay_sandbox_')) {
+    return { items: [], paginationComplete: false, skipped: true, isSandbox: true };
+  }
   const authHeader = getRazorpayBasicAuthHeader();
-  if (!authHeader || !params.providerPaymentId || params.providerPaymentId.startsWith('pay_sandbox_')) {
-    return null;
+  if (!authHeader) {
+    return {
+      items: [],
+      paginationComplete: false,
+      credentialsMissing: true,
+      reason: 'Razorpay credentials are not configured; cannot verify existing refunds.',
+    };
   }
 
-  const res = await fetch(
-    `https://api.razorpay.com/v1/payments/${encodeURIComponent(params.providerPaymentId)}/refund`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: authHeader,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        amount: Math.round(params.amountInr * 100),
-        speed: 'normal',
-        notes: {
-          receipt: params.receiptNumber,
-          reason: params.reason.slice(0, 200),
-        },
-      }),
-      signal: AbortSignal.timeout(12_000),
+  const pageSize = 100;
+  const maxPages = params.maxPages ?? REFUND_MAX_RECONCILE_PAGES;
+  const allItems: RazorpayRefundItem[] = [];
+
+  for (let page = 0; page < maxPages; page += 1) {
+    const skip = page * pageSize;
+    const res = await fetch(
+      `https://api.razorpay.com/v1/payments/${encodeURIComponent(params.providerPaymentId)}/refunds?count=${pageSize}&skip=${skip}`,
+      {
+        method: 'GET',
+        headers: { Authorization: authHeader },
+        signal: AbortSignal.timeout(10_000),
+      }
+    );
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`Razorpay refund list failed (${res.status}): ${errText}`);
     }
-  );
+
+    let rawBody: unknown;
+    try {
+      rawBody = await res.json();
+    } catch (err) {
+      return {
+        items: allItems,
+        paginationComplete: false,
+        malformed: true,
+        reason: `Razorpay refund list returned unreadable JSON: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+
+    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+      return {
+        items: allItems,
+        paginationComplete: false,
+        malformed: true,
+        reason: 'Razorpay refund list response body is not a JSON object.',
+      };
+    }
+
+    const body = rawBody as { items?: unknown; count?: unknown };
+    if (!Array.isArray(body.items)) {
+      return {
+        items: allItems,
+        paginationComplete: false,
+        malformed: true,
+        reason: 'Razorpay refund list response is missing the items array.',
+      };
+    }
+
+    if (
+      body.count !== undefined &&
+      (typeof body.count !== 'number' || !Number.isInteger(body.count) || body.count < 0 || body.count !== body.items.length)
+    ) {
+      return {
+        items: allItems,
+        paginationComplete: false,
+        malformed: true,
+        reason: `Razorpay refund list pagination count (${String(body.count)}) is invalid or does not match items length (${body.items.length}).`,
+      };
+    }
+
+    const batch = body.items as RazorpayRefundItem[];
+    allItems.push(...batch);
+    if (batch.length < pageSize) {
+      return { items: allItems, paginationComplete: true };
+    }
+  }
+
+  return {
+    items: allItems,
+    paginationComplete: false,
+    reason: `Razorpay refund list reached max pagination cap (${maxPages} pages).`,
+  };
+}
+
+type RazorpayRefundAttemptOutcome =
+  | { kind: 'sandbox_skipped'; gatewayRefundId: null }
+  | { kind: 'credentials_missing'; error: string }
+  | { kind: 'ok'; gatewayRefundId: string | null }
+  | { kind: 'already_refunded'; gatewayRefundId: null }
+  | { kind: 'definite_4xx'; error: string }
+  | { kind: 'unknown_timeout_5xx'; error: string };
+
+/**
+ * Issues a Razorpay refund POST request.
+ *
+ * NOTE: Razorpay's POST /v1/payments/{id}/refund API does not document a client
+ * idempotency-key header. To mitigate duplicate refunds across worker crashes,
+ * callers must persist `attemptId` in `notes` and run paginated GET /refunds
+ * reconciliation on every expired lease takeover and `gateway_unknown` retry.
+ */
+async function issueRazorpayApiRefund(params: {
+  providerPaymentId: string;
+  amountPaise: number;
+  receiptNumber: string;
+  reason: string;
+  attemptId?: string;
+}): Promise<RazorpayRefundAttemptOutcome> {
+  if (params.providerPaymentId.startsWith('pay_sandbox_')) {
+    return { kind: 'sandbox_skipped', gatewayRefundId: null };
+  }
+  const authHeader = getRazorpayBasicAuthHeader();
+  if (!authHeader) {
+    return {
+      kind: 'credentials_missing',
+      error: 'Razorpay credentials are not configured; cannot execute a live gateway refund.',
+    };
+  }
+  if (!params.providerPaymentId) {
+    return {
+      kind: 'definite_4xx',
+      error: 'Missing providerPaymentId for Razorpay refund.',
+    };
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(
+      `https://api.razorpay.com/v1/payments/${encodeURIComponent(params.providerPaymentId)}/refund`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: authHeader,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          amount: params.amountPaise,
+          speed: 'normal',
+          notes: {
+            receipt: params.receiptNumber,
+            reason: params.reason.slice(0, 200),
+            ...(params.attemptId ? { attemptId: params.attemptId } : {}),
+          },
+        }),
+        signal: AbortSignal.timeout(12_000),
+      }
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { kind: 'unknown_timeout_5xx', error: `Razorpay refund network/timeout error: ${msg}` };
+  }
 
   if (!res.ok) {
     const errText = await res.text();
     if (errText.toLowerCase().includes('already been fully refunded')) {
-      return null;
+      return { kind: 'already_refunded', gatewayRefundId: null };
     }
-    throw new Error(`Razorpay refund failed (${res.status}): ${errText}`);
+    if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+      return { kind: 'definite_4xx', error: `Razorpay refund failed (${res.status}): ${errText}` };
+    }
+    return { kind: 'unknown_timeout_5xx', error: `Razorpay refund uncertain (${res.status}): ${errText}` };
   }
 
-  const refundJson = (await res.json()) as { id?: string };
-  return refundJson.id || null;
+  try {
+    const refundJson = (await res.json()) as { id?: string };
+    return { kind: 'ok', gatewayRefundId: refundJson.id || null };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { kind: 'unknown_timeout_5xx', error: `Razorpay refund returned unreadable JSON: ${msg}` };
+  }
 }
 
 export async function resolveCommissionRate(contentId: number, creatorId: number): Promise<{
   rate: number;
   source: 'content' | 'creator' | 'platform';
 }> {
-  const [contentRow] = await db
-    .select({ customCommissionRate: contents.customCommissionRate })
-    .from(contents)
-    .where(eq(contents.id, contentId))
-    .limit(1);
-
-  if (contentRow?.customCommissionRate !== null && contentRow?.customCommissionRate !== undefined) {
-    const val = clampCommission(Number(contentRow.customCommissionRate));
-    return { rate: val, source: 'content' };
+  if (contentId > 0) {
+    const contentMeta = await getContentCommissionMetaMongo(contentId);
+    if (contentMeta?.customCommissionRateBps !== null && contentMeta?.customCommissionRateBps !== undefined) {
+      return { rate: clampCommission(contentMeta.customCommissionRateBps / 100), source: 'content' };
+    }
   }
 
-  const [creatorRow] = await db
-    .select({ customCommissionRate: creatorProfiles.customCommissionRate })
-    .from(creatorProfiles)
-    .where(eq(creatorProfiles.userId, creatorId))
-    .limit(1);
-
-  if (creatorRow?.customCommissionRate !== null && creatorRow?.customCommissionRate !== undefined) {
-    const val = clampCommission(Number(creatorRow.customCommissionRate));
-    return { rate: val, source: 'creator' };
+  if (creatorId > 0) {
+    const creatorMeta = await getCreatorCommissionMetaMongo(creatorId);
+    if (creatorMeta?.customCommissionRateBps !== null && creatorMeta?.customCommissionRateBps !== undefined) {
+      return { rate: clampCommission(creatorMeta.customCommissionRateBps / 100), source: 'creator' };
+    }
   }
 
-  const settingsMap = await getCachedAdminSettingsMap();
-  const defaultRate = clampCommission(Number(settingsMap.default_commission_rate || 10));
-  return { rate: defaultRate, source: 'platform' };
+  const mongoDefault = await getDefaultCommissionSettingMongo();
+  return { rate: clampCommission(mongoDefault ?? 10), source: 'platform' };
 }
 
 export function clampCommission(rate: number): number {
@@ -297,217 +526,38 @@ export async function settleVerifiedPayment(params: {
   providerPaymentId: string;
   providerSignature: string;
 }) {
-  const settlement = await db.transaction(async (tx) => {
-    const [payment] = await tx
-      .select()
-      .from(payments)
-      .where(eq(payments.id, params.paymentId))
-      .limit(1);
-
-    if (!payment) {
-      throw new Error('Payment order not found');
-    }
-
-    // Duplicate settlement protection
-    if (payment.status === 'captured') {
-      const [existingPurchase] = await tx
-        .select()
-        .from(purchases)
-        .where(eq(purchases.paymentId, payment.id))
-        .limit(1);
-      return { alreadySettled: true, payment, purchase: existingPurchase };
-    }
-
-    if (payment.status === 'refunded') {
-      throw new Error('Cannot settle a refunded payment');
-    }
-
-    const [content] = await tx
-      .select()
-      .from(contents)
-      .where(eq(contents.id, payment.contentId))
-      .limit(1);
-
-    if (!content) {
-      throw new Error('Content item no longer exists');
-    }
-
-    const { rate, source } = await resolveCommissionRate(content.id, content.creatorId);
-    const split = calculateCommissionSplit(Number(payment.amountInr), rate);
-
-    const [updatedPayment] = await tx
-      .update(payments)
-      .set({
-        status: 'captured',
-        providerPaymentId: params.providerPaymentId,
-        providerSignature: params.providerSignature,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(payments.id, payment.id),
-          sql`${payments.status} NOT IN ('captured', 'refunded')`
-        )
-      )
-      .returning();
-
-    if (!updatedPayment) {
-      const [existingPurchase] = await tx
-        .select()
-        .from(purchases)
-        .where(eq(purchases.paymentId, payment.id))
-        .limit(1);
-      return { alreadySettled: true, payment, purchase: existingPurchase };
-    }
-
-    const [purchase] = await tx
-      .insert(purchases)
-      .values({
-        userId: payment.userId,
-        contentId: content.id,
-        paymentId: payment.id,
-        pricePaidInr: split.grossInr.toFixed(2),
-        status: 'active',
-      })
-      .onConflictDoUpdate({
-        target: [purchases.userId, purchases.contentId],
-        set: {
-          paymentId: payment.id,
-          pricePaidInr: split.grossInr.toFixed(2),
-          status: 'active',
-          purchasedAt: new Date(),
-        },
-      })
-      .returning();
-
-    await tx.insert(commissionRecords).values({
-      paymentId: payment.id,
-      purchaseId: purchase.id,
-      contentId: content.id,
-      creatorId: content.creatorId,
-      grossAmountInr: split.grossInr.toFixed(2),
-      commissionRate: rate.toFixed(2),
-      commissionSource: source,
-      platformCommissionInr: split.platformCommissionInr.toFixed(2),
-      creatorEarningsInr: split.creatorEarningsInr.toFixed(2),
-      status: 'credited',
-    });
-
-    // Ensure wallet exists and credit creator earnings
-    const [existingWallet] = await tx
-      .select()
-      .from(creatorWallets)
-      .where(eq(creatorWallets.creatorId, content.creatorId))
-      .limit(1);
-
-    if (!existingWallet) {
-      await tx.insert(creatorWallets).values({
-        creatorId: content.creatorId,
-        totalEarningsInr: split.creatorEarningsInr.toFixed(2),
-        pendingEarningsInr: '0.00',
-        availableBalanceInr: split.creatorEarningsInr.toFixed(2),
-        withdrawnAmountInr: '0.00',
-      });
-    } else {
-      const nextTotal = (
-        Number(existingWallet.totalEarningsInr) + split.creatorEarningsInr
-      ).toFixed(2);
-      const nextAvailable = (
-        Number(existingWallet.availableBalanceInr) + split.creatorEarningsInr
-      ).toFixed(2);
-      await tx
-        .update(creatorWallets)
-        .set({
-          totalEarningsInr: nextTotal,
-          availableBalanceInr: nextAvailable,
-          updatedAt: new Date(),
-        })
-        .where(eq(creatorWallets.creatorId, content.creatorId));
-    }
-
-    // Ledger transactions
-    await tx.insert(transactions).values([
-      {
-        userId: payment.userId,
-        creatorId: content.creatorId,
-        paymentId: payment.id,
-        type: 'purchase',
-        amountInr: split.grossInr.toFixed(2),
-        direction: 'debit',
-        description: `Purchased "${content.title}" (Receipt ${payment.receiptNumber})`,
-        status: 'completed',
-      },
-      {
-        userId: payment.userId,
-        creatorId: content.creatorId,
-        paymentId: payment.id,
-        type: 'creator_earning',
-        amountInr: split.creatorEarningsInr.toFixed(2),
-        direction: 'credit',
-        description: `Creator net earnings (${(100 - rate).toFixed(0)}%) for "${content.title}"`,
-        status: 'completed',
-      },
-      {
-        userId: payment.userId,
-        creatorId: content.creatorId,
-        paymentId: payment.id,
-        type: 'platform_commission',
-        amountInr: split.platformCommissionInr.toFixed(2),
-        direction: 'credit',
-        description: `Platform commission (${rate.toFixed(1)}%) for "${content.title}"`,
-        status: 'completed',
-      },
-    ]);
-
-    // Update counters
-    await tx
-      .update(contents)
-      .set({ purchasesCount: content.purchasesCount + 1 })
-      .where(eq(contents.id, content.id));
-
-    const [creatorProfile] = await tx
-      .select()
-      .from(creatorProfiles)
-      .where(eq(creatorProfiles.userId, content.creatorId))
-      .limit(1);
-
-    if (creatorProfile) {
-      await tx
-        .update(creatorProfiles)
-        .set({ totalSales: creatorProfile.totalSales + 1 })
-        .where(eq(creatorProfiles.userId, content.creatorId));
-    }
-
-    // Notifications to buyer and creator
-    await tx.insert(notifications).values([
-      {
-        userId: payment.userId,
-        type: 'purchase_ready',
-        title: 'Purchase unlocked in your library',
-        message: `"${content.title}" is now unlocked. Receipt: ${payment.receiptNumber}.`,
-        link: `#/content/${content.slug}`,
-      },
-      {
-        userId: content.creatorId,
-        type: 'creator_sale',
-        title: 'New sale credited to your wallet',
-        message: `You earned ₹${split.creatorEarningsInr.toFixed(2)} (after ${rate.toFixed(1)}% platform commission) from "${content.title}".`,
-        link: '#/creator/wallet',
-      },
-    ]);
-
-    return {
-      alreadySettled: false,
-      payment: updatedPayment,
-      purchase,
-      split,
-      commissionRate: rate,
-    };
+  const mongoResult = await settleVerifiedPaymentMongo({
+    paymentId: params.paymentId,
+    providerPaymentId: params.providerPaymentId,
+    providerSignature: params.providerSignature,
+    authAligned: true,
+    contentAligned: true,
+    communityAligned: true,
+    resolveContent: async (contentId, session): Promise<SettlementContentInfo | null> => {
+      const col = getMongoCollection<{ id: number; creatorId: number; title: string; slug: string }>(
+        MONGO_COLLECTIONS.contents
+      );
+      const doc = await col.findOne(
+        { id: contentId },
+        { session, projection: { _id: 0, id: 1, creatorId: 1, title: 1, slug: 1 } }
+      );
+      return doc ? { id: doc.id, creatorId: doc.creatorId, title: doc.title, slug: doc.slug } : null;
+    },
+    resolveCommissionRate,
   });
-  if (!settlement.alreadySettled) {
+
+  if (!mongoResult.alreadySettled) {
     invalidateCatalogCache();
   }
-  return settlement;
+
+  return {
+    alreadySettled: mongoResult.alreadySettled,
+    payment: toPaymentApiDto(mongoResult.payment),
+    purchase: mongoResult.purchase,
+    split: mongoResult.split,
+    commissionRate: mongoResult.commissionRate,
+    sideEffectsPending: mongoResult.sideEffectsPending,
+  };
 }
 
 /**
@@ -517,123 +567,286 @@ export async function settleVerifiedPayment(params: {
 export async function refundCapturedPayment(
   paymentId: number,
   reason: string,
-  options: { skipGatewayApi?: boolean } = {}
+  options: { skipGatewayApi?: boolean; source?: 'admin' | 'webhook'; requestedBy?: number | null } = {}
 ) {
-  const [preCheck] = await db
-    .select()
-    .from(payments)
-    .where(eq(payments.id, paymentId))
-    .limit(1);
+  // Phase 1: Durable lease claim with attemptId fencing
+  const claim = await claimRefundLeaseMongo({
+    paymentId,
+    reason,
+    source: options.source ?? (options.skipGatewayApi ? 'webhook' : 'admin'),
+    requestedBy: options.requestedBy ?? null,
+  });
 
-  if (!preCheck) throw new Error('Payment not found');
-  if (preCheck.status !== 'captured') {
-    throw new Error(`Only captured payments can be refunded (current status: ${preCheck.status})`);
+  if (claim.status === 'already_refunded') {
+    return {
+      refunded: true,
+      alreadyRefunded: true,
+      paymentId: claim.payment.id,
+      gatewayRefundId: (claim.payment.metadata?.razorpayRefundId as string | undefined) ?? null,
+      sideEffectsPending: false,
+    };
   }
 
-  let gatewayRefundId: string | null = null;
-  if (!options.skipGatewayApi && preCheck.providerPaymentId) {
-    gatewayRefundId = await issueRazorpayApiRefund({
-      providerPaymentId: preCheck.providerPaymentId,
-      amountInr: Number(preCheck.amountInr),
-      receiptNumber: preCheck.receiptNumber,
-      reason,
-    });
-  }
+  let attemptId = claim.attemptId;
+  let gatewayRefundId: string | null =
+    claim.status === 'gateway_refunded' ? claim.gatewayRefundId : null;
 
-  const refundRes = await db.transaction(async (tx) => {
-    const [payment] = await tx
-      .select()
-      .from(payments)
-      .where(eq(payments.id, paymentId))
-      .limit(1);
+  if (claim.status === 'claimed') {
+    const payment = claim.payment;
 
-    if (!payment) throw new Error('Payment not found');
-    if (payment.status !== 'captured') {
-      throw new Error(`Only captured payments can be refunded (current status: ${payment.status})`);
-    }
+    if (options.skipGatewayApi || !payment.providerPaymentId) {
+      await persistGatewayRefundedMongo({
+        paymentId: payment.id,
+        attemptId,
+        gatewayRefundId: null,
+      });
+    } else {
+      // Mandatory paginated GET /refunds reconciliation before POST on every expired lease takeover / gateway_unknown
+      if (claim.mustReconcileGatewayFirst) {
+        let listRes: RazorpayRefundListResult;
+        try {
+          listRes = await getRazorpayPaymentRefunds({
+            providerPaymentId: payment.providerPaymentId,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          await persistGatewayRefundOutcomeMongo({
+            paymentId: payment.id,
+            attemptId,
+            state: 'gateway_unknown',
+            lastError: msg,
+            requiresManualReview: true,
+          });
+          throw new FinanceConflictError(
+            'Unable to reconcile refund state with Razorpay. Manual review required before retrying.',
+            'REFUND_RECONCILIATION_FAILED'
+          );
+        }
 
-    const [comm] = await tx
-      .select()
-      .from(commissionRecords)
-      .where(eq(commissionRecords.paymentId, payment.id))
-      .limit(1);
+        if (listRes.credentialsMissing || listRes.malformed || (listRes.skipped && payment.mode !== 'sandbox')) {
+          const reasonMsg =
+            listRes.reason ||
+            'Gateway refund lookup was skipped or unavailable for a non-sandbox payment; failing closed.';
+          await persistGatewayRefundOutcomeMongo({
+            paymentId: payment.id,
+            attemptId,
+            state: 'gateway_unknown',
+            lastError: reasonMsg,
+            requiresManualReview: true,
+          });
+          throw new FinanceConflictError(reasonMsg, 'REFUND_RECONCILIATION_FAILED');
+        }
 
-    const nextMeta = gatewayRefundId
-      ? { ...(payment.metadata || {}), razorpayRefundId: gatewayRefundId }
-      : payment.metadata;
+        if (!listRes.skipped) {
+          const match = matchRazorpayRefundCandidates({
+            items: listRes.items,
+            paginationComplete: listRes.paginationComplete,
+            expectedAmountPaise: payment.amountPaise,
+            receiptNumber: payment.receiptNumber,
+            knownAttemptIds: claim.knownAttemptIds,
+            expectedGatewayRefundId: claim.expectedGatewayRefundId,
+            malformed: listRes.malformed,
+          });
 
-    await tx
-      .update(payments)
-      .set({
-        status: 'refunded',
-        refundReason: reason,
-        metadata: nextMeta,
-        updatedAt: new Date(),
-      })
-      .where(eq(payments.id, payment.id));
-
-    await tx
-      .update(purchases)
-      .set({ status: 'refunded' })
-      .where(eq(purchases.paymentId, payment.id));
-
-    if (comm && comm.status === 'credited') {
-      await tx
-        .update(commissionRecords)
-        .set({ status: 'reversed' })
-        .where(eq(commissionRecords.id, comm.id));
-
-      const [wallet] = await tx
-        .select()
-        .from(creatorWallets)
-        .where(eq(creatorWallets.creatorId, comm.creatorId))
-        .limit(1);
-
-      if (wallet) {
-        const reversal = Number(comm.creatorEarningsInr);
-        const nextTotal = Math.max(0, Number(wallet.totalEarningsInr) - reversal).toFixed(2);
-        const nextAvail = Math.max(0, Number(wallet.availableBalanceInr) - reversal).toFixed(2);
-        await tx
-          .update(creatorWallets)
-          .set({
-            totalEarningsInr: nextTotal,
-            availableBalanceInr: nextAvail,
-            updatedAt: new Date(),
-          })
-          .where(eq(creatorWallets.creatorId, comm.creatorId));
+          if (match.outcome === 'confirmed') {
+            gatewayRefundId = match.matchedRefundId;
+            const persisted = await persistGatewayRefundedMongo({
+              paymentId: payment.id,
+              attemptId,
+              gatewayRefundId,
+            });
+            if (!persisted.updated && persisted.reason === 'already_refunded') {
+              return {
+                refunded: true,
+                alreadyRefunded: true,
+                paymentId: payment.id,
+                gatewayRefundId,
+                sideEffectsPending: false,
+              };
+            }
+            if (!persisted.updated) {
+              throw new FinanceConflictError(
+                'Refund ownership changed during reconciliation.',
+                'REFUND_STALE_OWNER'
+              );
+            }
+          } else if (match.outcome !== 'no_match') {
+            await persistGatewayRefundOutcomeMongo({
+              paymentId: payment.id,
+              attemptId,
+              state: 'gateway_unknown',
+              lastError: match.reason,
+              requiresManualReview: true,
+              candidateRefundIds: match.candidateRefundIds,
+            });
+            throw new FinanceConflictError(match.reason, 'REFUND_MANUAL_REVIEW_REQUIRED');
+          }
+        }
       }
 
-      await tx.insert(transactions).values({
-        userId: payment.userId,
-        creatorId: comm.creatorId,
-        paymentId: payment.id,
-        type: 'refund',
-        amountInr: Number(payment.amountInr).toFixed(2),
-        direction: 'debit',
-        description: `Refund issued for receipt ${payment.receiptNumber}: ${reason}`,
-        status: 'completed',
-      });
+      // Phase 2: Invoke Razorpay POST /refund only when not already confirmed
+      if (!gatewayRefundId) {
+        const outcome = await issueRazorpayApiRefund({
+          providerPaymentId: payment.providerPaymentId,
+          amountPaise: payment.amountPaise,
+          receiptNumber: payment.receiptNumber,
+          reason,
+          attemptId,
+        });
 
-      await tx.insert(notifications).values([
-        {
-          userId: payment.userId,
-          type: 'refund',
-          title: 'Payment refunded',
-          message: `Your payment of ₹${Number(payment.amountInr).toFixed(2)} (Receipt ${payment.receiptNumber}) has been refunded. Reason: ${reason}`,
-          link: '#/dashboard/history',
-        },
-        {
-          userId: comm.creatorId,
-          type: 'refund',
-          title: 'Sale refunded and earnings reversed',
-          message: `₹${Number(comm.creatorEarningsInr).toFixed(2)} was reversed due to a refund on receipt ${payment.receiptNumber}.`,
-          link: '#/creator/transactions',
-        },
-      ]);
+        if (outcome.kind === 'ok' || outcome.kind === 'sandbox_skipped') {
+          if (outcome.kind === 'sandbox_skipped' && payment.mode !== 'sandbox') {
+            await persistGatewayRefundOutcomeMongo({
+              paymentId: payment.id,
+              attemptId,
+              state: 'gateway_unknown',
+              lastError: 'Sandbox skip returned for non-sandbox payment; failing closed.',
+              requiresManualReview: true,
+            });
+            throw new FinanceConflictError(
+              'Cannot treat sandbox refund skip as a live gateway refund.',
+              'REFUND_CREDENTIALS_MISSING'
+            );
+          }
+          gatewayRefundId = outcome.gatewayRefundId;
+          const persisted = await persistGatewayRefundedMongo({
+            paymentId: payment.id,
+            attemptId,
+            gatewayRefundId,
+          });
+          if (!persisted.updated && persisted.reason === 'already_refunded') {
+            return {
+              refunded: true,
+              alreadyRefunded: true,
+              paymentId: payment.id,
+              gatewayRefundId,
+              sideEffectsPending: false,
+            };
+          }
+          if (!persisted.updated) {
+            throw new FinanceConflictError(
+              'Refund ownership changed after gateway refund confirmation.',
+              'REFUND_STALE_OWNER'
+            );
+          }
+        } else if (outcome.kind === 'credentials_missing') {
+          await persistGatewayRefundOutcomeMongo({
+            paymentId: payment.id,
+            attemptId,
+            state: 'failed_retryable',
+            lastError: outcome.error,
+            requiresManualReview: true,
+          });
+          throw new FinanceConflictError(outcome.error, 'REFUND_CREDENTIALS_MISSING');
+        } else if (outcome.kind === 'already_refunded') {
+          let listRes: RazorpayRefundListResult;
+          try {
+            listRes = await getRazorpayPaymentRefunds({
+              providerPaymentId: payment.providerPaymentId,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            await persistGatewayRefundOutcomeMongo({
+              paymentId: payment.id,
+              attemptId,
+              state: 'gateway_unknown',
+              lastError: `Gateway reported already refunded; GET reconciliation threw: ${msg}`,
+              requiresManualReview: true,
+            });
+            throw new FinanceConflictError(
+              'Gateway reported already refunded, but reconciliation lookup failed. Manual review required.',
+              'REFUND_RECONCILIATION_FAILED'
+            );
+          }
+          if (listRes.credentialsMissing || listRes.malformed || listRes.skipped) {
+            const reasonMsg =
+              listRes.reason ||
+              'Gateway reported already refunded, but refund lookup could not complete.';
+            await persistGatewayRefundOutcomeMongo({
+              paymentId: payment.id,
+              attemptId,
+              state: 'gateway_unknown',
+              lastError: reasonMsg,
+              requiresManualReview: true,
+            });
+            throw new FinanceConflictError(reasonMsg, 'REFUND_RECONCILIATION_FAILED');
+          }
+          const match = matchRazorpayRefundCandidates({
+            items: listRes.items,
+            paginationComplete: listRes.paginationComplete,
+            expectedAmountPaise: payment.amountPaise,
+            receiptNumber: payment.receiptNumber,
+            knownAttemptIds: claim.knownAttemptIds,
+            expectedGatewayRefundId: claim.expectedGatewayRefundId,
+            malformed: listRes.malformed,
+          });
+          if (match.outcome === 'confirmed') {
+            gatewayRefundId = match.matchedRefundId;
+            const persisted = await persistGatewayRefundedMongo({
+              paymentId: payment.id,
+              attemptId,
+              gatewayRefundId,
+            });
+            if (!persisted.updated && persisted.reason === 'already_refunded') {
+              return {
+                refunded: true,
+                alreadyRefunded: true,
+                paymentId: payment.id,
+                gatewayRefundId,
+                sideEffectsPending: false,
+              };
+            }
+            if (!persisted.updated) {
+              throw new FinanceConflictError(
+                'Refund ownership changed during already_refunded reconciliation.',
+                'REFUND_STALE_OWNER'
+              );
+            }
+          } else {
+            await persistGatewayRefundOutcomeMongo({
+              paymentId: payment.id,
+              attemptId,
+              state: 'gateway_unknown',
+              lastError: `Gateway reported already refunded; reconciliation returned ${match.outcome}: ${match.reason}`,
+              requiresManualReview: true,
+              candidateRefundIds: match.candidateRefundIds,
+            });
+            throw new FinanceConflictError(match.reason, 'REFUND_MANUAL_REVIEW_REQUIRED');
+          }
+        } else if (outcome.kind === 'definite_4xx') {
+          await persistGatewayRefundOutcomeMongo({
+            paymentId: payment.id,
+            attemptId,
+            state: 'failed_retryable',
+            lastError: outcome.error,
+            requiresManualReview: false,
+          });
+          throw new Error(outcome.error);
+        } else {
+          await persistGatewayRefundOutcomeMongo({
+            paymentId: payment.id,
+            attemptId,
+            state: 'gateway_unknown',
+            lastError: outcome.error,
+            requiresManualReview: false,
+          });
+          throw new Error(outcome.error);
+        }
+      }
     }
+  }
 
-    return { refunded: true, paymentId: payment.id, gatewayRefundId };
+  // Phase 3: Conditional atomic MongoDB finalization & non-negative clamped shortfall accounting
+  const finalized = await finalizeRefundMongo({
+    paymentId,
+    attemptId,
+    reason,
+    gatewayRefundId,
+    requestedBy: options.requestedBy ?? null,
+    communityAligned: true,
+    adminAligned: true,
   });
   invalidateCatalogCache();
-  return refundRes;
+  return finalized;
 }
+

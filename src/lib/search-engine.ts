@@ -1,19 +1,4 @@
-import { and, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
-import { db } from '../db/index.ts';
-import {
-  categories,
-  contentEmbeddings,
-  contents,
-  contentTags,
-  recommendationEvents,
-  subjects,
-  userProfiles,
-  userSearchHistory,
-  users,
-  videoWatchProgress,
-} from '../db/schema.ts';
-import { getOrCompute } from './cache.ts';
-import { damerauLevenshteinFast, LruCache, selectTopK } from './dsa.ts';
+import { damerauLevenshteinFast, selectTopK } from './dsa.ts';
 import {
   computeLocalSemanticVector,
   cosineSimilarity,
@@ -24,6 +9,16 @@ import {
   tokenizeEdu,
 } from './embeddings.ts';
 import { resolvePublicAvatarUrl, resolvePublicCoverUrl } from './media.ts';
+import {
+  getSmartSuggestionsMongo,
+  getUserPersonalizationSignalsMongo,
+  invalidateMongoUserSignalsCache,
+  loadPublicSearchCatalogBundleMongo,
+  logSearchHistoryEntryMongo,
+  runCreatorDraftSmartSearchMongo,
+  runCreatorPendingSmartSearchMongo,
+} from '../db/mongo/repositories/search.ts';
+import { listContinueWatchingRowsMongo } from '../db/mongo/repositories/discovery.ts';
 
 export interface IndexedCatalogItem {
   id: number;
@@ -97,7 +92,7 @@ export interface IndexedCatalogItem {
   ctrScore: number;
 }
 
-interface CatalogIndexBundle {
+export interface CatalogIndexBundle {
   items: IndexedCatalogItem[];
   byId: Map<number, IndexedCatalogItem>;
   popularOrder: IndexedCatalogItem[];
@@ -111,28 +106,26 @@ interface CatalogIndexBundle {
   };
 }
 
-const CATALOG_INDEX_CACHE_KEY = 'catalog:search_index_v2';
-const userSignalsLru = new LruCache<
-  number,
-  {
-    personalizationEnabled: boolean;
-    preferredLanguage: string | null;
-    recentQueries: string[];
-    interestTokens: Set<string>;
-    watchedContentIds: Set<number>;
-    completedContentIds: Set<number>;
-  }
->(500, 20_000);
-
-export function invalidateUserSignalsCache(userId?: number): void {
-  if (userId) {
-    userSignalsLru.delete(userId);
-  } else {
-    userSignalsLru.clear();
-  }
+export interface UserPersonalizationSignals {
+  personalizationEnabled: boolean;
+  preferredLanguage: string | null;
+  recentQueries: string[];
+  interestTokens: Set<string>;
+  watchedContentIds: Set<number>;
+  completedContentIds: Set<number>;
 }
 
-function buildIndexedCatalogItem(
+export interface SearchSuggestionsMeta {
+  popularHistoryRows: Array<{ query: string; cnt: number }>;
+  preCats: Array<{ name: string; slug: string; norm: string; tokens: string[] }>;
+  preSubjs: Array<{ name: string; slug: string; categorySlug?: string; norm: string; tokens: string[] }>;
+}
+
+export function invalidateUserSignalsCache(userId?: number): void {
+  invalidateMongoUserSignalsCache(userId);
+}
+
+export function buildIndexedCatalogItem(
   row: {
     id: number;
     title: string;
@@ -296,149 +289,57 @@ function buildIndexedCatalogItem(
 }
 
 async function getIndexedCatalogBundle(): Promise<CatalogIndexBundle> {
-  return getOrCompute(CATALOG_INDEX_CACHE_KEY, 45_000, async () => {
-    const rows = await db
-      .select({
-        id: contents.id,
-        title: contents.title,
-        slug: contents.slug,
-        authorName: contents.authorName,
-        publisherName: contents.publisherName,
-        shortDescription: contents.shortDescription,
-        coverImageUrl: contents.coverImageUrl,
-        contentType: contents.contentType,
-        language: contents.language,
-        priceInr: contents.priceInr,
-        isFree: contents.isFree,
-        isFeatured: contents.isFeatured,
-        visibility: contents.visibility,
-        viewsCount: contents.viewsCount,
-        likesCount: contents.likesCount,
-        purchasesCount: contents.purchasesCount,
-        avgRating: contents.avgRating,
-        reviewsCount: contents.reviewsCount,
-        readingTimeMins: contents.readingTimeMins,
-        publishedAt: contents.publishedAt,
-        createdAt: contents.createdAt,
-        categoryId: contents.categoryId,
-        categoryName: categories.name,
-        categorySlug: categories.slug,
-        subjectId: contents.subjectId,
-        subjectName: subjects.name,
-        subjectSlug: subjects.slug,
-        creatorId: users.id,
-        creatorName: sql<string>`COALESCE(NULLIF(TRIM(${contents.authorName}), ''), ${users.name})`,
-        creatorAvatar: users.avatarUrl,
-        classLevel: contents.classLevel,
-        chapter: contents.chapter,
-        topic: contents.topic,
-        chapterOrder: contents.chapterOrder,
-        durationSeconds: contents.durationSeconds,
-        studyLabel: contents.studyLabel,
-      })
-      .from(contents)
-      .innerJoin(users, eq(contents.creatorId, users.id))
-      .leftJoin(categories, eq(contents.categoryId, categories.id))
-      .leftJoin(subjects, eq(contents.subjectId, subjects.id))
-      .where(
-        and(
-          eq(contents.status, 'approved'),
-          isNull(contents.deletedAt),
-          ne(contents.visibility, 'private')
-        )
-      );
+  return loadPublicSearchCatalogBundleMongo();
+}
 
-    if (rows.length === 0) {
-      return {
-        items: [],
-        byId: new Map(),
-        popularOrder: [],
-        vocabSet: new Set(),
-        vocabArr: [],
-        facets: { classLevels: [], chapters: [], topics: [], teachers: [] },
-      };
-    }
-    const ids = rows.map((r) => r.id);
-
-    const [tagRows, embedRows, ctrRows] = await Promise.all([
-      db.select().from(contentTags).where(inArray(contentTags.contentId, ids)),
-      db.select().from(contentEmbeddings).where(inArray(contentEmbeddings.contentId, ids)),
-      db
-        .select({
-          targetContentId: recommendationEvents.targetContentId,
-          impressions: sql<number>`SUM(CASE WHEN ${recommendationEvents.eventType} = 'impression' THEN 1 ELSE 0 END)::int`,
-          clicks: sql<number>`SUM(CASE WHEN ${recommendationEvents.eventType} = 'click' THEN 1 ELSE 0 END)::int`,
-        })
-        .from(recommendationEvents)
-        .where(inArray(recommendationEvents.targetContentId, ids))
-        .groupBy(recommendationEvents.targetContentId),
-    ]);
-
-    const tagsMap = new Map<number, string[]>();
-    for (const t of tagRows) {
-      const list = tagsMap.get(t.contentId) || [];
-      list.push(t.tag);
-      tagsMap.set(t.contentId, list);
-    }
-
-    const embedMap = new Map<number, typeof embedRows[number]>();
-    for (const e of embedRows) embedMap.set(e.contentId, e);
-
-    const ctrMap = new Map<number, number>();
-    for (const c of ctrRows) {
-      const imp = Number(c.impressions || 0);
-      const clk = Number(c.clicks || 0);
-      if (imp >= 3) {
-        ctrMap.set(c.targetContentId, Math.min(1, clk / imp));
-      }
-    }
-
-    const items = rows.map((row) =>
-      buildIndexedCatalogItem(
-        row,
-        tagsMap.get(row.id) || [],
-        embedMap.get(row.id),
-        ctrMap.get(row.id) || 0
-      )
-    );
-
-    const byId = new Map<number, IndexedCatalogItem>();
-    const vocabSet = new Set<string>();
-    const facetClasses = new Set<string>();
-    const facetChapters = new Set<string>();
-    const facetTopics = new Set<string>();
-    const facetTeachers = new Map<number, string>();
-
-    for (const item of items) {
-      byId.set(item.id, item);
-      if (item.effectiveClassLevel) facetClasses.add(item.effectiveClassLevel);
-      if (item.effectiveChapter) facetChapters.add(item.effectiveChapter);
-      if (item.effectiveTopic) facetTopics.add(item.effectiveTopic);
-      facetTeachers.set(item.creatorId, item.creatorName);
-      for (const tok of item.titleTokens) {
-        if (tok.length >= 3) vocabSet.add(tok);
-      }
-      for (const tok of item.metaTokens) {
-        if (tok.length >= 3) vocabSet.add(tok);
-      }
-    }
-
-    const popularOrder = [...items].sort((a, b) => b.viewsCount - a.viewsCount || b.id - a.id);
-
+export function buildCatalogIndexBundleFromItems(items: IndexedCatalogItem[]): CatalogIndexBundle {
+  if (items.length === 0) {
     return {
-      items,
-      byId,
-      popularOrder,
-      vocabSet,
-      vocabArr: Array.from(vocabSet),
-      facets: {
-        classLevels: Array.from(facetClasses).sort(),
-        chapters: Array.from(facetChapters).sort(),
-        topics: Array.from(facetTopics).sort(),
-        teachers: Array.from(facetTeachers.entries()).map(([id, name]) => ({ id, name })),
-      },
+      items: [],
+      byId: new Map(),
+      popularOrder: [],
+      vocabSet: new Set(),
+      vocabArr: [],
+      facets: { classLevels: [], chapters: [], topics: [], teachers: [] },
     };
-  });
+  }
+
+  const byId = new Map<number, IndexedCatalogItem>();
+  const vocabSet = new Set<string>();
+  const facetClasses = new Set<string>();
+  const facetChapters = new Set<string>();
+  const facetTopics = new Set<string>();
+  const facetTeachers = new Map<number, string>();
+
+  for (const item of items) {
+    byId.set(item.id, item);
+    if (item.effectiveClassLevel) facetClasses.add(item.effectiveClassLevel);
+    if (item.effectiveChapter) facetChapters.add(item.effectiveChapter);
+    if (item.effectiveTopic) facetTopics.add(item.effectiveTopic);
+    facetTeachers.set(item.creatorId, item.creatorName);
+    for (const tok of item.titleTokens) {
+      if (tok.length >= 3) vocabSet.add(tok);
+    }
+    for (const tok of item.metaTokens) {
+      if (tok.length >= 3) vocabSet.add(tok);
+    }
+  }
+
+  const popularOrder = [...items].sort((a, b) => b.viewsCount - a.viewsCount || b.id - a.id);
+
+  return {
+    items,
+    byId,
+    popularOrder,
+    vocabSet,
+    vocabArr: Array.from(vocabSet),
+    facets: {
+      classLevels: Array.from(facetClasses).sort(),
+      chapters: Array.from(facetChapters).sort(),
+      topics: Array.from(facetTopics).sort(),
+      teachers: Array.from(facetTeachers.entries()).map(([id, name]) => ({ id, name })),
+    },
+  };
 }
 
 export async function getIndexedCatalog(): Promise<IndexedCatalogItem[]> {
@@ -788,62 +689,7 @@ export async function getUserPersonalizationSignals(userId?: number): Promise<{
     };
   }
 
-  const cached = userSignalsLru.get(userId);
-  if (cached) return cached;
-
-  const [profileRow, historyRows, progressRows] = await Promise.all([
-    db
-      .select({
-        personalizationEnabled: userProfiles.personalizationEnabled,
-        languagePreference: userProfiles.languagePreference,
-      })
-      .from(userProfiles)
-      .where(eq(userProfiles.userId, userId))
-      .limit(1),
-    db
-      .select({ query: userSearchHistory.query, normalizedQuery: userSearchHistory.normalizedQuery })
-      .from(userSearchHistory)
-      .where(eq(userSearchHistory.userId, userId))
-      .orderBy(desc(userSearchHistory.createdAt))
-      .limit(12),
-    db
-      .select({
-        contentId: videoWatchProgress.contentId,
-        completed: videoWatchProgress.completed,
-      })
-      .from(videoWatchProgress)
-      .where(eq(videoWatchProgress.userId, userId))
-      .orderBy(desc(videoWatchProgress.updatedAt))
-      .limit(25),
-  ]);
-
-  const enabled = profileRow[0]?.personalizationEnabled !== false;
-  const interestTokens = new Set<string>();
-  const recentQueries: string[] = [];
-
-  if (enabled) {
-    const seenQ = new Set<string>();
-    for (const h of historyRows) {
-      if (!seenQ.has(h.query.toLowerCase())) {
-        seenQ.add(h.query.toLowerCase());
-        recentQueries.push(h.query);
-      }
-      for (const tok of tokenizeEdu(h.normalizedQuery, true)) {
-        interestTokens.add(stemEduToken(tok));
-      }
-    }
-  }
-
-  const result = {
-    personalizationEnabled: enabled,
-    preferredLanguage: profileRow[0]?.languagePreference || null,
-    recentQueries: recentQueries.slice(0, 6),
-    interestTokens,
-    watchedContentIds: new Set(progressRows.map((p) => p.contentId)),
-    completedContentIds: new Set(progressRows.filter((p) => p.completed).map((p) => p.contentId)),
-  };
-  userSignalsLru.set(userId, result);
-  return result;
+  return getUserPersonalizationSignalsMongo(userId);
 }
 
 export interface SearchParams {
@@ -865,6 +711,16 @@ export interface SearchParams {
 
 export async function runSmartSearch(params: SearchParams, userId?: number) {
   const bundle = await getIndexedCatalogBundle();
+  const userSignals = await getUserPersonalizationSignals(userId);
+  return executeSmartSearchWithBundle(bundle, userSignals, params, userId);
+}
+
+export async function executeSmartSearchWithBundle(
+  bundle: CatalogIndexBundle,
+  userSignals: UserPersonalizationSignals,
+  params: SearchParams,
+  userId?: number
+) {
   const catalog = userId ? bundle.items : bundle.items.filter((i) => i.visibility === 'public');
   const qRaw = String(params.q || '').trim().slice(0, 160);
   const qNorm = normalizeEduQuery(qRaw);
@@ -873,7 +729,6 @@ export async function runSmartSearch(params: SearchParams, userId?: number) {
     ? parsedIntent.meaningfulTokens
     : parsedIntent.tokens;
 
-  const userSignals = await getUserPersonalizationSignals(userId);
   const filteredCatalog = catalog.filter((item) => passesStructuredFilters(item, params));
 
   let scoredResults: Array<{
@@ -1037,52 +892,49 @@ export async function runSmartSearch(params: SearchParams, userId?: number) {
 /**
  * Fast, categorized autocomplete suggestions (ZERO Gemini/LLM API calls per keystroke).
  */
+export function precomputeSuggestionsMeta(
+  popularHistoryRows: Array<{ query: string; cnt: number }>,
+  catRows: Array<{ id: number; name: string; slug: string }>,
+  subjRows: Array<{ name: string; slug: string; categoryId: number }>
+): SearchSuggestionsMeta {
+  const catSlugById = new Map(catRows.map((c) => [c.id, c.slug]));
+  const preSubjs = subjRows.map((s) => {
+    const norm = normalizeEduQuery(s.name);
+    return {
+      name: s.name,
+      slug: s.slug,
+      categorySlug: catSlugById.get(s.categoryId),
+      norm,
+      tokens: norm.split(' ').filter(Boolean),
+    };
+  });
+  const preCats = catRows.map((c) => {
+    const norm = normalizeEduQuery(c.name);
+    return {
+      name: c.name,
+      slug: c.slug,
+      norm,
+      tokens: norm.split(' ').filter(Boolean),
+    };
+  });
+  return { popularHistoryRows, preCats, preSubjs };
+}
+
 export async function getSmartSuggestions(rawQ: string, userId?: number) {
-  const bundle = await getIndexedCatalogBundle();
+  return getSmartSuggestionsMongo(rawQ, userId);
+}
+
+export function executeSmartSuggestionsWithBundle(
+  bundle: CatalogIndexBundle,
+  userSignals: UserPersonalizationSignals,
+  suggestionsMeta: SearchSuggestionsMeta,
+  rawQ: string,
+  userId?: number
+) {
   const catalog = userId ? bundle.items : bundle.items.filter((i) => i.visibility === 'public');
   const qNorm = normalizeEduQuery(rawQ);
   const tokens = tokenizeEdu(qNorm, true);
   const tokenStems = tokens.map(stemEduToken);
-
-  const [userSignals, suggestionsMeta] = await Promise.all([
-    getUserPersonalizationSignals(userId),
-    getOrCompute('search:suggestions_meta_v2', 45_000, async () => {
-      const [popularHistoryRows, catRows, subjRows] = await Promise.all([
-        db
-          .select({
-            query: userSearchHistory.query,
-            cnt: sql<number>`COUNT(*)::int`,
-          })
-          .from(userSearchHistory)
-          .groupBy(userSearchHistory.query)
-          .orderBy(desc(sql`COUNT(*)`))
-          .limit(8),
-        db.select().from(categories),
-        db.select().from(subjects),
-      ]);
-      const catSlugById = new Map(catRows.map((c) => [c.id, c.slug]));
-      const preSubjs = subjRows.map((s) => {
-        const norm = normalizeEduQuery(s.name);
-        return {
-          name: s.name,
-          slug: s.slug,
-          categorySlug: catSlugById.get(s.categoryId),
-          norm,
-          tokens: norm.split(' ').filter(Boolean),
-        };
-      });
-      const preCats = catRows.map((c) => {
-        const norm = normalizeEduQuery(c.name);
-        return {
-          name: c.name,
-          slug: c.slug,
-          norm,
-          tokens: norm.split(' ').filter(Boolean),
-        };
-      });
-      return { popularHistoryRows, preCats, preSubjs };
-    }),
-  ]);
   const { popularHistoryRows, preCats, preSubjs } = suggestionsMeta;
 
   const recentSearches = userSignals.personalizationEnabled
@@ -1248,7 +1100,7 @@ export async function getSmartSuggestions(rawQ: string, userId?: number) {
 
 /**
  * Categorized Video & Educational Recommendations Engine.
- * Produces non-empty sections strictly from real PostgreSQL catalog & progress records.
+ * Produces non-empty sections strictly from real MongoDB catalog & progress records.
  */
 export async function getVideoRecommendations(sourceContentId: number, userId?: number) {
   const bundle = await getIndexedCatalogBundle();
@@ -1424,71 +1276,30 @@ export async function getVideoRecommendations(sourceContentId: number, userId?: 
 }
 
 export async function getContinueWatching(userId: number, limit = 6, excludeContentId?: number) {
-  const rows = await db
-    .select({
-      progress: videoWatchProgress,
-      content: contents,
-      categoryName: categories.name,
-      categorySlug: categories.slug,
-      subjectName: subjects.name,
-      creatorName: sql<string>`COALESCE(NULLIF(TRIM(${contents.authorName}), ''), ${users.name})`,
-    })
-    .from(videoWatchProgress)
-    .innerJoin(contents, eq(videoWatchProgress.contentId, contents.id))
-    .innerJoin(users, eq(contents.creatorId, users.id))
-    .leftJoin(categories, eq(contents.categoryId, categories.id))
-    .leftJoin(subjects, eq(contents.subjectId, subjects.id))
-    .where(
-      and(
-        eq(videoWatchProgress.userId, userId),
-        eq(videoWatchProgress.completed, false),
-        eq(contents.status, 'approved'),
-        isNull(contents.deletedAt),
-        ne(contents.visibility, 'private'),
-        sql`${videoWatchProgress.progressPercent} > 0`,
-        excludeContentId ? sql`${contents.id} != ${excludeContentId}` : sql`true`
-      )
-    )
-    .orderBy(desc(videoWatchProgress.updatedAt))
-    .limit(limit);
-
-  return rows.map((r) => ({
-    id: r.content.id,
-    title: r.content.title,
-    slug: r.content.slug,
-    authorName: r.content.authorName,
-    shortDescription: r.content.shortDescription,
-    coverImageUrl: resolvePublicCoverUrl(r.content.id, r.content.coverImageUrl),
-    contentType: r.content.contentType,
-    language: r.content.language,
-    priceInr: r.content.priceInr,
-    isFree: r.content.isFree,
-    avgRating: r.content.avgRating,
-    reviewsCount: r.content.reviewsCount,
-    viewsCount: r.content.viewsCount,
-    likesCount: r.content.likesCount,
-    publishedAt: r.content.publishedAt,
-    createdAt: r.content.createdAt,
-    readingTimeMins: r.content.readingTimeMins,
-    categoryName: r.categoryName,
-    categorySlug: r.categorySlug,
-    subjectName: r.subjectName,
-    creatorId: r.content.creatorId,
-    creatorName: r.creatorName,
-    classLevel: r.content.classLevel,
-    chapter: r.content.chapter,
-    topic: r.content.topic,
-    durationSeconds: r.content.durationSeconds || r.progress.durationSeconds || null,
-    studyLabel: r.content.studyLabel,
-    watchProgress: {
-      watchedSeconds: r.progress.watchedSeconds,
-      durationSeconds: r.progress.durationSeconds,
-      lastPositionSeconds: r.progress.lastPositionSeconds,
-      progressPercent: r.progress.progressPercent,
-      completed: r.progress.completed,
-      updatedAt: r.progress.updatedAt,
-    },
-  }));
+  const [progressRows, bundle] = await Promise.all([
+    listContinueWatchingRowsMongo(userId, limit, excludeContentId),
+    loadPublicSearchCatalogBundleMongo(),
+  ]);
+  const out = [];
+  for (const prog of progressRows) {
+    const c = bundle.byId.get(prog.contentId);
+    if (!c) continue;
+    if (excludeContentId && c.id === excludeContentId) continue;
+    out.push({
+      ...serializeCardItem(c),
+      durationSeconds: c.durationSeconds || prog.durationSeconds || null,
+      watchProgress: {
+        watchedSeconds: prog.watchedSeconds,
+        durationSeconds: prog.durationSeconds,
+        lastPositionSeconds: prog.lastPositionSeconds,
+        progressPercent: prog.progressPercent,
+        completed: prog.completed,
+        updatedAt: prog.updatedAt,
+      },
+    });
+    if (out.length >= limit) break;
+  }
+  return out;
 }
 
 export async function getHomePersonalizedRecommendations(userId?: number, limit = 4) {
@@ -1529,38 +1340,7 @@ export async function logSearchHistoryEntry(params: {
   filters?: Record<string, string>;
   resultsCount: number;
 }): Promise<number | null> {
-  if (!params.userId) return null;
-  const clean = params.query.trim().slice(0, 160);
-  if (clean.length < 2) return null;
-
-  try {
-    const [profile] = await db
-      .select({ personalizationEnabled: userProfiles.personalizationEnabled })
-      .from(userProfiles)
-      .where(eq(userProfiles.userId, params.userId))
-      .limit(1);
-
-    if (profile && profile.personalizationEnabled === false) {
-      return null;
-    }
-
-    const norm = normalizeEduQuery(clean);
-    const [inserted] = await db
-      .insert(userSearchHistory)
-      .values({
-        userId: params.userId,
-        query: clean,
-        normalizedQuery: norm,
-        filtersJson: params.filters || {},
-        resultsCount: params.resultsCount,
-      })
-      .returning({ id: userSearchHistory.id });
-
-    userSignalsLru.delete(params.userId);
-    return inserted?.id || null;
-  } catch {
-    return null;
-  }
+  return logSearchHistoryEntryMongo(params);
 }
 
 export type DraftTypeGroup = 'all' | 'articles' | 'videos' | 'pdfs';
@@ -1603,101 +1383,21 @@ export interface CreatorDraftSearchParams {
  * and semantic embedding scorer as Home Search, strictly scoped to `status = 'draft'` owned by `creatorId`.
  */
 export async function runCreatorDraftSmartSearch(params: CreatorDraftSearchParams) {
-  const { creatorId } = params;
-  const rows = await db
-    .select({
-      id: contents.id,
-      title: contents.title,
-      slug: contents.slug,
-      authorName: contents.authorName,
-      publisherName: contents.publisherName,
-      shortDescription: contents.shortDescription,
-      coverImageUrl: contents.coverImageUrl,
-      contentType: contents.contentType,
-      language: contents.language,
-      priceInr: contents.priceInr,
-      isFree: contents.isFree,
-      isFeatured: contents.isFeatured,
-      visibility: contents.visibility,
-      viewsCount: contents.viewsCount,
-      likesCount: contents.likesCount,
-      purchasesCount: contents.purchasesCount,
-      avgRating: contents.avgRating,
-      reviewsCount: contents.reviewsCount,
-      readingTimeMins: contents.readingTimeMins,
-      publishedAt: contents.publishedAt,
-      createdAt: contents.createdAt,
-      updatedAt: contents.updatedAt,
-      categoryId: contents.categoryId,
-      categoryName: categories.name,
-      categorySlug: categories.slug,
-      subjectId: contents.subjectId,
-      subjectName: subjects.name,
-      subjectSlug: subjects.slug,
-      creatorId: users.id,
-      creatorName: sql<string>`COALESCE(NULLIF(TRIM(${contents.authorName}), ''), ${users.name})`,
-      creatorAvatar: users.avatarUrl,
-      classLevel: contents.classLevel,
-      chapter: contents.chapter,
-      topic: contents.topic,
-      chapterOrder: contents.chapterOrder,
-      durationSeconds: contents.durationSeconds,
-      studyLabel: contents.studyLabel,
-      wizardStep: contents.wizardStep,
-    })
-    .from(contents)
-    .innerJoin(users, eq(contents.creatorId, users.id))
-    .leftJoin(categories, eq(contents.categoryId, categories.id))
-    .leftJoin(subjects, eq(contents.subjectId, subjects.id))
-    .where(
-      and(
-        eq(contents.creatorId, creatorId),
-        eq(contents.status, 'draft'),
-        isNull(contents.deletedAt)
-      )
-    );
+  return runCreatorDraftSmartSearchMongo(params);
+}
 
-  const counts = {
-    all: rows.length,
-    articles: 0,
-    videos: 0,
-    pdfs: 0,
-  };
-  const catMap = new Map<number, string>();
-  const subjMap = new Map<number, string>();
-  const updatedAtMap = new Map<number, Date>();
-  const wizardStepMap = new Map<number, number>();
-
-  for (const r of rows) {
-    const grp = classifyDraftTypeGroup(r.contentType);
-    counts[grp] += 1;
-    if (r.categoryId && r.categoryName) catMap.set(r.categoryId, r.categoryName);
-    if (r.subjectId && r.subjectName) subjMap.set(r.subjectId, r.subjectName);
-    updatedAtMap.set(r.id, r.updatedAt);
-    wizardStepMap.set(r.id, Number(r.wizardStep || 1));
-  }
-
-  let indexedDrafts: IndexedCatalogItem[] = [];
-  if (rows.length > 0) {
-    const ids = rows.map((r) => r.id);
-    const [tagRows, embedRows] = await Promise.all([
-      db.select().from(contentTags).where(inArray(contentTags.contentId, ids)),
-      db.select().from(contentEmbeddings).where(inArray(contentEmbeddings.contentId, ids)),
-    ]);
-
-    const tagsMap = new Map<number, string[]>();
-    for (const t of tagRows) {
-      const list = tagsMap.get(t.contentId) || [];
-      list.push(t.tag);
-      tagsMap.set(t.contentId, list);
-    }
-    const embedMap = new Map<number, typeof embedRows[number]>();
-    for (const e of embedRows) embedMap.set(e.contentId, e);
-
-    indexedDrafts = rows.map((row) =>
-      buildIndexedCatalogItem(row, tagsMap.get(row.id) || [], embedMap.get(row.id), 0)
-    );
-  }
+export async function executeCreatorDraftSmartSearch(
+  indexedDrafts: IndexedCatalogItem[],
+  meta: {
+    counts: { all: number; articles: number; videos: number; pdfs: number };
+    catMap: Map<number, string>;
+    subjMap: Map<number, string>;
+    updatedAtMap: Map<number, Date>;
+    wizardStepMap: Map<number, number>;
+  },
+  params: CreatorDraftSearchParams
+) {
+  const { counts, catMap, subjMap, updatedAtMap, wizardStepMap } = meta;
 
   const typeGroup = params.typeGroup && ['all', 'articles', 'videos', 'pdfs'].includes(params.typeGroup)
     ? params.typeGroup
@@ -1814,108 +1514,21 @@ export interface CreatorPendingSearchParams {
  * Scoped strictly to status IN ('pending', 'changes_requested') owned by creatorId.
  */
 export async function runCreatorPendingSmartSearch(params: CreatorPendingSearchParams) {
-  const { creatorId } = params;
-  const rows = await db
-    .select({
-      id: contents.id,
-      title: contents.title,
-      slug: contents.slug,
-      authorName: contents.authorName,
-      publisherName: contents.publisherName,
-      shortDescription: contents.shortDescription,
-      coverImageUrl: contents.coverImageUrl,
-      contentType: contents.contentType,
-      language: contents.language,
-      priceInr: contents.priceInr,
-      isFree: contents.isFree,
-      isFeatured: contents.isFeatured,
-      visibility: contents.visibility,
-      viewsCount: contents.viewsCount,
-      likesCount: contents.likesCount,
-      purchasesCount: contents.purchasesCount,
-      avgRating: contents.avgRating,
-      reviewsCount: contents.reviewsCount,
-      readingTimeMins: contents.readingTimeMins,
-      publishedAt: contents.publishedAt,
-      createdAt: contents.createdAt,
-      updatedAt: contents.updatedAt,
-      status: contents.status,
-      rejectionReason: contents.rejectionReason,
-      categoryId: contents.categoryId,
-      categoryName: categories.name,
-      categorySlug: categories.slug,
-      subjectId: contents.subjectId,
-      subjectName: subjects.name,
-      subjectSlug: subjects.slug,
-      creatorId: users.id,
-      creatorName: sql<string>`COALESCE(NULLIF(TRIM(${contents.authorName}), ''), ${users.name})`,
-      creatorAvatar: users.avatarUrl,
-      classLevel: contents.classLevel,
-      chapter: contents.chapter,
-      topic: contents.topic,
-      chapterOrder: contents.chapterOrder,
-      durationSeconds: contents.durationSeconds,
-      studyLabel: contents.studyLabel,
-    })
-    .from(contents)
-    .innerJoin(users, eq(contents.creatorId, users.id))
-    .leftJoin(categories, eq(contents.categoryId, categories.id))
-    .leftJoin(subjects, eq(contents.subjectId, subjects.id))
-    .where(
-      and(
-        eq(contents.creatorId, creatorId),
-        inArray(contents.status, ['pending', 'changes_requested']),
-        isNull(contents.deletedAt)
-      )
-    );
+  return runCreatorPendingSmartSearchMongo(params);
+}
 
-  const counts = {
-    all: rows.length,
-    underReview: 0,
-    changesRequested: 0,
-  };
-  const catMap = new Map<number, string>();
-  const subjMap = new Map<number, string>();
-  const typeSet = new Set<string>();
-  const rowMetaMap = new Map<
-    number,
-    { status: string; rejectionReason: string | null; updatedAt: Date }
-  >();
-
-  for (const r of rows) {
-    if (r.status === 'changes_requested') counts.changesRequested += 1;
-    else counts.underReview += 1;
-    if (r.categoryId && r.categoryName) catMap.set(r.categoryId, r.categoryName);
-    if (r.subjectId && r.subjectName) subjMap.set(r.subjectId, r.subjectName);
-    if (r.contentType) typeSet.add(r.contentType);
-    rowMetaMap.set(r.id, {
-      status: r.status,
-      rejectionReason: r.rejectionReason,
-      updatedAt: r.updatedAt,
-    });
-  }
-
-  let indexedItems: IndexedCatalogItem[] = [];
-  if (rows.length > 0) {
-    const ids = rows.map((r) => r.id);
-    const [tagRows, embedRows] = await Promise.all([
-      db.select().from(contentTags).where(inArray(contentTags.contentId, ids)),
-      db.select().from(contentEmbeddings).where(inArray(contentEmbeddings.contentId, ids)),
-    ]);
-
-    const tagsMap = new Map<number, string[]>();
-    for (const t of tagRows) {
-      const list = tagsMap.get(t.contentId) || [];
-      list.push(t.tag);
-      tagsMap.set(t.contentId, list);
-    }
-    const embedMap = new Map<number, typeof embedRows[number]>();
-    for (const e of embedRows) embedMap.set(e.contentId, e);
-
-    indexedItems = rows.map((row) =>
-      buildIndexedCatalogItem(row, tagsMap.get(row.id) || [], embedMap.get(row.id), 0)
-    );
-  }
+export async function executeCreatorPendingSmartSearch(
+  indexedItems: IndexedCatalogItem[],
+  meta: {
+    counts: { all: number; underReview: number; changesRequested: number };
+    catMap: Map<number, string>;
+    subjMap: Map<number, string>;
+    typeSet: Set<string>;
+    rowMetaMap: Map<number, { status: string; rejectionReason: string | null; updatedAt: Date }>;
+  },
+  params: CreatorPendingSearchParams
+) {
+  const { counts, catMap, subjMap, typeSet, rowMetaMap } = meta;
 
   const statusFilter: PendingStatusFilter =
     params.statusFilter && ['all', 'under_review', 'changes_requested'].includes(params.statusFilter)

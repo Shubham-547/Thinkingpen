@@ -2,9 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
-import { eq } from 'drizzle-orm';
-import { db } from '../db/index.ts';
-import { contentFiles } from '../db/schema.ts';
+import { updateContentFileThumbPathMongo } from '../db/mongo/repositories/content.ts';
 import { enqueueBackgroundJob } from './jobs.ts';
 import { getStorageRoot } from './security.ts';
 
@@ -655,11 +653,24 @@ export function enqueueThumbnailGeneration(fileId: number, storageFilename: stri
       format: 'avif',
     }).catch(() => {});
 
-    await db
-      .update(contentFiles)
-      .set({ thumbPath: path.basename(webp.filePath) })
-      .where(eq(contentFiles.id, fileId));
+    await updateContentFileThumbMetadata(fileId, path.basename(webp.filePath));
   });
+}
+
+/**
+ * Backend-aware metadata-only thumbnail path update (never moves or touches binary files).
+ */
+export async function updateContentFileThumbMetadata(
+  fileId: number,
+  thumbFilename: string,
+  options?: {
+    mongoUpdate?: (id: number, thumb: string) => Promise<boolean>;
+  }
+): Promise<'mongodb'> {
+  const safeName = path.basename(thumbFilename);
+  const fn = options?.mongoUpdate ?? ((id, thumb) => updateContentFileThumbPathMongo(id, thumb));
+  await fn(fileId, safeName);
+  return 'mongodb';
 }
 
 // ===== PURE-NODE AWS SIGV4 PRESIGNED OBJECT STORAGE (S3 / CLOUDFLARE R2 / GCS S3-API) =====

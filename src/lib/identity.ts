@@ -1,7 +1,8 @@
-import crypto from 'node:crypto';
-import { and, eq, isNull, ne, sql } from 'drizzle-orm';
-import { db } from '../db/index.ts';
-import { users } from '../db/schema.ts';
+import {
+  backfillMissingPublicUidsMongo,
+  generateUnique10DigitUidMongo,
+  isUsernameTakenMongo,
+} from '../db/mongo/repositories/auth.ts';
 
 export const OCCUPATION_ROLES = [
   'School Student',
@@ -28,18 +29,7 @@ export const GENDER_OPTIONS = [
  * Generates a unique 10-digit numeric UID string (1000000000–9999999999).
  */
 export async function generateUnique10DigitUid(): Promise<string> {
-  for (let attempt = 0; attempt < 25; attempt += 1) {
-    const candidate = String(crypto.randomInt(1_000_000_000, 10_000_000_000));
-    const [existing] = await db
-      .select({ id: users.id })
-      .from(users)
-      .where(eq(users.publicUid, candidate))
-      .limit(1);
-    if (!existing) return candidate;
-  }
-  // Cryptographic fallback using timestamp tail + random digits
-  const fallback = `${Date.now()}`.slice(-6) + String(crypto.randomInt(1000, 10000));
-  return fallback.slice(0, 10).padStart(10, '1');
+  return generateUnique10DigitUidMongo();
 }
 
 /**
@@ -98,38 +88,14 @@ export async function isUsernameTaken(
 ): Promise<boolean> {
   const clean = normalizeUsername(normalizedUsername);
   if (!clean) return false;
-  const condition = excludeUserId
-    ? and(sql`LOWER(${users.username}) = ${clean}`, ne(users.id, excludeUserId))
-    : sql`LOWER(${users.username}) = ${clean}`;
-
-  const [existing] = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(condition)
-    .limit(1);
-
-  return Boolean(existing);
+  return isUsernameTakenMongo(clean, excludeUserId);
 }
 
 /**
  * Backfills 10-digit publicUid for any existing users who do not have one yet.
  */
 export async function backfillMissingPublicUids(): Promise<number> {
-  const missing = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(isNull(users.publicUid));
-
-  let updatedCount = 0;
-  for (const row of missing) {
-    const publicUid = await generateUnique10DigitUid();
-    await db
-      .update(users)
-      .set({ publicUid, updatedAt: new Date() })
-      .where(eq(users.id, row.id));
-    updatedCount += 1;
-  }
-  return updatedCount;
+  return backfillMissingPublicUidsMongo();
 }
 
 /**

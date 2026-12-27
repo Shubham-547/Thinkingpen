@@ -1,12 +1,37 @@
 import type { Request, Response, NextFunction } from 'express';
-import { eq } from 'drizzle-orm';
-import { db } from '../db/index.ts';
-import { users } from '../db/schema.ts';
-import { adminAuth } from '../lib/firebase-admin.ts';
-import { generateUnique10DigitUid } from '../lib/identity.ts';
+import { isTransientDbError } from '../lib/db-errors.ts';
+import type { UserDoc } from '../db/mongo/types.ts';
+import {
+  autoUnblockUserIfExpiredMongo,
+  findUserByIdMongo,
+  getOrCreateFirebaseUserMongo,
+  healAuthUserRecordMongo,
+  isMongoAuthUnavailableError,
+} from '../db/mongo/repositories/auth.ts';
+import {
+  FirebaseAdminUnavailableError,
+  verifyFirebaseIdTokenSafe,
+} from '../lib/firebase-admin.ts';
 import { verifySessionToken, verifySignedFileToken } from '../lib/security.ts';
 
-export type DbUser = typeof users.$inferSelect;
+export function isAuthDbUnavailableError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  if (isMongoAuthUnavailableError(err) || isTransientDbError(err)) return true;
+  const e = err as { code?: unknown; cause?: unknown };
+  const code = String(e.code || '').toUpperCase();
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN' || code === 'ECONNREFUSED' || code === 'ECONNRESET' || code === 'ETIMEDOUT') {
+    return true;
+  }
+  if (e.cause && e.cause !== err) {
+    return isAuthDbUnavailableError(e.cause);
+  }
+  return false;
+}
+
+export type DbUser = Omit<UserDoc, '_id' | 'emailLower' | 'usernameLower' | 'role' | 'status'> & {
+  role: string;
+  status: string;
+};
 
 export interface AuthRequest extends Request {
   user?: DbUser;
@@ -99,26 +124,7 @@ export async function autoUnblockIfExpired(user: DbUser): Promise<DbUser> {
     new Date(user.blockedUntil).getTime() <= Date.now()
   ) {
     try {
-      const [restored] = await db
-        .update(users)
-        .set({
-          status: 'active',
-          blockedReason: null,
-          blockedUntil: null,
-          blockedAt: null,
-          blockedBy: null,
-          updatedAt: new Date(),
-        })
-        .where(eq(users.id, user.id))
-        .returning();
-      const finalUser = restored || {
-        ...user,
-        status: 'active',
-        blockedReason: null,
-        blockedUntil: null,
-        blockedAt: null,
-        blockedBy: null,
-      };
+      const finalUser = await autoUnblockUserIfExpiredMongo(user);
       cacheUser(finalUser);
       return finalUser;
     } catch (err) {
@@ -167,8 +173,6 @@ export async function getOrCreateFirebaseUser(params: {
   picture?: string;
 }): Promise<DbUser> {
   const cleanEmail = params.email.toLowerCase().trim();
-  const displayName = params.name?.trim() || cleanEmail.split('@')[0];
-  const desiredRole = isOwnerAdminEmail(cleanEmail) ? 'admin' : 'user';
 
   const cached = getCachedUserByEmail(cleanEmail);
   if (
@@ -182,78 +186,9 @@ export async function getOrCreateFirebaseUser(params: {
   }
 
   try {
-    const [byEmail] = await db
-      .select()
-      .from(users)
-      .where(eq(users.email, cleanEmail))
-      .limit(1);
-
-    if (byEmail) {
-      const checked = await autoUnblockIfExpired(byEmail);
-      const isPrimary = isSuperAdminEmail(cleanEmail);
-      const nextRole = isPrimary ? 'admin' : checked.role;
-      const nextStatus = isPrimary ? 'active' : checked.status;
-      const nextAvatar = checked.avatarUrl || params.picture || null;
-
-      const needsUpdate =
-        checked.uid !== params.uid ||
-        !checked.publicUid ||
-        !checked.emailVerified ||
-        checked.role !== nextRole ||
-        checked.status !== nextStatus ||
-        checked.avatarUrl !== nextAvatar;
-
-      if (!needsUpdate) {
-        cacheUser(checked);
-        return checked;
-      }
-
-      const nextPublicUid = checked.publicUid || (await generateUnique10DigitUid());
-      const [updated] = await db
-        .update(users)
-        .set({
-          uid: params.uid,
-          publicUid: nextPublicUid,
-          emailVerified: true,
-          avatarUrl: nextAvatar,
-          role: nextRole,
-          status: nextStatus,
-          ...(isPrimary
-            ? { blockedReason: null, blockedUntil: null, blockedAt: null, blockedBy: null }
-            : {}),
-          updatedAt: new Date(),
-        })
-        .where(eq(users.id, checked.id))
-        .returning();
-      cacheUser(updated);
-      return updated;
-    }
-
-    const publicUid = await generateUnique10DigitUid();
-    const [inserted] = await db
-      .insert(users)
-      .values({
-        uid: params.uid,
-        publicUid,
-        email: cleanEmail,
-        name: displayName,
-        role: desiredRole,
-        status: 'active',
-        emailVerified: true,
-        avatarUrl: params.picture || null,
-      })
-      .onConflictDoUpdate({
-        target: users.uid,
-        set: {
-          email: cleanEmail,
-          emailVerified: true,
-          updatedAt: new Date(),
-        },
-      })
-      .returning();
-
-    cacheUser(inserted);
-    return inserted;
+    const synced = await getOrCreateFirebaseUserMongo(params, { superAdminEmail: SUPER_ADMIN_EMAIL });
+    cacheUser(synced);
+    return synced;
   } catch (error) {
     console.error('Database error syncing Firebase user:', error);
     throw new Error('Failed to synchronize user account.', { cause: error });
@@ -265,48 +200,23 @@ async function resolveUserById(userId: number): Promise<DbUser | null> {
   if (cached) {
     return autoUnblockIfExpired(cached);
   }
-  const [rawUser] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+  const rawUser = await findUserByIdMongo(userId);
   if (!rawUser) return null;
-
   const user = await autoUnblockIfExpired(rawUser);
-
-  const needsHeal =
-    (isSuperAdminEmail(user.email) && (user.role !== 'admin' || user.status !== 'active')) ||
-    !user.publicUid;
-
-  if (needsHeal) {
-    const nextPublicUid = user.publicUid || (await generateUnique10DigitUid());
-    const isPrimary = isSuperAdminEmail(user.email);
-    const [restored] = await db
-      .update(users)
-      .set({
-        publicUid: nextPublicUid,
-        role: isPrimary ? 'admin' : user.role,
-        status: isPrimary ? 'active' : user.status,
-        ...(isPrimary
-          ? { blockedReason: null, blockedUntil: null, blockedAt: null, blockedBy: null }
-          : {}),
-        updatedAt: new Date(),
-      })
-      .where(eq(users.id, user.id))
-      .returning();
-    const finalUser = restored || { ...user, publicUid: nextPublicUid };
-    cacheUser(finalUser);
-    return finalUser;
-  }
-
-  cacheUser(user);
-  return user;
+  const finalUser = await healAuthUserRecordMongo(user, { superAdminEmail: SUPER_ADMIN_EMAIL });
+  cacheUser(finalUser);
+  return finalUser;
 }
 
-async function resolveUserFromToken(token: string, expectedFileId?: number): Promise<DbUser | null> {
+export async function resolveUserFromToken(token: string, expectedFileId?: number): Promise<DbUser | null> {
   // 0. Short-lived signed file access token (scoped strictly to fileId + userId)
   if (token.startsWith('sf1.') && expectedFileId !== undefined) {
     const signed = verifySignedFileToken(token, expectedFileId);
     if (!signed) return null;
     try {
       return await resolveUserById(signed.userId);
-    } catch {
+    } catch (error) {
+      if (isAuthDbUnavailableError(error)) throw error;
       return null;
     }
   }
@@ -323,20 +233,32 @@ async function resolveUserFromToken(token: string, expectedFileId?: number): Pro
       }
       return user;
     } catch (error) {
+      if (isAuthDbUnavailableError(error)) throw error;
       console.error('Session lookup failed:', error);
       return null;
     }
   }
 
   // 2. Firebase Auth ID Token (Google, Facebook, Twitter Sign-In)
+  // Separate Admin SDK unavailability (503) from token verification failure (401)
+  let decoded: Awaited<ReturnType<typeof verifyFirebaseIdTokenSafe>>;
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
-    if (!decoded.uid) return null;
-    const providerRaw = String(decoded.firebase?.sign_in_provider || 'social')
-      .replace(/[^a-z0-9]/gi, '')
-      .toLowerCase();
-    const resolvedEmail =
-      decoded.email?.trim() || `${decoded.uid.toLowerCase()}@${providerRaw || 'social'}.scholarpress.local`;
+    decoded = await verifyFirebaseIdTokenSafe(token);
+  } catch (err) {
+    if (err instanceof FirebaseAdminUnavailableError) {
+      throw err;
+    }
+    const code = (err as { code?: string; message?: string })?.code || (err as { message?: string })?.message || 'unknown';
+    console.warn('Firebase ID token verification failed:', code);
+    return null;
+  }
+  if (!decoded.uid) return null;
+  const providerRaw = String(decoded.firebase?.sign_in_provider || 'social')
+    .replace(/[^a-z0-9]/gi, '')
+    .toLowerCase();
+  const resolvedEmail =
+    decoded.email?.trim() || `${decoded.uid.toLowerCase()}@${providerRaw || 'social'}.scholarpress.local`;
+  try {
     return await getOrCreateFirebaseUser({
       uid: decoded.uid,
       email: resolvedEmail,
@@ -344,8 +266,8 @@ async function resolveUserFromToken(token: string, expectedFileId?: number): Pro
       picture: decoded.picture,
     });
   } catch (err) {
-    const code = (err as { code?: string; message?: string })?.code || (err as { message?: string })?.message || 'unknown';
-    console.warn('Firebase ID token verification failed:', code);
+    if (isAuthDbUnavailableError(err)) throw err;
+    console.error('Firebase user sync failed during token resolution:', err);
     return null;
   }
 }

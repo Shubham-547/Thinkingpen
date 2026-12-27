@@ -1,29 +1,39 @@
 import { Router } from 'express';
-import { and, desc, eq, isNull } from 'drizzle-orm';
-import { db, isTransientDbError } from '../db/index.ts';
-import {
-  contents,
-  recommendationEvents,
-  userProfiles,
-  userSearchHistory,
-  videoWatchProgress,
-} from '../db/schema.ts';
+import { isTransientDbError } from '../lib/db-errors.ts';
 import { getOrCompute } from '../lib/cache.ts';
 import { isGeminiEmbeddingsConfigured } from '../lib/embeddings.ts';
 import { attachUserLikeState, getUserLikedContentIds } from '../lib/likes-helper.ts';
 import {
   getContinueWatching,
   getHomePersonalizedRecommendations,
-  getSmartSuggestions,
   getVideoRecommendations,
-  logSearchHistoryEntry,
-  runSmartSearch,
 } from '../lib/search-engine.ts';
 import {
   isYouTubeDiscoveryConfigured,
   searchExternalEducationalVideos,
 } from '../lib/youtube-discovery.ts';
 import { optionalAuth, requireAuth, type AuthRequest } from '../middleware/auth.ts';
+import {
+  getApprovedDiscoveryContentMongo,
+  isMongoDiscoveryUnavailableError,
+  recordRecommendationEventMongo,
+  upsertWatchProgressMongo,
+} from '../db/mongo/repositories/discovery.ts';
+import {
+  attachUserLikeStateMongo,
+  isMongoCommunityUnavailableError,
+} from '../db/mongo/repositories/community.ts';
+import {
+  clearSearchHistoryMongo,
+  deleteSearchHistoryEntryMongo,
+  getSearchHistoryMongo,
+  getSmartSuggestionsMongo,
+  isMongoSearchUnavailableError,
+  logSearchHistoryEntryMongo,
+  recordSearchHistoryClickMongo,
+  runSmartSearchMongo,
+  updateSearchPreferencesMongo,
+} from '../db/mongo/repositories/search.ts';
 
 export const searchRouter = Router();
 export const discoveryRouter = Router();
@@ -37,10 +47,17 @@ function parsePosInt(val: unknown): number | null {
 searchRouter.get('/suggestions', optionalAuth, async (req: AuthRequest, res) => {
   try {
     const q = String(req.query.q || '').trim().slice(0, 140);
-    const data = await getSmartSuggestions(q, req.user?.id);
+    const data = await getSmartSuggestionsMongo(q, req.user?.id);
     res.setHeader('Cache-Control', 'private, max-age=10');
     return res.json(data);
   } catch (error) {
+    if (isMongoSearchUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Search service is temporarily unavailable. Please retry.',
+        code: 'DB_UNAVAILABLE',
+        retryable: true,
+      });
+    }
     console.error('Search suggestions error:', error);
     return res.status(500).json({ error: 'Unable to load search suggestions.' });
   }
@@ -68,10 +85,34 @@ searchRouter.get('/', optionalAuth, async (req: AuthRequest, res) => {
     const includeExternal =
       req.query.includeExternal === '1' && isYouTubeDiscoveryConfigured() && q.length >= 2;
 
+    const searchParams = {
+      q,
+      category,
+      subject,
+      contentType,
+      language,
+      pricing,
+      classLevel,
+      chapter,
+      topic,
+      duration,
+      teacher,
+      sort: sort || undefined,
+      limit,
+      offset,
+    };
+
     const [searchRes, externalRes] = await Promise.all([
-      runSmartSearch(
-        {
-          q,
+      runSmartSearchMongo(searchParams, req.user?.id),
+      includeExternal
+        ? searchExternalEducationalVideos(q, 4)
+        : Promise.resolve({ enabled: isYouTubeDiscoveryConfigured(), items: [] }),
+    ]);
+
+    let historyEntryId: number | null = null;
+    if (logHistory && q.length >= 2 && req.user?.id && offset === 0) {
+      const filters = Object.fromEntries(
+        Object.entries({
           category,
           subject,
           contentType,
@@ -82,42 +123,18 @@ searchRouter.get('/', optionalAuth, async (req: AuthRequest, res) => {
           topic,
           duration,
           teacher,
-          sort: sort || undefined,
-          limit,
-          offset,
-        },
-        req.user?.id
-      ),
-      includeExternal
-        ? searchExternalEducationalVideos(q, 4)
-        : Promise.resolve({ enabled: isYouTubeDiscoveryConfigured(), items: [] }),
-    ]);
-
-    let historyEntryId: number | null = null;
-    if (logHistory && q.length >= 2 && req.user?.id && offset === 0) {
-      historyEntryId = await logSearchHistoryEntry({
+        }).filter(([, v]) => Boolean(v && v !== 'all'))
+      );
+      historyEntryId = await logSearchHistoryEntryMongo({
         userId: req.user.id,
         query: q,
-        filters: Object.fromEntries(
-          Object.entries({
-            category,
-            subject,
-            contentType,
-            language,
-            pricing,
-            classLevel,
-            chapter,
-            topic,
-            duration,
-            teacher,
-          }).filter(([, v]) => Boolean(v && v !== 'all'))
-        ),
+        filters,
         resultsCount: searchRes.total,
       });
     }
 
     const hydratedItems = Array.isArray(searchRes.items)
-      ? await attachUserLikeState(searchRes.items, req.user?.id)
+      ? await attachUserLikeStateMongo(searchRes.items, req.user?.id)
       : [];
 
     res.setHeader('Vary', 'Authorization');
@@ -133,6 +150,20 @@ searchRouter.get('/', optionalAuth, async (req: AuthRequest, res) => {
       },
     });
   } catch (error) {
+    if (isMongoSearchUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Search service is temporarily unavailable. Please retry.',
+        code: 'DB_UNAVAILABLE',
+        retryable: true,
+      });
+    }
+    if (isMongoCommunityUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Community service is temporarily unavailable. Please retry.',
+        code: 'DB_UNAVAILABLE',
+        retryable: true,
+      });
+    }
     console.error('Smart search error:', error);
     return res.status(500).json({ error: 'Unable to perform smart search.' });
   }
@@ -141,30 +172,16 @@ searchRouter.get('/', optionalAuth, async (req: AuthRequest, res) => {
 // GET /api/search/history
 searchRouter.get('/history', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const [profile] = await db
-      .select({ personalizationEnabled: userProfiles.personalizationEnabled })
-      .from(userProfiles)
-      .where(eq(userProfiles.userId, req.user!.id))
-      .limit(1);
-
-    const rows = await db
-      .select({
-        id: userSearchHistory.id,
-        query: userSearchHistory.query,
-        resultsCount: userSearchHistory.resultsCount,
-        clickedContentId: userSearchHistory.clickedContentId,
-        createdAt: userSearchHistory.createdAt,
-      })
-      .from(userSearchHistory)
-      .where(eq(userSearchHistory.userId, req.user!.id))
-      .orderBy(desc(userSearchHistory.createdAt))
-      .limit(20);
-
-    return res.json({
-      personalizationEnabled: profile?.personalizationEnabled !== false,
-      history: rows,
-    });
+    const payload = await getSearchHistoryMongo(req.user!.id, 20);
+    return res.json(payload);
   } catch (error) {
+    if (isMongoSearchUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Search service is temporarily unavailable. Please retry.',
+        code: 'DB_UNAVAILABLE',
+        retryable: true,
+      });
+    }
     console.error('Load search history error:', error);
     return res.status(500).json({ error: 'Unable to load search history.' });
   }
@@ -178,16 +195,18 @@ searchRouter.post('/history/click', requireAuth, async (req: AuthRequest, res) =
     if (!contentId) return res.status(400).json({ error: 'Valid contentId is required.' });
 
     if (historyId) {
-      await db
-        .update(userSearchHistory)
-        .set({ clickedContentId: contentId })
-        .where(
-          and(eq(userSearchHistory.id, historyId), eq(userSearchHistory.userId, req.user!.id))
-        );
+      await recordSearchHistoryClickMongo(req.user!.id, historyId, contentId);
     }
 
     return res.json({ ok: true });
   } catch (error) {
+    if (isMongoSearchUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Search service is temporarily unavailable. Please retry.',
+        code: 'DB_UNAVAILABLE',
+        retryable: true,
+      });
+    }
     console.error('Record search click error:', error);
     return res.status(500).json({ error: 'Unable to record search selection.' });
   }
@@ -198,17 +217,19 @@ searchRouter.delete('/history', requireAuth, async (req: AuthRequest, res) => {
   try {
     const entryId = parsePosInt(req.query.id);
     if (entryId) {
-      await db
-        .delete(userSearchHistory)
-        .where(
-          and(eq(userSearchHistory.id, entryId), eq(userSearchHistory.userId, req.user!.id))
-        );
+      await deleteSearchHistoryEntryMongo(req.user!.id, entryId);
       return res.json({ ok: true, deletedId: entryId, message: 'Search entry removed.' });
     }
-
-    await db.delete(userSearchHistory).where(eq(userSearchHistory.userId, req.user!.id));
+    await clearSearchHistoryMongo(req.user!.id);
     return res.json({ ok: true, clearedAll: true, message: 'Search history cleared.' });
   } catch (error) {
+    if (isMongoSearchUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Search service is temporarily unavailable. Please retry.',
+        code: 'DB_UNAVAILABLE',
+        retryable: true,
+      });
+    }
     console.error('Delete search history error:', error);
     return res.status(500).json({ error: 'Unable to clear search history.' });
   }
@@ -218,21 +239,7 @@ searchRouter.delete('/history', requireAuth, async (req: AuthRequest, res) => {
 searchRouter.patch('/preferences', requireAuth, async (req: AuthRequest, res) => {
   try {
     const personalizationEnabled = Boolean(req.body?.personalizationEnabled);
-    await db
-      .insert(userProfiles)
-      .values({
-        userId: req.user!.id,
-        personalizationEnabled,
-        updatedAt: new Date(),
-      })
-      .onConflictDoUpdate({
-        target: userProfiles.userId,
-        set: {
-          personalizationEnabled,
-          updatedAt: new Date(),
-        },
-      });
-
+    await updateSearchPreferencesMongo(req.user!.id, personalizationEnabled);
     return res.json({
       ok: true,
       personalizationEnabled,
@@ -241,6 +248,13 @@ searchRouter.patch('/preferences', requireAuth, async (req: AuthRequest, res) =>
         : 'Search personalization paused.',
     });
   } catch (error) {
+    if (isMongoSearchUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Search service is temporarily unavailable. Please retry.',
+        code: 'DB_UNAVAILABLE',
+        retryable: true,
+      });
+    }
     console.error('Update search preferences error:', error);
     return res.status(500).json({ error: 'Unable to update search preferences.' });
   }
@@ -258,14 +272,8 @@ discoveryRouter.get('/videos/:id/related', optionalAuth, async (req: AuthRequest
       req.query.includeExternal === '1' && isYouTubeDiscoveryConfigured();
 
     const resolveApprovedSource = async () => {
-      // Check indexed bundle cache first via fast metadata check; fallback DB only if not present
-      const [row] = await db
-        .select({ id: contents.id, title: contents.title, status: contents.status, deletedAt: contents.deletedAt })
-        .from(contents)
-        .where(eq(contents.id, contentId))
-        .limit(1);
-      if (!row || row.status !== 'approved' || row.deletedAt) return null;
-      return { id: row.id, title: row.title };
+      const row = await getApprovedDiscoveryContentMongo(contentId);
+      return row ? { id: row.id, title: row.title } : null;
     };
 
     const buildPayload = async (userId?: number) => {
@@ -339,7 +347,7 @@ discoveryRouter.get('/videos/:id/related', optionalAuth, async (req: AuthRequest
     });
   } catch (error) {
     const requestId = req.requestId || '';
-    const isTransient = isTransientDbError(error);
+    const isTransient = isTransientDbError(error) || isMongoDiscoveryUnavailableError(error) || isMongoSearchUnavailableError(error);
     console.error(
       `[search:related-error] reqId=${requestId} transient=${isTransient}:`,
       error instanceof Error ? error.message : error
@@ -347,7 +355,7 @@ discoveryRouter.get('/videos/:id/related', optionalAuth, async (req: AuthRequest
     if (isTransient) {
       return res.status(503).json({
         error: 'Recommendations are temporarily busy. Please retry.',
-        code: 'DB_UNAVAILABLE',
+        code: isMongoDiscoveryUnavailableError(error) ? 'DB_BACKEND_UNAVAILABLE' : 'DB_UNAVAILABLE',
         retryable: true,
         requestId,
       });
@@ -378,6 +386,13 @@ discoveryRouter.get('/recommendations', optionalAuth, async (req: AuthRequest, r
       continueWatching: continueWatching.map((i) => ({ ...i, isLiked: likedSet.has(i.id) })),
     });
   } catch (error) {
+    if (isMongoDiscoveryUnavailableError(error) || isMongoSearchUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Discovery backend is temporarily unavailable. Please retry.',
+        code: 'DB_BACKEND_UNAVAILABLE',
+        retryable: true,
+      });
+    }
     console.error('Home recommendations error:', error);
     return res.status(500).json({ error: 'Unable to load recommendations.' });
   }
@@ -391,6 +406,13 @@ discoveryRouter.get('/continue-watching', requireAuth, async (req: AuthRequest, 
     const hydrated = await attachUserLikeState(items, req.user!.id);
     return res.json({ items: hydrated });
   } catch (error) {
+    if (isMongoDiscoveryUnavailableError(error) || isMongoSearchUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Discovery backend is temporarily unavailable. Please retry.',
+        code: 'DB_BACKEND_UNAVAILABLE',
+        retryable: true,
+      });
+    }
     console.error('Continue watching error:', error);
     return res.status(500).json({ error: 'Unable to load continue watching list.' });
   }
@@ -401,100 +423,34 @@ async function handleUpsertWatchProgress(req: AuthRequest, res: import('express'
     const contentId = parsePosInt(contentIdParam ?? req.body?.contentId);
     if (!contentId) return res.status(400).json({ error: 'Invalid content ID.' });
 
-    const [contentRow] = await db
-      .select({
-        id: contents.id,
-        status: contents.status,
-        deletedAt: contents.deletedAt,
-        durationSeconds: contents.durationSeconds,
-      })
-      .from(contents)
-      .where(and(eq(contents.id, contentId), eq(contents.status, 'approved'), isNull(contents.deletedAt)))
-      .limit(1);
-
-    if (!contentRow) {
+    const contentDoc = await getApprovedDiscoveryContentMongo(contentId);
+    if (!contentDoc) {
       return res.status(404).json({ error: 'Publication not found.' });
     }
-
     const rawWatched = Math.max(0, Math.round(Number(req.body?.watchedSeconds || 0)));
     const rawDuration = Math.max(0, Math.round(Number(req.body?.durationSeconds || 0)));
     const rawPosition = Math.max(
       0,
       Math.round(Number(req.body?.lastPositionSeconds ?? rawWatched))
     );
-    const completedEvent = Boolean(req.body?.completedEvent);
-
-    const [existing] = await db
-      .select()
-      .from(videoWatchProgress)
-      .where(
-        and(
-          eq(videoWatchProgress.userId, req.user!.id),
-          eq(videoWatchProgress.contentId, contentId)
-        )
-      )
-      .limit(1);
-
-    const effectiveDuration =
-      rawDuration > 0 ? rawDuration : existing?.durationSeconds || contentRow.durationSeconds || 0;
-
-    const computedPercent = completedEvent
-      ? 100
-      : effectiveDuration > 0
-      ? Math.min(100, Math.max(0, Math.round((rawPosition / effectiveDuration) * 100)))
-      : existing?.progressPercent || 0;
-
-    const maxWatched = Math.max(rawWatched, existing?.watchedSeconds || 0);
-    const maxPercent = Math.max(computedPercent, existing?.progressPercent || 0);
-
-    // Never mark completed merely on video open or < 90% watch time unless genuine 'ended' event fired
-    const isCompleted = Boolean(
-      existing?.completed ||
-        completedEvent ||
-        (effectiveDuration > 0 && computedPercent >= 90)
-    );
-
-    const now = new Date();
-    const [saved] = await db
-      .insert(videoWatchProgress)
-      .values({
-        userId: req.user!.id,
-        contentId,
-        watchedSeconds: maxWatched,
-        durationSeconds: effectiveDuration,
-        lastPositionSeconds: isCompleted && completedEvent ? 0 : rawPosition,
-        progressPercent: isCompleted ? Math.max(90, maxPercent) : maxPercent,
-        completed: isCompleted,
-        completedAt: isCompleted ? now : null,
-        updatedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: [videoWatchProgress.userId, videoWatchProgress.contentId],
-        set: {
-          watchedSeconds: maxWatched,
-          durationSeconds: effectiveDuration,
-          lastPositionSeconds: isCompleted && completedEvent ? 0 : rawPosition,
-          progressPercent: isCompleted ? Math.max(90, maxPercent) : maxPercent,
-          completed: isCompleted,
-          completedAt: existing?.completedAt || (isCompleted ? now : null),
-          updatedAt: now,
-        },
-      })
-      .returning();
-
-    // Populate real detected duration on content row if missing
-    if (!contentRow.durationSeconds && rawDuration >= 10) {
-      db.update(contents)
-        .set({ durationSeconds: rawDuration })
-        .where(eq(contents.id, contentId))
-        .catch(() => {});
-    }
-
-    return res.json({
-      ok: true,
-      progress: saved,
+    const saved = await upsertWatchProgressMongo({
+      userId: req.user!.id,
+      contentId,
+      watchedSeconds: rawWatched,
+      durationSeconds: rawDuration,
+      lastPositionSeconds: rawPosition,
+      completedEvent: Boolean(req.body?.completedEvent),
+      contentDurationSeconds: contentDoc.durationSeconds,
     });
+    return res.json({ ok: true, progress: saved });
   } catch (error) {
+    if (isMongoDiscoveryUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Discovery backend is temporarily unavailable. Please retry.',
+        code: 'DB_BACKEND_UNAVAILABLE',
+        retryable: true,
+      });
+    }
     console.error('Save watch progress error:', error);
     return res.status(500).json({ error: 'Unable to save playback progress.' });
   }
@@ -520,16 +476,22 @@ discoveryRouter.post('/recommendations/event', optionalAuth, async (req: AuthReq
     const eventType = req.body?.eventType === 'click' ? 'click' : 'impression';
     const section = String(req.body?.section || 'relatedVideos').trim().slice(0, 60);
 
-    await db.insert(recommendationEvents).values({
+    await recordRecommendationEventMongo({
       userId: req.user?.id || null,
       sourceContentId: sourceContentId || null,
       targetContentId,
       section,
       eventType,
     });
-
     return res.json({ ok: true });
-  } catch {
+  } catch (error) {
+    if (isMongoDiscoveryUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Discovery backend is temporarily unavailable. Please retry.',
+        code: 'DB_BACKEND_UNAVAILABLE',
+        retryable: true,
+      });
+    }
     return res.status(200).json({ ok: false });
   }
 });

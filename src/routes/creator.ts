@@ -3,37 +3,10 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import multer from 'multer';
-import { and, asc, count, desc, eq, ilike, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
-import { db } from '../db/index.ts';
-import { getCachedAdminSettingsMap } from '../db/bootstrap.ts';
-import {
-  auditLogs,
-  categories,
-  comments,
-  commissionRecords,
-  contentDownloads,
-  contentFiles,
-  contents,
-  contentTags,
-  copyrightDeclarations,
-  creatorContentHistory,
-  creatorProfiles,
-  creatorWallets,
-  followers,
-  notifications,
-  payments,
-  purchases,
-  subjects,
-  transactions,
-  userActivitySessions,
-  users,
-  withdrawals,
-} from '../db/schema.ts';
+import { getCachedAdminSettingsMap } from '../lib/settings.ts';
 import { invalidateCatalogCache } from '../lib/cache.ts';
 import { normalizeEduQuery, syncContentEmbedding } from '../lib/embeddings.ts';
 import {
-  runCreatorDraftSmartSearch,
-  runCreatorPendingSmartSearch,
   type DraftTypeGroup,
   type PendingStatusFilter,
 } from '../lib/search-engine.ts';
@@ -75,12 +48,126 @@ import {
   resolveAnalyticsDateRange,
 } from '../lib/creator-analytics.ts';
 import { requireAuth, requireCreator, type AuthRequest } from '../middleware/auth.ts';
+import { isMongoAnalyticsUnavailableError } from '../db/mongo/repositories/analytics.ts';
+import {
+  ensureCreatorWalletMongo,
+  FinanceConflictError,
+  FinanceValidationError,
+  getContentLifetimeEarningsStatsMongo,
+  getCreatorWalletMongo,
+  isMongoFinanceUnavailableError,
+  listCreatorFinanceDashboardMongo,
+  listCreatorOverviewFinanceMongo,
+  requestWithdrawalMongo,
+  sumCreatorEarningsByContentIdsMongo,
+  toTransactionApiDto,
+  toWalletApiDto,
+  toWithdrawalApiDto,
+} from '../db/mongo/repositories/finance.ts';
+import { getMongoCollection } from '../db/mongo/client.ts';
+import { MONGO_COLLECTIONS } from '../db/mongo/collections.ts';
+import {
+  inrToPaise,
+  paiseToInrNumber,
+  paiseToInrString,
+  type CategoryDoc,
+  type CommissionRecordDoc,
+  type ContentDoc,
+  type ContentDownloadDoc,
+  type ContentFileDoc,
+  type ContentTagDoc,
+  type CreatorProfileDoc,
+  type SubjectDoc,
+  type UserActivitySessionDoc,
+  type UserDoc,
+} from '../db/mongo/types.ts';
+import {
+  getAdminHistoryContentSnapshotMongo,
+  isMongoAdminUnavailableError,
+  listContentAuditLogsByEntityIdsMongo,
+  listCreatorContentHistoryByContentIdMongo,
+  listCreatorContentHistoryByContentIdsMongo,
+  listCreatorContentHistoryMongo,
+  listEntityAuditLogsRawMongo,
+  recordAuditLogMongo,
+} from '../db/mongo/repositories/admin.ts';
+import {
+  countVisibleCommentsMongo,
+  isMongoCommunityUnavailableError,
+  listCreatorFollowersMongo,
+  listUserNotificationsMongo,
+} from '../db/mongo/repositories/community.ts';
+import {
+  isMongoSearchUnavailableError,
+  runCreatorDraftSmartSearchMongo,
+  runCreatorPendingSmartSearchMongo,
+} from '../db/mongo/repositories/search.ts';
+import {
+  ALLOWED_PUBLISH_SOURCE_STATUSES,
+  buildCopyrightDeclarationMap,
+  checkContentFinancialProtectionMongo,
+  countOtherContentFileLocalRefsMongo,
+  countOtherContentFileS3RefsMongo,
+  createContentMongo,
+  deleteContentFileRecordMongo,
+  duplicateContentMongo,
+  findContentByClientPublishKeyMongo,
+  findContentFileByExternalUrlMongo,
+  findContentFileBySha256Mongo,
+  findContentFileByStorageKeyMongo,
+  findExpiredDeletedContentsMongo,
+  getActiveDraftForCreatorMongo,
+  getContentBundleForEditMongo,
+  getContentByIdMongo,
+  getContentFileByIdMongo,
+  insertContentFileMongo,
+  isMongoContentUnavailableError,
+  listContentFilesMongo,
+  listCreatorDashboardContentsMongo,
+  listCreatorPublishedMongo,
+  moveContentToDraftMongo,
+  permanentlyDeleteContentMongo,
+  publishOrSubmitContentMongo,
+  recoverContentMongo,
+  softDeleteContentMongo,
+  updateContentCoverUrlMongo,
+  updateContentMongo,
+  updateContentSettingsMongo,
+  type ContentStatus,
+} from '../db/mongo/repositories/content.ts';
+import { isMongoAuthUnavailableError } from '../db/mongo/repositories/auth.ts';
+import {
+  getCreatorProfileByUserIdMongo,
+  updateCreatorPayoutDetailsMongo,
+} from '../db/mongo/repositories/users.ts';
 
 const router = Router();
 
 function parsePositiveInt(val: unknown): number | null {
   const n = Number(val);
   return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function handleMongoContentRouteError(
+  res: import('express').Response,
+  error: unknown,
+  fallbackMessage: string
+): boolean {
+  const httpStatus = (error as { httpStatus?: unknown } | null)?.httpStatus;
+  if (typeof httpStatus === 'number' && httpStatus >= 400 && httpStatus < 600) {
+    res.status(httpStatus).json({
+      error: error instanceof Error ? error.message : fallbackMessage,
+    });
+    return true;
+  }
+  if (isMongoContentUnavailableError(error)) {
+    res.status(503).json({
+      error: 'Content database is temporarily unavailable. Please try again.',
+      retryable: true,
+    });
+    return true;
+  }
+  return false;
 }
 
 const chunkUpload = multer({
@@ -286,58 +373,6 @@ function signCreatorCoverUrl(itemId: number, rawCoverUrl: string | null | undefi
   return resolvePublicCoverUrl(itemId, trimmed);
 }
 
-async function upsertCopyrightDeclarations(
-  contentId: number,
-  creatorId: number,
-  rawDeclarations: unknown,
-  ownershipConfirmed: boolean
-): Promise<boolean> {
-  const inputMap = new Map<string, boolean>();
-  if (Array.isArray(rawDeclarations)) {
-    for (const entry of rawDeclarations) {
-      if (entry && typeof entry === 'object') {
-        const dt = String((entry as Record<string, unknown>).declarationType || '').trim();
-        const acc = Boolean((entry as Record<string, unknown>).accepted);
-        if (dt) inputMap.set(dt, acc);
-      } else if (typeof entry === 'string') {
-        inputMap.set(entry.trim(), true);
-      }
-    }
-  } else if (rawDeclarations && typeof rawDeclarations === 'object') {
-    const obj = rawDeclarations as Record<string, unknown>;
-    if (obj.originalWork !== undefined) inputMap.set('original_work', Boolean(obj.originalWork));
-    if (obj.rightsToPublish !== undefined) inputMap.set('rights_to_publish', Boolean(obj.rightsToPublish));
-    if (obj.termsAccepted !== undefined) inputMap.set('terms_accepted', Boolean(obj.termsAccepted));
-    if (obj.educationalAppropriate !== undefined) inputMap.set('educational_appropriate', Boolean(obj.educationalAppropriate));
-  }
-
-  if (inputMap.size === 0 && ownershipConfirmed) {
-    for (const dt of REQUIRED_COPYRIGHT_DECLARATIONS) {
-      inputMap.set(dt, true);
-    }
-  }
-
-  const now = new Date();
-  for (const [declarationType, accepted] of inputMap.entries()) {
-    await db
-      .insert(copyrightDeclarations)
-      .values({
-        contentId,
-        creatorId,
-        declarationType: declarationType.slice(0, 64),
-        accepted,
-        acceptedAt: now,
-        policyVersion: 'v1',
-      })
-      .onConflictDoUpdate({
-        target: [copyrightDeclarations.contentId, copyrightDeclarations.declarationType],
-        set: { accepted, acceptedAt: now, policyVersion: 'v1' },
-      });
-  }
-
-  return REQUIRED_COPYRIGHT_DECLARATIONS.every((dt) => inputMap.get(dt) === true) || ownershipConfirmed;
-}
-
 async function logUploadSecurityEvent(
   req: AuthRequest,
   contentId: number | null,
@@ -346,16 +381,17 @@ async function logUploadSecurityEvent(
   reason: string
 ) {
   try {
-    await db.insert(auditLogs).values({
+    const details = {
+      fileName: String(fileName || '').slice(0, 180),
+      mimeType: String(mimeType || '').slice(0, 120),
+      reason: String(reason || '').slice(0, 300),
+    };
+    await recordAuditLogMongo({
       actorId: req.user?.id ?? null,
       action: 'upload_security_rejected',
       entityType: 'content_file',
       entityId: contentId !== null && contentId !== undefined ? String(contentId) : null,
-      details: {
-        fileName: String(fileName || '').slice(0, 180),
-        mimeType: String(mimeType || '').slice(0, 120),
-        reason: String(reason || '').slice(0, 300),
-      },
+      details,
       ipAddress: req.ip || null,
     });
   } catch (err) {
@@ -366,45 +402,12 @@ async function logUploadSecurityEvent(
 const RETENTION_DAYS = 15;
 const RETENTION_MS = RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
-async function recordCreatorHistory(params: {
-  creatorId: number;
-  contentId?: number | null;
-  action: string;
-  contentTitle: string;
-  contentType: string;
-  authorName?: string | null;
-  details?: Record<string, unknown>;
-}) {
-  try {
-    await db.insert(creatorContentHistory).values({
-      creatorId: params.creatorId,
-      contentId: params.contentId ?? null,
-      action: params.action,
-      contentTitle: params.contentTitle,
-      contentType: params.contentType,
-      authorName: params.authorName || null,
-      details: params.details || {},
-    });
-  } catch (err) {
-    console.warn('Creator history insert skipped:', (err as Error).message);
-  }
-}
-
-async function deleteS3ObjectIfUnreferenced(
+async function deleteS3ObjectIfUnreferencedMongo(
   objectKey: string,
-  excludeCondition: ReturnType<typeof sql>
+  exclude: { excludeFileId?: number; excludeContentId?: number }
 ): Promise<{ deleted: boolean; skipped?: boolean; error?: string }> {
-  const refRows = await db
-    .select({ value: count() })
-    .from(contentFiles)
-    .where(
-      and(
-        eq(contentFiles.storageProvider, 's3'),
-        eq(contentFiles.storageKey, objectKey),
-        excludeCondition
-      )
-    );
-  if (Number(refRows[0]?.value || 0) > 0) {
+  const refCount = await countOtherContentFileS3RefsMongo(objectKey, exclude);
+  if (refCount > 0) {
     return { deleted: true, skipped: true };
   }
   const result = await deleteObjectFromStorage(objectKey);
@@ -417,46 +420,16 @@ async function deleteS3ObjectIfUnreferenced(
 export async function purgeExpiredDeletedContents(): Promise<number> {
   try {
     const now = new Date();
-    const expired = await db
-      .select()
-      .from(contents)
-      .where(and(isNotNull(contents.deletedAt), lte(contents.purgeAfter, now)));
-
+    const expired = await findExpiredDeletedContentsMongo(now);
     if (expired.length === 0) return 0;
-
-    const expiredIds = expired.map((e) => e.id);
-    const [purchaseRefs, commissionRefs, allExpiredFiles] = await Promise.all([
-      db
-        .select({ contentId: purchases.contentId })
-        .from(purchases)
-        .where(inArray(purchases.contentId, expiredIds)),
-      db
-        .select({ contentId: commissionRecords.contentId })
-        .from(commissionRecords)
-        .where(inArray(commissionRecords.contentId, expiredIds)),
-      db.select().from(contentFiles).where(inArray(contentFiles.contentId, expiredIds)),
-    ]);
-
-    const protectedContentIds = new Set<number>([
-      ...purchaseRefs.map((p) => p.contentId),
-      ...commissionRefs.map((c) => c.contentId),
-    ]);
-
-    const filesByContentId = new Map<number, typeof allExpiredFiles>();
-    for (const f of allExpiredFiles) {
-      const list = filesByContentId.get(f.contentId) || [];
-      list.push(f);
-      filesByContentId.set(f.contentId, list);
-    }
 
     let purgedCount = 0;
     for (const item of expired) {
       // Never cascade-delete content that has buyer purchases or commission accounting records
-      if (protectedContentIds.has(item.id)) {
-        continue;
-      }
+      const isProtected = await checkContentFinancialProtectionMongo(item.id);
+      if (isProtected) continue;
 
-      const files = filesByContentId.get(item.id) || [];
+      const files = await listContentFilesMongo(item.id);
       const uniqueS3Keys = Array.from(
         new Set(
           files
@@ -467,24 +440,23 @@ export async function purgeExpiredDeletedContents(): Promise<number> {
 
       let s3DeleteFailed = false;
       for (const objectKey of uniqueS3Keys) {
-        const s3Res = await deleteS3ObjectIfUnreferenced(objectKey, sql`${contentFiles.contentId} <> ${item.id}`);
+        const s3Res = await deleteS3ObjectIfUnreferencedMongo(objectKey, {
+          excludeContentId: item.id,
+        });
         if (!s3Res.deleted) {
           console.warn(`Auto-purge skipped content ${item.id}; S3 cleanup failed:`, s3Res.error);
           s3DeleteFailed = true;
           break;
         }
       }
-      if (s3DeleteFailed) {
-        continue;
-      }
+      if (s3DeleteFailed) continue;
 
       for (const f of files) {
         if (f.storageProvider === 'local' && f.storagePath && f.storagePath !== 'external') {
-          const refRows = await db
-            .select({ value: count() })
-            .from(contentFiles)
-            .where(and(eq(contentFiles.storagePath, f.storagePath), sql`${contentFiles.contentId} <> ${item.id}`));
-          if (Number(refRows[0]?.value || 0) === 0) {
+          const refCount = await countOtherContentFileLocalRefsMongo(f.storagePath, {
+            excludeContentId: item.id,
+          });
+          if (refCount === 0) {
             const resolved = path.resolve(storageRoot, path.basename(f.storagePath));
             if (resolved.startsWith(storageRoot) && fs.existsSync(resolved)) {
               fs.unlinkSync(resolved);
@@ -492,24 +464,20 @@ export async function purgeExpiredDeletedContents(): Promise<number> {
           }
         }
       }
-      await recordCreatorHistory({
-        creatorId: item.creatorId,
-        contentId: null,
-        action: 'auto_purged',
-        contentTitle: item.title,
-        contentType: item.contentType,
-        authorName: item.authorName,
-        details: {
+
+      await permanentlyDeleteContentMongo({
+        contentId: item.id,
+        historyAction: 'auto_purged',
+        historyDetails: {
           slug: item.slug,
           deletedAt: item.deletedAt,
           purgedAt: now.toISOString(),
           reason: `Automatically permanently removed after ${RETENTION_DAYS}-day recovery window expired.`,
         },
       });
-      await db.delete(contents).where(eq(contents.id, item.id));
       purgedCount += 1;
     }
-    invalidateCatalogCache();
+    if (purgedCount > 0) invalidateCatalogCache();
     return purgedCount;
   } catch (err) {
     console.error('Auto-purge expired deleted contents error:', err);
@@ -522,129 +490,36 @@ router.get('/dashboard', requireAuth, requireCreator, async (req: AuthRequest, r
   try {
     const creatorId = req.user!.id;
 
-    const [
-      walletRows,
-      profileRows,
-      myContents,
-      deletedCountRows,
-      myCommissions,
-      myWithdrawals,
-      myTransactions,
-      settingsMap,
-    ] = await Promise.all([
-      db.select().from(creatorWallets).where(eq(creatorWallets.creatorId, creatorId)).limit(1),
-      db.select().from(creatorProfiles).where(eq(creatorProfiles.userId, creatorId)).limit(1),
-      db
-        .select({
-          id: contents.id,
-          title: contents.title,
-          slug: contents.slug,
-          authorName: contents.authorName,
-          publisherName: contents.publisherName,
-          shortDescription: contents.shortDescription,
-          coverImageUrl: contents.coverImageUrl,
-          contentType: contents.contentType,
-          language: contents.language,
-          priceInr: contents.priceInr,
-          isFree: contents.isFree,
-          visibility: contents.visibility,
-          allowDownload: contents.allowDownload,
-          allowComments: contents.allowComments,
-          allowReviews: contents.allowReviews,
-          status: contents.status,
-          rejectionReason: contents.rejectionReason,
-          customCommissionRate: contents.customCommissionRate,
-          viewsCount: contents.viewsCount,
-          downloadsCount: contents.downloadsCount,
-          likesCount: contents.likesCount,
-          purchasesCount: contents.purchasesCount,
-          avgRating: contents.avgRating,
-          reviewsCount: contents.reviewsCount,
-          categoryId: contents.categoryId,
-          subjectId: contents.subjectId,
-          categoryName: categories.name,
-          subjectName: subjects.name,
-          classLevel: contents.classLevel,
-          chapter: contents.chapter,
-          topic: contents.topic,
-          chapterOrder: contents.chapterOrder,
-          durationSeconds: contents.durationSeconds,
-          studyLabel: contents.studyLabel,
-          publishedAt: contents.publishedAt,
-          createdAt: contents.createdAt,
-          updatedAt: contents.updatedAt,
-        })
-        .from(contents)
-        .leftJoin(categories, eq(contents.categoryId, categories.id))
-        .leftJoin(subjects, eq(contents.subjectId, subjects.id))
-        .where(and(eq(contents.creatorId, creatorId), isNull(contents.deletedAt)))
-        .orderBy(desc(contents.updatedAt)),
-      db
-        .select({ value: count() })
-        .from(contents)
-        .where(and(eq(contents.creatorId, creatorId), isNotNull(contents.deletedAt))),
-      db
-        .select({
-          id: commissionRecords.id,
-          contentId: commissionRecords.contentId,
-          contentTitle: contents.title,
-          grossAmountInr: commissionRecords.grossAmountInr,
-          commissionRate: commissionRecords.commissionRate,
-          commissionSource: commissionRecords.commissionSource,
-          platformCommissionInr: commissionRecords.platformCommissionInr,
-          creatorEarningsInr: commissionRecords.creatorEarningsInr,
-          status: commissionRecords.status,
-          createdAt: commissionRecords.createdAt,
-        })
-        .from(commissionRecords)
-        .innerJoin(contents, eq(commissionRecords.contentId, contents.id))
-        .where(eq(commissionRecords.creatorId, creatorId))
-        .orderBy(desc(commissionRecords.createdAt))
-        .limit(100),
-      db
-        .select()
-        .from(withdrawals)
-        .where(eq(withdrawals.creatorId, creatorId))
-        .orderBy(desc(withdrawals.createdAt)),
-      db
-        .select()
-        .from(transactions)
-        .where(eq(transactions.creatorId, creatorId))
-        .orderBy(desc(transactions.createdAt))
-        .limit(100),
+    const [contentBundle, profileDoc, finData, settingsMap] = await Promise.all([
+      listCreatorDashboardContentsMongo(creatorId),
+      getCreatorProfileByUserIdMongo(creatorId),
+      listCreatorFinanceDashboardMongo(creatorId),
       getCachedAdminSettingsMap(),
     ]);
-
-    let wallet = walletRows[0];
-    if (!wallet) {
-      [wallet] = await db
-        .insert(creatorWallets)
-        .values({ creatorId })
-        .onConflictDoNothing()
-        .returning();
-      if (!wallet) {
-        [wallet] = await db
-          .select()
-          .from(creatorWallets)
-          .where(eq(creatorWallets.creatorId, creatorId))
-          .limit(1);
-      }
-    }
-
-    const profile = profileRows[0];
-
+    const ensuredWallet = finData.wallet ?? (await ensureCreatorWalletMongo(creatorId));
+    const myContents = contentBundle.items;
+    const titleByContentId = new Map(myContents.map((c) => [c.id, c.title]));
+    const profile = profileDoc
+      ? {
+          ...profileDoc,
+          customCommissionRate:
+            profileDoc.customCommissionRateBps !== null &&
+            profileDoc.customCommissionRateBps !== undefined
+              ? (profileDoc.customCommissionRateBps / 100).toFixed(2)
+              : null,
+        }
+      : null;
     const effectiveCommissionRate = profile?.customCommissionRate
       ? Number(profile.customCommissionRate)
       : Number(settingsMap.default_commission_rate || 10);
-
     const totalViews = myContents.reduce((sum, c) => sum + c.viewsCount, 0);
     const totalDownloads = myContents.reduce((sum, c) => sum + Number(c.downloadsCount || 0), 0);
     const totalLikes = myContents.reduce((sum, c) => sum + c.likesCount, 0);
     const totalPurchases = myContents.reduce((sum, c) => sum + c.purchasesCount, 0);
 
     return res.json({
-      profile: profile || null,
-      wallet,
+      profile,
+      wallet: toWalletApiDto(ensuredWallet),
       minWithdrawalInr: Number(settingsMap.min_withdrawal_inr || 100),
       effectiveCommissionRate,
       analytics: {
@@ -656,17 +531,35 @@ router.get('/dashboard', requireAuth, requireCreator, async (req: AuthRequest, r
         draftCount: myContents.filter((c) => c.status === 'draft').length,
         pendingCount: myContents.filter((c) => c.status === 'pending').length,
         rejectedCount: myContents.filter((c) => c.status === 'rejected').length,
-        deletedCount: Number(deletedCountRows[0]?.value || 0),
+        deletedCount: contentBundle.deletedCount,
       },
       contents: myContents.map((c) => ({
         ...c,
         coverImageUrl: resolvePublicCoverUrl(c.id, c.coverImageUrl),
       })),
-      commissions: myCommissions,
-      withdrawals: myWithdrawals,
-      transactions: myTransactions,
+      commissions: finData.commissions.map((c) => ({
+        id: c.id,
+        contentId: c.contentId,
+        contentTitle: titleByContentId.get(c.contentId) || `Content #${c.contentId}`,
+        grossAmountInr: paiseToInrString(c.grossAmountPaise),
+        commissionRate: (c.commissionRateBps / 100).toFixed(2),
+        commissionSource: c.commissionSource,
+        platformCommissionInr: paiseToInrString(c.platformCommissionPaise),
+        creatorEarningsInr: paiseToInrString(c.creatorEarningsPaise),
+        status: c.status,
+        createdAt: c.createdAt,
+      })),
+      withdrawals: finData.withdrawals.map(toWithdrawalApiDto),
+      transactions: finData.transactions.map(toTransactionApiDto),
     });
   } catch (error) {
+    if (isMongoFinanceUnavailableError(error) || isMongoContentUnavailableError(error) || isMongoAuthUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Creator dashboard database is temporarily unavailable. Please retry.',
+        code: 'DB_BACKEND_UNAVAILABLE',
+        retryable: true,
+      });
+    }
     console.error('Creator dashboard error:', error);
     return res.status(500).json({ error: 'Unable to load creator dashboard.' });
   }
@@ -793,247 +686,250 @@ router.get('/overview', requireAuth, requireCreator, async (req: AuthRequest, re
     }
 
     const [
-      userRows,
-      profileRows,
-      walletRows,
+      userRow,
+      profileDoc,
+      walletDoc,
       settingsMap,
-      contentAggResult,
-      commissionAggResult,
-      downloadWindowResult,
-      topContentResult,
+      creatorContentsDocs,
+      overviewFin,
+      categoriesDocs,
       recentHistoryRows,
-      recentSaleRows,
-      recentWithdrawalRows,
+      recentFinanceDashboard,
       recentFollowerRows,
       recentModerationNotifs,
     ] = await Promise.all([
-      db
-        .select({
-          id: users.id,
-          name: users.name,
-          username: users.username,
-          publicUid: users.publicUid,
-          avatarUrl: users.avatarUrl,
-          role: users.role,
-          status: users.status,
-          createdAt: users.createdAt,
-        })
-        .from(users)
-        .where(eq(users.id, creatorId))
-        .limit(1),
-      db.select().from(creatorProfiles).where(eq(creatorProfiles.userId, creatorId)).limit(1),
-      db.select().from(creatorWallets).where(eq(creatorWallets.creatorId, creatorId)).limit(1),
-      getCachedAdminSettingsMap(),
-      db.execute(sql`
-        SELECT
-          COUNT(*) FILTER (WHERE deleted_at IS NULL)::int AS total_count,
-          COUNT(*) FILTER (WHERE deleted_at IS NULL AND status = 'approved')::int AS published_count,
-          COUNT(*) FILTER (WHERE deleted_at IS NULL AND status = 'draft')::int AS draft_count,
-          COUNT(*) FILTER (WHERE deleted_at IS NULL AND status IN ('pending', 'changes_requested'))::int AS pending_count,
-          COUNT(*) FILTER (WHERE deleted_at IS NULL AND status IN ('rejected', 'removed'))::int AS rejected_count,
-          COUNT(*) FILTER (WHERE deleted_at IS NOT NULL)::int AS deleted_count,
-          COALESCE(SUM(views_count) FILTER (WHERE deleted_at IS NULL), 0)::bigint AS total_views,
-          COALESCE(SUM(downloads_count) FILTER (WHERE deleted_at IS NULL), 0)::bigint AS total_downloads,
-          COALESCE(SUM(likes_count) FILTER (WHERE deleted_at IS NULL), 0)::bigint AS total_likes,
-          COALESCE(SUM(purchases_count) FILTER (WHERE deleted_at IS NULL), 0)::bigint AS total_content_sales
-        FROM contents
-        WHERE creator_id = ${creatorId}
-      `),
-      db.execute(sql`
-        SELECT
-          COALESCE(SUM(creator_earnings_inr), 0)::numeric(12,2) AS lifetime_earnings_inr,
-          COUNT(*)::int AS lifetime_sales_count,
-          COALESCE(SUM(creator_earnings_inr) FILTER (WHERE created_at >= ${monthStartUtc}), 0)::numeric(12,2) AS this_month_earnings_inr,
-          COUNT(*) FILTER (WHERE created_at >= ${monthStartUtc})::int AS this_month_sales_count,
-          COALESCE(SUM(creator_earnings_inr) FILTER (WHERE created_at >= ${rangeStartUtc} AND created_at <= ${rangeEndUtc}), 0)::numeric(12,2) AS range_earnings_inr,
-          COALESCE(SUM(gross_amount_inr) FILTER (WHERE created_at >= ${rangeStartUtc} AND created_at <= ${rangeEndUtc}), 0)::numeric(12,2) AS range_gross_inr,
-          COALESCE(SUM(platform_commission_inr) FILTER (WHERE created_at >= ${rangeStartUtc} AND created_at <= ${rangeEndUtc}), 0)::numeric(12,2) AS range_commission_inr,
-          COUNT(*) FILTER (WHERE created_at >= ${rangeStartUtc} AND created_at <= ${rangeEndUtc})::int AS range_sales_count,
-          COALESCE(SUM(creator_earnings_inr) FILTER (WHERE created_at >= ${prevStartUtc} AND created_at <= ${prevEndUtc}), 0)::numeric(12,2) AS prev_range_earnings_inr,
-          COUNT(*) FILTER (WHERE created_at >= ${prevStartUtc} AND created_at <= ${prevEndUtc})::int AS prev_range_sales_count
-        FROM commission_records
-        WHERE creator_id = ${creatorId} AND status = 'credited'
-      `),
-      db.execute(sql`
-        SELECT
-          COUNT(*) FILTER (WHERE cd.created_at >= ${rangeStartUtc} AND cd.created_at <= ${rangeEndUtc})::int AS range_downloads_count,
-          COUNT(*) FILTER (WHERE cd.created_at >= ${prevStartUtc} AND cd.created_at <= ${prevEndUtc})::int AS prev_range_downloads_count
-        FROM content_downloads cd
-        INNER JOIN contents c ON cd.content_id = c.id
-        WHERE c.creator_id = ${creatorId} AND c.deleted_at IS NULL
-      `),
-      db.execute(
-        sortBy === 'sales' || sortBy === 'earnings'
-          ? sql`
-              SELECT
-                c.id,
-                c.title,
-                c.slug,
-                c.cover_image_url AS cover_image_url,
-                c.content_type AS content_type,
-                c.status,
-                c.is_free AS is_free,
-                c.price_inr AS price_inr,
-                c.views_count AS views_count,
-                c.downloads_count AS downloads_count,
-                c.purchases_count AS purchases_count,
-                c.avg_rating AS avg_rating,
-                cat.name AS category_name,
-                COALESCE(cr.net_earnings_inr, 0)::numeric(12,2) AS net_earnings_inr
-              FROM contents c
-              LEFT JOIN categories cat ON cat.id = c.category_id
-              LEFT JOIN (
-                SELECT content_id, COALESCE(SUM(creator_earnings_inr), 0) AS net_earnings_inr
-                FROM commission_records
-                WHERE creator_id = ${creatorId} AND status = 'credited'
-                GROUP BY content_id
-              ) cr ON cr.content_id = c.id
-              WHERE c.creator_id = ${creatorId} AND c.deleted_at IS NULL
-              ORDER BY net_earnings_inr DESC, c.purchases_count DESC, c.views_count DESC, c.updated_at DESC
-              LIMIT 5
-            `
-          : sql`
-              SELECT
-                c.id,
-                c.title,
-                c.slug,
-                c.cover_image_url AS cover_image_url,
-                c.content_type AS content_type,
-                c.status,
-                c.is_free AS is_free,
-                c.price_inr AS price_inr,
-                c.views_count AS views_count,
-                c.downloads_count AS downloads_count,
-                c.purchases_count AS purchases_count,
-                c.avg_rating AS avg_rating,
-                cat.name AS category_name,
-                COALESCE(cr.net_earnings_inr, 0)::numeric(12,2) AS net_earnings_inr
-              FROM contents c
-              LEFT JOIN categories cat ON cat.id = c.category_id
-              LEFT JOIN (
-                SELECT content_id, COALESCE(SUM(creator_earnings_inr), 0) AS net_earnings_inr
-                FROM commission_records
-                WHERE creator_id = ${creatorId} AND status = 'credited'
-                GROUP BY content_id
-              ) cr ON cr.content_id = c.id
-              WHERE c.creator_id = ${creatorId} AND c.deleted_at IS NULL
-              ORDER BY c.views_count DESC, c.purchases_count DESC, net_earnings_inr DESC, c.updated_at DESC
-              LIMIT 5
-            `
+      getMongoCollection<UserDoc>(MONGO_COLLECTIONS.users).findOne(
+        { id: creatorId },
+        {
+          projection: {
+            _id: 0,
+            id: 1,
+            name: 1,
+            username: 1,
+            publicUid: 1,
+            avatarUrl: 1,
+            role: 1,
+            status: 1,
+            createdAt: 1,
+          },
+        }
       ),
-      db
-        .select({
-          id: creatorContentHistory.id,
-          contentId: creatorContentHistory.contentId,
-          action: creatorContentHistory.action,
-          contentTitle: creatorContentHistory.contentTitle,
-          contentType: creatorContentHistory.contentType,
-          createdAt: creatorContentHistory.createdAt,
-          slug: contents.slug,
-          deletedAt: contents.deletedAt,
-        })
-        .from(creatorContentHistory)
-        .leftJoin(contents, eq(creatorContentHistory.contentId, contents.id))
-        .where(eq(creatorContentHistory.creatorId, creatorId))
-        .orderBy(desc(creatorContentHistory.createdAt))
-        .limit(8),
-      db
-        .select({
-          id: commissionRecords.id,
-          contentId: commissionRecords.contentId,
-          contentTitle: contents.title,
-          contentSlug: contents.slug,
-          grossAmountInr: commissionRecords.grossAmountInr,
-          creatorEarningsInr: commissionRecords.creatorEarningsInr,
-          status: commissionRecords.status,
-          createdAt: commissionRecords.createdAt,
-        })
-        .from(commissionRecords)
-        .innerJoin(contents, eq(commissionRecords.contentId, contents.id))
-        .where(eq(commissionRecords.creatorId, creatorId))
-        .orderBy(desc(commissionRecords.createdAt))
-        .limit(8),
-      db
-        .select({
-          id: withdrawals.id,
-          amountInr: withdrawals.amountInr,
-          payoutMethod: withdrawals.payoutMethod,
-          status: withdrawals.status,
-          payoutReference: withdrawals.payoutReference,
-          adminNote: withdrawals.adminNote,
-          reviewedAt: withdrawals.reviewedAt,
-          paidAt: withdrawals.paidAt,
-          createdAt: withdrawals.createdAt,
-        })
-        .from(withdrawals)
-        .where(eq(withdrawals.creatorId, creatorId))
-        .orderBy(desc(withdrawals.createdAt))
-        .limit(6),
-      db
-        .select({
-          id: followers.id,
-          followerName: users.name,
-          createdAt: followers.createdAt,
-        })
-        .from(followers)
-        .innerJoin(users, eq(followers.followerId, users.id))
-        .where(eq(followers.creatorId, creatorId))
-        .orderBy(desc(followers.createdAt))
-        .limit(6),
-      db
-        .select({
-          id: notifications.id,
-          type: notifications.type,
-          title: notifications.title,
-          message: notifications.message,
-          link: notifications.link,
-          createdAt: notifications.createdAt,
-        })
-        .from(notifications)
-        .where(
-          and(
-            eq(notifications.userId, creatorId),
-            inArray(notifications.type, [
-              'content_approved',
-              'content_rejected',
-              'creator_activated',
-            ])
-          )
-        )
-        .orderBy(desc(notifications.createdAt))
-        .limit(6),
+      getCreatorProfileByUserIdMongo(creatorId),
+      getCreatorWalletMongo(creatorId),
+      getCachedAdminSettingsMap(),
+      getMongoCollection<ContentDoc>(MONGO_COLLECTIONS.contents)
+        .find({ creatorId })
+        .toArray(),
+      listCreatorOverviewFinanceMongo(creatorId),
+      getMongoCollection<CategoryDoc>(MONGO_COLLECTIONS.categories)
+        .find({}, { projection: { _id: 0, id: 1, name: 1 } })
+        .toArray(),
+      (async () => {
+        const hist = await listCreatorContentHistoryMongo(creatorId, 8);
+        const cIds = Array.from(
+          new Set(hist.map((h) => h.contentId).filter((v): v is number => typeof v === 'number' && v > 0))
+        );
+        const metaById = new Map<number, { slug: string | null; deletedAt: Date | null }>();
+        if (cIds.length > 0) {
+          const snaps = await Promise.all(cIds.map((cid) => getAdminHistoryContentSnapshotMongo(cid)));
+          for (const s of snaps) {
+            if (s) metaById.set(s.id, { slug: s.slug, deletedAt: s.deletedAt });
+          }
+        }
+        return hist.map((h) => {
+          const meta = h.contentId ? metaById.get(h.contentId) : undefined;
+          return {
+            id: h.id,
+            contentId: h.contentId,
+            action: h.action,
+            contentTitle: h.contentTitle,
+            contentType: h.contentType,
+            createdAt: h.createdAt,
+            slug: meta?.slug ?? null,
+            deletedAt: meta?.deletedAt ?? null,
+          };
+        });
+      })(),
+      listCreatorFinanceDashboardMongo(creatorId),
+      listCreatorFollowersMongo(creatorId, 6),
+      listUserNotificationsMongo(creatorId, {
+        limit: 6,
+        types: ['content_approved', 'content_rejected', 'creator_activated'],
+      }),
     ]);
 
-    let wallet = walletRows[0];
-    if (!wallet) {
-      [wallet] = await db
-        .insert(creatorWallets)
-        .values({ creatorId })
-        .onConflictDoNothing()
-        .returning();
-      if (!wallet) {
-        [wallet] = await db
-          .select()
-          .from(creatorWallets)
-          .where(eq(creatorWallets.creatorId, creatorId))
-          .limit(1);
+    const activeContents = creatorContentsDocs.filter((c) => !c.deletedAt);
+    const activeContentIds = activeContents.map((c) => c.id);
+    const categoryNameById = new Map(categoriesDocs.map((cat) => [cat.id, cat.name]));
+
+    let rangeDownloadsCount = 0;
+    let prevRangeDownloadsCount = 0;
+    if (activeContentIds.length > 0) {
+      const downloadsCol = getMongoCollection<ContentDownloadDoc>(MONGO_COLLECTIONS.contentDownloads);
+      [rangeDownloadsCount, prevRangeDownloadsCount] = await Promise.all([
+        downloadsCol.countDocuments({
+          contentId: { $in: activeContentIds },
+          createdAt: { $gte: rangeStartUtc, $lte: rangeEndUtc },
+        }),
+        downloadsCol.countDocuments({
+          contentId: { $in: activeContentIds },
+          createdAt: { $gte: prevStartUtc, $lte: prevEndUtc },
+        }),
+      ]);
+    }
+
+    const comms = overviewFin.creditedCommissions;
+    let lifetimeEarn = 0;
+    let lifetimeSales = 0;
+    let monthEarn = 0;
+    let monthSales = 0;
+    let rangeEarn = 0;
+    let rangeGross = 0;
+    let rangeComm = 0;
+    let rangeSales = 0;
+    let prevEarn = 0;
+    let prevSales = 0;
+    const earningsByContentPaise = new Map<number, number>();
+    for (const c of comms) {
+      lifetimeEarn += c.creatorEarningsPaise;
+      lifetimeSales += 1;
+      earningsByContentPaise.set(
+        c.contentId,
+        (earningsByContentPaise.get(c.contentId) || 0) + c.creatorEarningsPaise
+      );
+      if (c.createdAt >= monthStartUtc) {
+        monthEarn += c.creatorEarningsPaise;
+        monthSales += 1;
+      }
+      if (c.createdAt >= rangeStartUtc && c.createdAt <= rangeEndUtc) {
+        rangeEarn += c.creatorEarningsPaise;
+        rangeGross += c.grossAmountPaise;
+        rangeComm += c.platformCommissionPaise;
+        rangeSales += 1;
+      }
+      if (c.createdAt >= prevStartUtc && c.createdAt <= prevEndUtc) {
+        prevEarn += c.creatorEarningsPaise;
+        prevSales += 1;
       }
     }
 
-    const userRow = userRows[0];
+    const cAgg = {
+      total_count: activeContents.length,
+      published_count: activeContents.filter((c) => c.status === 'approved').length,
+      draft_count: activeContents.filter((c) => c.status === 'draft').length,
+      pending_count: activeContents.filter((c) => c.status === 'pending' || c.status === 'changes_requested').length,
+      rejected_count: activeContents.filter((c) => c.status === 'rejected' || c.status === 'removed').length,
+      deleted_count: creatorContentsDocs.length - activeContents.length,
+      total_views: activeContents.reduce((sum, c) => sum + Number(c.viewsCount || 0), 0),
+      total_downloads: activeContents.reduce((sum, c) => sum + Number(c.downloadsCount || 0), 0),
+      total_likes: activeContents.reduce((sum, c) => sum + Number(c.likesCount || 0), 0),
+      total_content_sales: activeContents.reduce((sum, c) => sum + Number(c.purchasesCount || 0), 0),
+    };
+
+    const commissionAggResult = {
+      rows: [
+        {
+          lifetime_earnings_inr: paiseToInrString(lifetimeEarn),
+          lifetime_sales_count: lifetimeSales,
+          this_month_earnings_inr: paiseToInrString(monthEarn),
+          this_month_sales_count: monthSales,
+          range_earnings_inr: paiseToInrString(rangeEarn),
+          range_gross_inr: paiseToInrString(rangeGross),
+          range_commission_inr: paiseToInrString(rangeComm),
+          range_sales_count: rangeSales,
+          prev_range_earnings_inr: paiseToInrString(prevEarn),
+          prev_range_sales_count: prevSales,
+        },
+      ],
+    };
+
+    const contentMetaForSales = new Map(
+      creatorContentsDocs.map((c) => [c.id, { title: c.title, slug: c.slug }])
+    );
+    const recentSaleRows = recentFinanceDashboard.commissions.slice(0, 8).map((c) => {
+      const cm = contentMetaForSales.get(c.contentId);
+      return {
+        id: c.id,
+        contentId: c.contentId,
+        contentTitle: cm?.title || `Content #${c.contentId}`,
+        contentSlug: cm?.slug || String(c.contentId),
+        grossAmountInr: paiseToInrString(c.grossAmountPaise),
+        creatorEarningsInr: paiseToInrString(c.creatorEarningsPaise),
+        status: c.status,
+        createdAt: c.createdAt,
+      };
+    });
+    const recentWithdrawalRows = recentFinanceDashboard.withdrawals.slice(0, 6).map((w) => ({
+      id: w.id,
+      amountInr: paiseToInrString(w.amountPaise),
+      payoutMethod: w.payoutMethod,
+      status: w.status,
+      payoutReference: w.payoutReference,
+      adminNote: w.adminNote,
+      reviewedAt: w.reviewedAt,
+      paidAt: w.paidAt,
+      createdAt: w.createdAt,
+    }));
+
+    const topContentResult = {
+      rows: [...activeContents]
+        .sort((a, b) => {
+          const earnA = earningsByContentPaise.get(a.id) || 0;
+          const earnB = earningsByContentPaise.get(b.id) || 0;
+          if (sortBy === 'sales' || sortBy === 'earnings') {
+            if (earnB !== earnA) return earnB - earnA;
+            if ((b.purchasesCount || 0) !== (a.purchasesCount || 0)) return (b.purchasesCount || 0) - (a.purchasesCount || 0);
+            if ((b.viewsCount || 0) !== (a.viewsCount || 0)) return (b.viewsCount || 0) - (a.viewsCount || 0);
+          } else {
+            if ((b.viewsCount || 0) !== (a.viewsCount || 0)) return (b.viewsCount || 0) - (a.viewsCount || 0);
+            if ((b.purchasesCount || 0) !== (a.purchasesCount || 0)) return (b.purchasesCount || 0) - (a.purchasesCount || 0);
+            if (earnB !== earnA) return earnB - earnA;
+          }
+          return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+        })
+        .slice(0, 5)
+        .map((c) => ({
+          id: c.id,
+          title: c.title,
+          slug: c.slug,
+          cover_image_url: c.coverImageUrl,
+          content_type: c.contentType,
+          category_name: c.categoryId ? categoryNameById.get(c.categoryId) || null : null,
+          status: c.status,
+          is_free: c.isFree,
+          price_inr: paiseToInrNumber(c.pricePaise),
+          views_count: c.viewsCount,
+          downloads_count: c.downloadsCount,
+          purchases_count: c.purchasesCount,
+          avg_rating: Number(((c.avgRatingHundredths || 0) / 100).toFixed(2)),
+          net_earnings_inr: paiseToInrNumber(earningsByContentPaise.get(c.id) || 0),
+        })),
+    };
+
+    const wallet = walletDoc
+      ? toWalletApiDto(walletDoc)
+      : toWalletApiDto(await ensureCreatorWalletMongo(creatorId));
+
     if (!userRow) {
       return res.status(404).json({ error: 'Creator account not found.' });
     }
 
-    const profile = profileRows[0] || null;
+    const profile = profileDoc
+      ? {
+          ...profileDoc,
+          customCommissionRate:
+            profileDoc.customCommissionRateBps !== null &&
+            profileDoc.customCommissionRateBps !== undefined
+              ? (profileDoc.customCommissionRateBps / 100).toFixed(2)
+              : null,
+        }
+      : null;
 
     const effectiveCommissionRate = profile?.customCommissionRate
       ? Number(profile.customCommissionRate)
       : Number(settingsMap.default_commission_rate || 10);
 
-    const cAgg = (contentAggResult.rows?.[0] || {}) as Record<string, unknown>;
     const fAgg = (commissionAggResult.rows?.[0] || {}) as Record<string, unknown>;
-    const dAgg = (downloadWindowResult.rows?.[0] || {}) as Record<string, unknown>;
 
     const totalViews = Number(cAgg.total_views || 0);
     const totalDownloads = Number(cAgg.total_downloads || 0);
@@ -1052,8 +948,6 @@ router.get('/overview', requireAuth, requireCreator, async (req: AuthRequest, re
     const rangeSalesCount = Number(fAgg.range_sales_count || 0);
     const prevRangeEarningsInr = Number(fAgg.prev_range_earnings_inr || 0);
     const prevRangeSalesCount = Number(fAgg.prev_range_sales_count || 0);
-    const rangeDownloadsCount = Number(dAgg.range_downloads_count || 0);
-    const prevRangeDownloadsCount = Number(dAgg.prev_range_downloads_count || 0);
 
     const topContent = (topContentResult.rows || []).map((r: Record<string, unknown>) => ({
       id: Number(r.id),
@@ -1245,6 +1139,20 @@ router.get('/overview', requireAuth, requireCreator, async (req: AuthRequest, re
       recentActivity: activities.slice(0, 10),
     });
   } catch (error) {
+    if (isMongoAdminUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Creator history service is temporarily unavailable. Please retry.',
+        code: 'DB_BACKEND_UNAVAILABLE',
+        retryable: true,
+      });
+    }
+    if (isMongoCommunityUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Community service is temporarily unavailable. Please retry.',
+        code: 'DB_UNAVAILABLE',
+        retryable: true,
+      });
+    }
     console.error('Creator overview error:', error);
     return res.status(500).json({ error: 'Unable to load creator overview.' });
   }
@@ -1255,6 +1163,13 @@ router.get('/overview', requireAuth, requireCreator, async (req: AuthRequest, re
 function handleAnalyticsError(res: import('express').Response, error: unknown, fallbackMsg: string) {
   if (error instanceof AnalyticsValidationError) {
     return res.status(error.statusCode).json({ error: error.message });
+  }
+  if (isMongoAnalyticsUnavailableError(error)) {
+    return res.status(503).json({
+      error: 'Analytics service is temporarily unavailable. Please retry.',
+      code: 'DB_BACKEND_UNAVAILABLE',
+      retryable: true,
+    });
   }
   console.error(fallbackMsg, error);
   return res.status(500).json({ error: fallbackMsg });
@@ -1418,76 +1333,72 @@ router.get('/history', requireAuth, requireCreator, async (req: AuthRequest, res
       return false;
     };
 
-    const [recoverableItems, allCreatorContents, allHistoryLogs] = await Promise.all([
-      db
-        .select({
-          id: contents.id,
-          title: contents.title,
-          slug: contents.slug,
-          coverImageUrl: contents.coverImageUrl,
-          authorName: contents.authorName,
-          publisherName: contents.publisherName,
-          shortDescription: contents.shortDescription,
-          contentType: contents.contentType,
-          language: contents.language,
-          priceInr: contents.priceInr,
-          isFree: contents.isFree,
-          previousStatus: contents.previousStatus,
-          viewsCount: contents.viewsCount,
-          likesCount: contents.likesCount,
-          purchasesCount: contents.purchasesCount,
-          categoryName: categories.name,
-          subjectName: subjects.name,
-          deletedAt: contents.deletedAt,
-          purgeAfter: contents.purgeAfter,
-          createdAt: contents.createdAt,
-        })
-        .from(contents)
-        .leftJoin(categories, eq(contents.categoryId, categories.id))
-        .leftJoin(subjects, eq(contents.subjectId, subjects.id))
-        .where(and(eq(contents.creatorId, creatorId), isNotNull(contents.deletedAt)))
-        .orderBy(desc(contents.deletedAt)),
-      db
-        .select({
-          id: contents.id,
-          title: contents.title,
-          slug: contents.slug,
-          coverImageUrl: contents.coverImageUrl,
-          contentType: contents.contentType,
-          status: contents.status,
-          rejectionReason: contents.rejectionReason,
-          isFree: contents.isFree,
-          priceInr: contents.priceInr,
-          deletedAt: contents.deletedAt,
-          publishedAt: contents.publishedAt,
-          createdAt: contents.createdAt,
-          updatedAt: contents.updatedAt,
-          categoryName: categories.name,
-          subjectName: subjects.name,
-        })
-        .from(contents)
-        .leftJoin(categories, eq(contents.categoryId, categories.id))
-        .leftJoin(subjects, eq(contents.subjectId, subjects.id))
-        .where(eq(contents.creatorId, creatorId))
-        .orderBy(desc(contents.updatedAt)),
-      db
-        .select()
-        .from(creatorContentHistory)
-        .where(eq(creatorContentHistory.creatorId, creatorId))
-        .orderBy(desc(creatorContentHistory.createdAt))
-        .limit(500),
+    const [allCreatorContentDocs, categoriesDocs, subjectsDocs, allHistoryLogs] = await Promise.all([
+      getMongoCollection<ContentDoc>(MONGO_COLLECTIONS.contents)
+        .find({ creatorId })
+        .sort({ updatedAt: -1 })
+        .toArray(),
+      getMongoCollection<CategoryDoc>(MONGO_COLLECTIONS.categories)
+        .find({}, { projection: { _id: 0, id: 1, name: 1 } })
+        .toArray(),
+      getMongoCollection<SubjectDoc>(MONGO_COLLECTIONS.subjects)
+        .find({}, { projection: { _id: 0, id: 1, name: 1 } })
+        .toArray(),
+      listCreatorContentHistoryMongo(creatorId, 500),
     ]);
+
+    const categoryNameById = new Map(categoriesDocs.map((c) => [c.id, c.name]));
+    const subjectNameById = new Map(subjectsDocs.map((s) => [s.id, s.name]));
+
+    const recoverableItems = allCreatorContentDocs
+      .filter((c) => Boolean(c.deletedAt))
+      .sort((a, b) => new Date(b.deletedAt!).getTime() - new Date(a.deletedAt!).getTime())
+      .map((c) => ({
+        id: c.id,
+        title: c.title,
+        slug: c.slug,
+        coverImageUrl: c.coverImageUrl,
+        authorName: c.authorName,
+        publisherName: c.publisherName,
+        shortDescription: c.shortDescription,
+        contentType: c.contentType,
+        language: c.language,
+        priceInr: paiseToInrString(c.pricePaise),
+        isFree: c.isFree,
+        previousStatus: c.previousStatus,
+        viewsCount: c.viewsCount,
+        likesCount: c.likesCount,
+        purchasesCount: c.purchasesCount,
+        categoryName: c.categoryId ? categoryNameById.get(c.categoryId) || null : null,
+        subjectName: c.subjectId ? subjectNameById.get(c.subjectId) || null : null,
+        deletedAt: c.deletedAt,
+        purgeAfter: c.purgeAfter,
+        createdAt: c.createdAt,
+      }));
+
+    const allCreatorContents = allCreatorContentDocs.map((c) => ({
+      id: c.id,
+      title: c.title,
+      slug: c.slug,
+      coverImageUrl: c.coverImageUrl,
+      contentType: c.contentType,
+      status: c.status,
+      rejectionReason: c.rejectionReason,
+      isFree: c.isFree,
+      priceInr: paiseToInrString(c.pricePaise),
+      deletedAt: c.deletedAt,
+      publishedAt: c.publishedAt,
+      createdAt: c.createdAt,
+      updatedAt: c.updatedAt,
+      categoryName: c.categoryId ? categoryNameById.get(c.categoryId) || null : null,
+      subjectName: c.subjectId ? subjectNameById.get(c.subjectId) || null : null,
+    }));
 
     const contentIds = allCreatorContents.map((c) => c.id);
     const contentIdStrings = contentIds.map((id) => String(id));
     const modAuditRows =
       contentIdStrings.length > 0
-        ? await db
-            .select()
-            .from(auditLogs)
-            .where(and(eq(auditLogs.entityType, 'content'), inArray(auditLogs.entityId, contentIdStrings)))
-            .orderBy(desc(auditLogs.createdAt))
-            .limit(300)
+        ? await listContentAuditLogsByEntityIdsMongo(contentIdStrings, 300)
         : [];
 
     const historyByContentId = new Map<number, Array<(typeof allHistoryLogs)[number]>>();
@@ -1728,6 +1639,13 @@ router.get('/history', requireAuth, requireCreator, async (req: AuthRequest, res
       },
     });
   } catch (error) {
+    if (isMongoAdminUnavailableError(error) || isMongoContentUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Creator history service is temporarily unavailable. Please retry.',
+        code: 'DB_BACKEND_UNAVAILABLE',
+        retryable: true,
+      });
+    }
     console.error('Creator history error:', error);
     return res.status(500).json({ error: 'Unable to load creator history.' });
   }
@@ -1753,208 +1671,62 @@ router.get('/published', requireAuth, requireCreator, async (req: AuthRequest, r
       : 'latest';
     const page = Math.max(1, parsePositiveInt(req.query.page) || 1);
     const limit = Math.min(30, Math.max(1, parsePositiveInt(req.query.limit) || 10));
-    const offset = (page - 1) * limit;
 
-    const baseConds = [
-      eq(contents.creatorId, creatorId),
-      eq(contents.status, 'approved'),
-      isNull(contents.deletedAt),
-    ];
-
-    const filterConds = [...baseConds];
-    if (tier === 'free') filterConds.push(eq(contents.isFree, true));
-    if (tier === 'paid') filterConds.push(eq(contents.isFree, false));
-    if (contentType && contentType !== 'all') {
-      filterConds.push(eq(contents.contentType, contentType));
-    }
-    if (categoryId) filterConds.push(eq(contents.categoryId, categoryId));
-    if (subjectId) filterConds.push(eq(contents.subjectId, subjectId));
-
+    let startUtc: Date | null = null;
     if (dateRange !== 'all') {
       const todayYmd = formatIstYmd(new Date());
       let startYmd = `${todayYmd.slice(0, 4)}-01-01`;
       if (dateRange === '7d') startYmd = addDaysYmd(todayYmd, -6);
       else if (dateRange === '30d') startYmd = addDaysYmd(todayYmd, -29);
       else if (dateRange === '90d') startYmd = addDaysYmd(todayYmd, -89);
-      const startUtc = istStartUtc(startYmd);
-      filterConds.push(sql`COALESCE(${contents.publishedAt}, ${contents.createdAt}) >= ${startUtc}`);
+      startUtc = istStartUtc(startYmd);
     }
 
-    if (rawQuery) {
-      const pattern = `%${rawQuery}%`;
-      filterConds.push(
-        or(
-          ilike(contents.title, pattern),
-          ilike(contents.shortDescription, pattern),
-          ilike(categories.name, pattern),
-          ilike(subjects.name, pattern),
-          ilike(contents.classLevel, pattern),
-          ilike(contents.topic, pattern),
-          sql`EXISTS (SELECT 1 FROM content_tags ct WHERE ct.content_id = ${contents.id} AND ct.tag ILIKE ${pattern})`
-        )!
-      );
-    }
+    const mongoRes = await listCreatorPublishedMongo({
+      creatorId,
+      query: rawQuery,
+      tier: tier as 'all' | 'free' | 'paid',
+      contentType,
+      categoryId,
+      subjectId,
+      startUtc,
+      sort: sort as 'latest' | 'oldest' | 'views' | 'downloads' | 'sales' | 'title',
+      page,
+      limit,
+    });
 
-    const orderClauses =
-      sort === 'oldest'
-        ? [asc(sql`COALESCE(${contents.publishedAt}, ${contents.createdAt})`), asc(contents.id)]
-        : sort === 'views'
-        ? [desc(contents.viewsCount), desc(contents.id)]
-        : sort === 'downloads'
-        ? [desc(contents.downloadsCount), desc(contents.id)]
-        : sort === 'sales'
-        ? [desc(contents.purchasesCount), desc(contents.viewsCount), desc(contents.id)]
-        : sort === 'title'
-        ? [asc(contents.title), desc(contents.id)]
-        : [desc(sql`COALESCE(${contents.publishedAt}, ${contents.createdAt})`), desc(contents.id)];
-
-    const [
-      tierAggRows,
-      filteredCountRows,
-      itemsRows,
-      metaTypeRows,
-      metaCategoryRows,
-      metaSubjectRows,
-    ] = await Promise.all([
-      db.execute(sql`
-        SELECT
-          COUNT(*)::int AS all_count,
-          COUNT(*) FILTER (WHERE is_free = true)::int AS free_count,
-          COUNT(*) FILTER (WHERE is_free = false)::int AS paid_count
-        FROM contents
-        WHERE creator_id = ${creatorId} AND status = 'approved' AND deleted_at IS NULL
-      `),
-      db
-        .select({ total: count() })
-        .from(contents)
-        .leftJoin(categories, eq(contents.categoryId, categories.id))
-        .leftJoin(subjects, eq(contents.subjectId, subjects.id))
-        .where(and(...filterConds)),
-      db
-        .select({
-          id: contents.id,
-          title: contents.title,
-          slug: contents.slug,
-          shortDescription: contents.shortDescription,
-          coverImageUrl: contents.coverImageUrl,
-          contentType: contents.contentType,
-          language: contents.language,
-          classLevel: contents.classLevel,
-          chapter: contents.chapter,
-          topic: contents.topic,
-          studyLabel: contents.studyLabel,
-          isFree: contents.isFree,
-          priceInr: contents.priceInr,
-          status: contents.status,
-          viewsCount: contents.viewsCount,
-          downloadsCount: contents.downloadsCount,
-          likesCount: contents.likesCount,
-          purchasesCount: contents.purchasesCount,
-          avgRating: contents.avgRating,
-          reviewsCount: contents.reviewsCount,
-          categoryId: contents.categoryId,
-          subjectId: contents.subjectId,
-          categoryName: categories.name,
-          subjectName: subjects.name,
-          publishedAt: contents.publishedAt,
-          createdAt: contents.createdAt,
-          updatedAt: contents.updatedAt,
-        })
-        .from(contents)
-        .leftJoin(categories, eq(contents.categoryId, categories.id))
-        .leftJoin(subjects, eq(contents.subjectId, subjects.id))
-        .where(and(...filterConds))
-        .orderBy(...orderClauses)
-        .limit(limit)
-        .offset(offset),
-      db
-        .selectDistinct({ contentType: contents.contentType })
-        .from(contents)
-        .where(and(...baseConds)),
-      db
-        .selectDistinct({ id: categories.id, name: categories.name })
-        .from(contents)
-        .innerJoin(categories, eq(contents.categoryId, categories.id))
-        .where(and(...baseConds)),
-      db
-        .selectDistinct({ id: subjects.id, name: subjects.name })
-        .from(contents)
-        .innerJoin(subjects, eq(contents.subjectId, subjects.id))
-        .where(and(...baseConds)),
-    ]);
-
-    const itemIds = itemsRows.map((r) => r.id);
-    const tagsByContentId = new Map<number, string[]>();
     const earningsByContentId = new Map<number, number>();
-
+    const itemIds = mongoRes.items.map((r) => r.id);
     if (itemIds.length > 0) {
-      const [tagRows, earningsRows] = await Promise.all([
-        db
-          .select({ contentId: contentTags.contentId, tag: contentTags.tag })
-          .from(contentTags)
-          .where(inArray(contentTags.contentId, itemIds)),
-        db
-          .select({
-            contentId: commissionRecords.contentId,
-            netEarningsInr: sql<string>`COALESCE(SUM(${commissionRecords.creatorEarningsInr}), 0)`,
-          })
-          .from(commissionRecords)
-          .where(
-            and(
-              eq(commissionRecords.creatorId, creatorId),
-              eq(commissionRecords.status, 'credited'),
-              inArray(commissionRecords.contentId, itemIds)
-            )
-          )
-          .groupBy(commissionRecords.contentId),
-      ]);
-
-      for (const tr of tagRows) {
-        const list = tagsByContentId.get(tr.contentId) || [];
-        list.push(tr.tag);
-        tagsByContentId.set(tr.contentId, list);
-      }
-      for (const er of earningsRows) {
-        earningsByContentId.set(er.contentId, Number(er.netEarningsInr || 0));
+      const earnMap = await sumCreatorEarningsByContentIdsMongo(itemIds);
+      for (const [cid, stats] of earnMap.entries()) {
+        earningsByContentId.set(cid, paiseToInrNumber(stats.earningsPaise));
       }
     }
-
-    const tierAgg = (tierAggRows.rows?.[0] || {}) as Record<string, unknown>;
-    const total = Number(filteredCountRows[0]?.total || 0);
-    const totalPages = Math.max(1, Math.ceil(total / limit));
 
     return res.json({
-      items: itemsRows.map((row) => ({
+      items: mongoRes.items.map((row) => ({
         ...row,
         coverImageUrl: resolvePublicCoverUrl(row.id, row.coverImageUrl),
-        priceInr: Number(row.priceInr || 0),
-        viewsCount: Number(row.viewsCount || 0),
-        downloadsCount: Number(row.downloadsCount || 0),
-        likesCount: Number(row.likesCount || 0),
-        purchasesCount: Number(row.purchasesCount || 0),
-        avgRating: Number(row.avgRating || 0),
-        reviewsCount: Number(row.reviewsCount || 0),
         netEarningsInr: row.isFree ? 0 : earningsByContentId.get(row.id) || 0,
-        tags: tagsByContentId.get(row.id) || [],
       })),
-      counts: {
-        all: Number(tierAgg.all_count || 0),
-        free: Number(tierAgg.free_count || 0),
-        paid: Number(tierAgg.paid_count || 0),
-      },
+      counts: mongoRes.counts,
       pagination: {
         page,
         limit,
-        total,
-        totalPages,
+        total: mongoRes.total,
+        totalPages: Math.max(1, Math.ceil(mongoRes.total / limit)),
       },
-      filtersMeta: {
-        contentTypes: metaTypeRows.map((r) => r.contentType).filter(Boolean).sort(),
-        categories: metaCategoryRows.sort((a, b) => a.name.localeCompare(b.name)),
-        subjects: metaSubjectRows.sort((a, b) => a.name.localeCompare(b.name)),
-      },
+      filtersMeta: mongoRes.filtersMeta,
     });
   } catch (error) {
+    if (isMongoContentUnavailableError(error) || isMongoFinanceUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Published content database is temporarily unavailable. Please retry.',
+        code: 'DB_BACKEND_UNAVAILABLE',
+        retryable: true,
+      });
+    }
     console.error('Creator published list error:', error);
     return res.status(500).json({ error: 'Unable to load published content.' });
   }
@@ -1985,7 +1757,7 @@ router.get('/drafts', requireAuth, requireCreator, async (req: AuthRequest, res)
     const page = Math.max(1, parsePositiveInt(req.query.page) || 1);
     const limit = Math.min(30, Math.max(1, parsePositiveInt(req.query.limit) || 9));
 
-    const result = await runCreatorDraftSmartSearch({
+    const result = await runCreatorDraftSmartSearchMongo({
       creatorId,
       q,
       typeGroup,
@@ -1998,6 +1770,13 @@ router.get('/drafts', requireAuth, requireCreator, async (req: AuthRequest, res)
 
     return res.json(result);
   } catch (error) {
+    if (isMongoSearchUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Search service is temporarily unavailable. Please retry.',
+        code: 'DB_UNAVAILABLE',
+        retryable: true,
+      });
+    }
     console.error('Creator drafts list error:', error);
     return res.status(500).json({ error: 'Unable to load draft content.' });
   }
@@ -2031,7 +1810,7 @@ router.get('/pending', requireAuth, requireCreator, async (req: AuthRequest, res
     const page = Math.max(1, parsePositiveInt(req.query.page) || 1);
     const limit = Math.min(30, Math.max(1, parsePositiveInt(req.query.limit) || 10));
 
-    const result = await runCreatorPendingSmartSearch({
+    const result = await runCreatorPendingSmartSearchMongo({
       creatorId,
       q,
       statusFilter,
@@ -2052,11 +1831,7 @@ router.get('/pending', requireAuth, requireCreator, async (req: AuthRequest, res
     >();
 
     if (ids.length > 0) {
-      const histRows = await db
-        .select()
-        .from(creatorContentHistory)
-        .where(and(eq(creatorContentHistory.creatorId, creatorId), inArray(creatorContentHistory.contentId, ids)))
-        .orderBy(desc(creatorContentHistory.createdAt));
+      const histRows = await listCreatorContentHistoryByContentIdsMongo(creatorId, ids);
 
       const grouped = new Map<number, typeof histRows>();
       for (const h of histRows) {
@@ -2115,6 +1890,20 @@ router.get('/pending', requireAuth, requireCreator, async (req: AuthRequest, res
       }),
     });
   } catch (error) {
+    if (isMongoAdminUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Creator history service is temporarily unavailable. Please retry.',
+        code: 'DB_BACKEND_UNAVAILABLE',
+        retryable: true,
+      });
+    }
+    if (isMongoSearchUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Search service is temporarily unavailable. Please retry.',
+        code: 'DB_UNAVAILABLE',
+        retryable: true,
+      });
+    }
     console.error('Creator pending list error:', error);
     return res.status(500).json({ error: 'Unable to load pending submissions.' });
   }
@@ -2126,41 +1915,50 @@ router.get('/pending/:id', requireAuth, requireCreator, async (req: AuthRequest,
     const id = parsePositiveInt(req.params.id);
     if (!id) return res.status(400).json({ error: 'Invalid submission ID.' });
 
-    const [row] = await db
-      .select({
-        content: contents,
-        categoryName: categories.name,
-        subjectName: subjects.name,
-      })
-      .from(contents)
-      .leftJoin(categories, eq(contents.categoryId, categories.id))
-      .leftJoin(subjects, eq(contents.subjectId, subjects.id))
-      .where(eq(contents.id, id))
-      .limit(1);
-
-    if (!row || row.content.deletedAt) {
+    const itemDoc = await getMongoCollection<ContentDoc>(MONGO_COLLECTIONS.contents).findOne({ id });
+    if (!itemDoc || itemDoc.deletedAt) {
       return res.status(404).json({ error: 'Submission not found.' });
     }
-    const item = row.content;
+    const item = {
+      ...itemDoc,
+      priceInr: paiseToInrNumber(itemDoc.pricePaise),
+    };
     if (item.creatorId !== req.user!.id && req.user!.role !== 'admin') {
       return res.status(403).json({ error: 'You can only view your own submissions.' });
     }
 
-    const [fileRows, tagRows, creatorUserRows, historyRows, auditRows] = await Promise.all([
-      db.select().from(contentFiles).where(eq(contentFiles.contentId, id)),
-      db.select().from(contentTags).where(eq(contentTags.contentId, id)),
-      db.select({ name: users.name }).from(users).where(eq(users.id, item.creatorId)).limit(1),
-      db
-        .select()
-        .from(creatorContentHistory)
-        .where(eq(creatorContentHistory.contentId, id))
-        .orderBy(asc(creatorContentHistory.createdAt)),
-      db
-        .select()
-        .from(auditLogs)
-        .where(and(eq(auditLogs.entityType, 'content'), eq(auditLogs.entityId, String(id))))
-        .orderBy(asc(auditLogs.createdAt)),
+    const [catDoc, subDoc, fileRows, tagRows, creatorUserDoc, historyRows, auditRows] = await Promise.all([
+      item.categoryId
+        ? getMongoCollection<CategoryDoc>(MONGO_COLLECTIONS.categories).findOne(
+            { id: item.categoryId },
+            { projection: { _id: 0, name: 1 } }
+          )
+        : Promise.resolve(null),
+      item.subjectId
+        ? getMongoCollection<SubjectDoc>(MONGO_COLLECTIONS.subjects).findOne(
+            { id: item.subjectId },
+            { projection: { _id: 0, name: 1 } }
+          )
+        : Promise.resolve(null),
+      getMongoCollection<ContentFileDoc>(MONGO_COLLECTIONS.contentFiles)
+        .find({ contentId: id })
+        .sort({ id: 1 })
+        .toArray(),
+      getMongoCollection<ContentTagDoc>(MONGO_COLLECTIONS.contentTags)
+        .find({ contentId: id })
+        .toArray(),
+      getMongoCollection<UserDoc>(MONGO_COLLECTIONS.users).findOne(
+        { id: item.creatorId },
+        { projection: { _id: 0, name: 1 } }
+      ),
+      listCreatorContentHistoryByContentIdMongo(id, 'asc'),
+      listEntityAuditLogsRawMongo('content', String(id), { limit: 200, sortOrder: 'asc' }),
     ]);
+    const row = {
+      categoryName: catDoc?.name ?? null,
+      subjectName: subDoc?.name ?? null,
+    };
+    const creatorUserRows = creatorUserDoc ? [{ name: creatorUserDoc.name }] : [];
 
     const safeFiles = fileRows
       .filter((f) => f.fileType !== 'cover')
@@ -2375,6 +2173,13 @@ router.get('/pending/:id', requireAuth, requireCreator, async (req: AuthRequest,
       },
     });
   } catch (error) {
+    if (isMongoAdminUnavailableError(error) || isMongoContentUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Submission history service is temporarily unavailable. Please retry.',
+        code: 'DB_BACKEND_UNAVAILABLE',
+        retryable: true,
+      });
+    }
     console.error('Creator pending detail error:', error);
     return res.status(500).json({ error: 'Unable to load submission details.' });
   }
@@ -2386,22 +2191,15 @@ router.get('/contents/:id/details', requireAuth, requireCreator, async (req: Aut
     const id = parsePositiveInt(req.params.id);
     if (!id) return res.status(400).json({ error: 'Invalid content ID.' });
 
-    const [row] = await db
-      .select({
-        content: contents,
-        categoryName: categories.name,
-        subjectName: subjects.name,
-      })
-      .from(contents)
-      .leftJoin(categories, eq(contents.categoryId, categories.id))
-      .leftJoin(subjects, eq(contents.subjectId, subjects.id))
-      .where(eq(contents.id, id))
-      .limit(1);
-
-    if (!row || row.content.deletedAt) {
+    const itemDoc = await getMongoCollection<ContentDoc>(MONGO_COLLECTIONS.contents).findOne({ id });
+    if (!itemDoc || itemDoc.deletedAt) {
       return res.status(404).json({ error: 'Content not found.' });
     }
-    const item = row.content;
+    const item = {
+      ...itemDoc,
+      priceInr: paiseToInrNumber(itemDoc.pricePaise),
+      avgRating: Number(((itemDoc.avgRatingHundredths || 0) / 100).toFixed(2)),
+    };
     if (item.creatorId !== req.user!.id && req.user!.role !== 'admin') {
       return res.status(403).json({ error: 'You can only manage your own content.' });
     }
@@ -2412,43 +2210,94 @@ router.get('/contents/:id/details', requireAuth, requireCreator, async (req: Aut
     const prev30dEndUtc = new Date(start30dUtc.getTime() - 1);
     const prev30dStartUtc = new Date(start30dUtc.getTime() - 30 * 86_400_000);
 
-    const [fileRows, tagRows, uniqueViewRows, commentCountRows, dlWindowRows, earnWindowRows, creatorUserRows] =
-      await Promise.all([
-        db.select().from(contentFiles).where(eq(contentFiles.contentId, id)),
-        db.select().from(contentTags).where(eq(contentTags.contentId, id)),
-        db.execute(sql`
-          SELECT COUNT(DISTINCT user_id)::int AS unique_views
-          FROM user_activity_sessions
-          WHERE content_id = ${id}
-        `),
-        db
-          .select({ total: count() })
-          .from(comments)
-          .where(and(eq(comments.contentId, id), eq(comments.isHidden, false))),
-        db.execute(sql`
-          SELECT
-            COUNT(*) FILTER (WHERE created_at >= ${start30dUtc} AND created_at <= ${now})::int AS d30,
-            COUNT(*) FILTER (WHERE created_at >= ${prev30dStartUtc} AND created_at <= ${prev30dEndUtc})::int AS dprev
-          FROM content_downloads
-          WHERE content_id = ${id}
-        `),
-        db.execute(sql`
-          SELECT
-            COALESCE(SUM(creator_earnings_inr), 0)::numeric(12,2) AS lifetime_earnings,
-            COUNT(*)::int AS lifetime_sales,
-            COALESCE(SUM(creator_earnings_inr) FILTER (WHERE created_at >= ${start30dUtc} AND created_at <= ${now}), 0)::numeric(12,2) AS e30,
-            COALESCE(SUM(creator_earnings_inr) FILTER (WHERE created_at >= ${prev30dStartUtc} AND created_at <= ${prev30dEndUtc}), 0)::numeric(12,2) AS eprev,
-            COUNT(*) FILTER (WHERE created_at >= ${start30dUtc} AND created_at <= ${now})::int AS s30,
-            COUNT(*) FILTER (WHERE created_at >= ${prev30dStartUtc} AND created_at <= ${prev30dEndUtc})::int AS sprev
-          FROM commission_records
-          WHERE content_id = ${id} AND creator_id = ${item.creatorId} AND status = 'credited'
-        `),
-        db.select({ name: users.name }).from(users).where(eq(users.id, item.creatorId)).limit(1),
-      ]);
+    const downloadsCol = getMongoCollection<ContentDownloadDoc>(MONGO_COLLECTIONS.contentDownloads);
+    const [
+      catDoc,
+      subDoc,
+      fileRows,
+      tagRows,
+      uniqueUserIds,
+      commentsTotal,
+      d30Count,
+      dprevCount,
+      earnStats,
+      earnCommRows,
+      creatorUserDoc,
+    ] = await Promise.all([
+      item.categoryId
+        ? getMongoCollection<CategoryDoc>(MONGO_COLLECTIONS.categories).findOne(
+            { id: item.categoryId },
+            { projection: { _id: 0, name: 1 } }
+          )
+        : Promise.resolve(null),
+      item.subjectId
+        ? getMongoCollection<SubjectDoc>(MONGO_COLLECTIONS.subjects).findOne(
+            { id: item.subjectId },
+            { projection: { _id: 0, name: 1 } }
+          )
+        : Promise.resolve(null),
+      getMongoCollection<ContentFileDoc>(MONGO_COLLECTIONS.contentFiles)
+        .find({ contentId: id })
+        .sort({ id: 1 })
+        .toArray(),
+      getMongoCollection<ContentTagDoc>(MONGO_COLLECTIONS.contentTags)
+        .find({ contentId: id })
+        .toArray(),
+      getMongoCollection<UserActivitySessionDoc>(MONGO_COLLECTIONS.userActivitySessions).distinct(
+        'userId',
+        { contentId: id }
+      ),
+      countVisibleCommentsMongo(id),
+      downloadsCol.countDocuments({
+        contentId: id,
+        createdAt: { $gte: start30dUtc, $lte: now },
+      }),
+      downloadsCol.countDocuments({
+        contentId: id,
+        createdAt: { $gte: prev30dStartUtc, $lte: prev30dEndUtc },
+      }),
+      getContentLifetimeEarningsStatsMongo(id),
+      getMongoCollection<CommissionRecordDoc>(MONGO_COLLECTIONS.commissionRecords)
+        .find({ contentId: id, creatorId: item.creatorId, status: 'credited' })
+        .toArray(),
+      getMongoCollection<UserDoc>(MONGO_COLLECTIONS.users).findOne(
+        { id: item.creatorId },
+        { projection: { _id: 0, name: 1 } }
+      ),
+    ]);
 
-    const uvAgg = (uniqueViewRows.rows?.[0] || {}) as Record<string, unknown>;
-    const dlAgg = (dlWindowRows.rows?.[0] || {}) as Record<string, unknown>;
-    const earnAgg = (earnWindowRows.rows?.[0] || {}) as Record<string, unknown>;
+    const row = {
+      categoryName: catDoc?.name ?? null,
+      subjectName: subDoc?.name ?? null,
+    };
+    const creatorUserRows = creatorUserDoc ? [{ name: creatorUserDoc.name }] : [];
+    const commentCountRows = [{ total: commentsTotal }];
+
+    let e30Paise = 0;
+    let eprevPaise = 0;
+    let s30 = 0;
+    let sprev = 0;
+    for (const r of earnCommRows) {
+      if (r.createdAt >= start30dUtc && r.createdAt <= now) {
+        e30Paise += r.creatorEarningsPaise;
+        s30 += 1;
+      }
+      if (r.createdAt >= prev30dStartUtc && r.createdAt <= prev30dEndUtc) {
+        eprevPaise += r.creatorEarningsPaise;
+        sprev += 1;
+      }
+    }
+
+    const uvAgg = { unique_views: uniqueUserIds.length };
+    const dlAgg = { d30: d30Count, dprev: dprevCount };
+    const earnAgg = {
+      lifetime_earnings: paiseToInrString(earnStats.creatorEarningsPaise),
+      lifetime_sales: earnStats.salesCount,
+      e30: paiseToInrString(e30Paise),
+      eprev: paiseToInrString(eprevPaise),
+      s30,
+      sprev,
+    };
 
     const safeFiles = fileRows
       .filter((f) => f.fileType !== 'cover')
@@ -2477,8 +2326,6 @@ router.get('/contents/:id/details', requireAuth, requireCreator, async (req: Aut
 
     const d30 = Number(dlAgg.d30 || 0);
     const dprev = Number(dlAgg.dprev || 0);
-    const s30 = Number(earnAgg.s30 || 0);
-    const sprev = Number(earnAgg.sprev || 0);
     const e30 = Number(earnAgg.e30 || 0);
     const eprev = Number(earnAgg.eprev || 0);
 
@@ -2540,6 +2387,17 @@ router.get('/contents/:id/details', requireAuth, requireCreator, async (req: Aut
       },
     });
   } catch (error) {
+    if (
+      isMongoCommunityUnavailableError(error) ||
+      isMongoContentUnavailableError(error) ||
+      isMongoFinanceUnavailableError(error)
+    ) {
+      return res.status(503).json({
+        error: 'Content details service is temporarily unavailable. Please retry.',
+        code: 'DB_UNAVAILABLE',
+        retryable: true,
+      });
+    }
     console.error('Creator content details error:', error);
     return res.status(500).json({ error: 'Unable to load content details.' });
   }
@@ -2548,14 +2406,14 @@ router.get('/contents/:id/details', requireAuth, requireCreator, async (req: Aut
 // POST /api/creator/contents/:id/duplicate (Create independent draft copy with reset stats & safe file handling)
 router.post('/contents/:id/duplicate', requireAuth, requireCreator, async (req: AuthRequest, res) => {
   const copiedDiskPaths: string[] = [];
-  const copiedFileThumbTasks: Array<{ id: number; storagePath: string; mimeType: string }> = [];
 
   try {
     const id = parsePositiveInt(req.params.id);
     if (!id) return res.status(400).json({ error: 'Invalid content ID.' });
 
-    const [existing] = await db.select().from(contents).where(eq(contents.id, id)).limit(1);
-    if (!existing) return res.status(404).json({ error: 'Content not found.' });
+    const bundle = await getContentBundleForEditMongo(id);
+    if (!bundle) return res.status(404).json({ error: 'Content not found.' });
+    const existing = bundle.content;
     if (existing.creatorId !== req.user!.id && req.user!.role !== 'admin') {
       return res.status(403).json({ error: 'You can only duplicate your own content.' });
     }
@@ -2567,172 +2425,88 @@ router.post('/contents/:id/duplicate', requireAuth, requireCreator, async (req: 
     const copyTitle = `${baseTitle.slice(0, 173)} (Copy)`;
     const copySlug = slugify(copyTitle);
 
-    const [existingTags, existingFiles] = await Promise.all([
-      db.select().from(contentTags).where(eq(contentTags.contentId, id)),
-      db.select().from(contentFiles).where(eq(contentFiles.contentId, id)),
-    ]);
+    const preparedFiles: Array<{
+      oldFileId: number;
+      fileType: string;
+      originalName: string;
+      storagePath: string;
+      storageProvider: string;
+      storageKey: string | null;
+      sha256Hash: string | null;
+      mimeType: string;
+      sizeBytes: number;
+      isPreview: boolean;
+      externalVideoUrl: string | null;
+    }> = [];
 
-    const duplicated = await db.transaction(async (tx) => {
-      const [inserted] = await tx
-        .insert(contents)
-        .values({
-          creatorId: existing.creatorId,
-          title: copyTitle,
-          slug: copySlug,
-          authorName: existing.authorName,
-          publisherName: existing.publisherName,
-          shortDescription: existing.shortDescription,
-          bodyHtml: existing.bodyHtml,
-          previewHtml: existing.previewHtml,
-          coverImageUrl: existing.coverImageUrl,
-          categoryId: existing.categoryId,
-          subjectId: existing.subjectId,
-          language: existing.language,
-          contentType: existing.contentType,
-          classLevel: existing.classLevel,
-          chapter: existing.chapter,
-          topic: existing.topic,
-          chapterOrder: existing.chapterOrder,
-          durationSeconds: existing.durationSeconds,
-          studyLabel: existing.studyLabel,
-          priceInr: existing.priceInr,
-          isFree: existing.isFree,
-          customCommissionRate: existing.customCommissionRate,
-          status: 'draft',
-          previousStatus: null,
-          deletedAt: null,
-          deletedBy: null,
-          purgeAfter: null,
-          rejectionReason: null,
-          isFeatured: false,
-          ownershipConfirmed: existing.ownershipConfirmed,
-          viewsCount: 0,
-          downloadsCount: 0,
-          likesCount: 0,
-          purchasesCount: 0,
-          avgRating: '0.00',
-          reviewsCount: 0,
-          readingTimeMins: existing.readingTimeMins,
-          publishedAt: null,
-        })
-        .returning();
-
-      if (existingTags.length > 0) {
-        await tx
-          .insert(contentTags)
-          .values(existingTags.map((t) => ({ contentId: inserted.id, tag: t.tag })));
-      }
-
-      const oldToNewFileId = new Map<number, number>();
-
-      for (const f of existingFiles) {
-        if (f.storageProvider === 'external' || f.storagePath === 'external') {
-          const [newF] = await tx
-            .insert(contentFiles)
-            .values({
-              contentId: inserted.id,
-              fileType: f.fileType,
-              originalName: f.originalName,
-              storagePath: 'external',
-              storageProvider: 'external',
-              mimeType: f.mimeType,
-              sizeBytes: 0,
-              isPreview: f.isPreview,
-              externalVideoUrl: f.externalVideoUrl,
-            })
-            .returning();
-          oldToNewFileId.set(f.id, newF.id);
-          continue;
+    for (const f of bundle.files) {
+      if (f.storageProvider === 'external' || f.storagePath === 'external') {
+        preparedFiles.push({
+          oldFileId: f.id,
+          fileType: f.fileType,
+          originalName: f.originalName,
+          storagePath: 'external',
+          storageProvider: 'external',
+          storageKey: null,
+          sha256Hash: null,
+          mimeType: f.mimeType,
+          sizeBytes: 0,
+          isPreview: f.isPreview,
+          externalVideoUrl: f.externalVideoUrl,
+        });
+      } else if (f.storageProvider === 'local' && f.storagePath) {
+        const srcPath = path.resolve(storageRoot, path.basename(f.storagePath));
+        if (srcPath.startsWith(storageRoot) && fs.existsSync(srcPath)) {
+          const ext = path.extname(f.storagePath).toLowerCase().replace(/[^a-z0-9.]/g, '').slice(0, 10);
+          const destName = `${Date.now()}-${crypto.randomBytes(10).toString('hex')}${ext}`;
+          const destPath = path.resolve(storageRoot, destName);
+          fs.copyFileSync(srcPath, destPath);
+          copiedDiskPaths.push(destPath);
+          preparedFiles.push({
+            oldFileId: f.id,
+            fileType: f.fileType,
+            originalName: f.originalName,
+            storagePath: destName,
+            storageProvider: 'local',
+            storageKey: null,
+            sha256Hash: f.sha256Hash,
+            mimeType: f.mimeType,
+            sizeBytes: f.sizeBytes,
+            isPreview: f.isPreview,
+            externalVideoUrl: null,
+          });
         }
-
-        if (f.storageProvider === 'local' && f.storagePath) {
-          const srcPath = path.resolve(storageRoot, path.basename(f.storagePath));
-          if (srcPath.startsWith(storageRoot) && fs.existsSync(srcPath)) {
-            const ext = path.extname(f.storagePath).toLowerCase().replace(/[^a-z0-9.]/g, '').slice(0, 10);
-            const destName = `${Date.now()}-${crypto.randomBytes(10).toString('hex')}${ext}`;
-            const destPath = path.resolve(storageRoot, destName);
-            fs.copyFileSync(srcPath, destPath);
-            copiedDiskPaths.push(destPath);
-
-            const [newF] = await tx
-              .insert(contentFiles)
-              .values({
-                contentId: inserted.id,
-                fileType: f.fileType,
-                originalName: f.originalName,
-                storagePath: destName,
-                storageProvider: 'local',
-                sha256Hash: f.sha256Hash,
-                mimeType: f.mimeType,
-                sizeBytes: f.sizeBytes,
-                isPreview: f.isPreview,
-                externalVideoUrl: null,
-              })
-              .returning();
-            oldToNewFileId.set(f.id, newF.id);
-            copiedFileThumbTasks.push({ id: newF.id, storagePath: destName, mimeType: f.mimeType });
-          }
-          continue;
-        }
-
-        if (f.storageProvider === 's3' && f.storageKey) {
-          const [newF] = await tx
-            .insert(contentFiles)
-            .values({
-              contentId: inserted.id,
-              fileType: f.fileType,
-              originalName: f.originalName,
-              storagePath: f.storagePath,
-              storageProvider: 's3',
-              storageKey: f.storageKey,
-              sha256Hash: f.sha256Hash,
-              mimeType: f.mimeType,
-              sizeBytes: f.sizeBytes,
-              isPreview: f.isPreview,
-              externalVideoUrl: null,
-            })
-            .returning();
-          oldToNewFileId.set(f.id, newF.id);
-        }
+      } else if (f.storageProvider === 's3' && f.storageKey) {
+        preparedFiles.push({
+          oldFileId: f.id,
+          fileType: f.fileType,
+          originalName: f.originalName,
+          storagePath: f.storagePath,
+          storageProvider: 's3',
+          storageKey: f.storageKey,
+          sha256Hash: f.sha256Hash,
+          mimeType: f.mimeType,
+          sizeBytes: f.sizeBytes,
+          isPreview: f.isPreview,
+          externalVideoUrl: null,
+        });
       }
-
-      const coverMatch = existing.coverImageUrl?.match(/^\/api\/catalog\/files\/(\d+)/);
-      if (coverMatch) {
-        const oldCoverFileId = Number(coverMatch[1]);
-        const newCoverFileId = oldToNewFileId.get(oldCoverFileId);
-        const remappedCoverUrl = newCoverFileId ? `/api/catalog/files/${newCoverFileId}` : null;
-        const [updatedCover] = await tx
-          .update(contents)
-          .set({ coverImageUrl: remappedCoverUrl })
-          .where(eq(contents.id, inserted.id))
-          .returning();
-        return updatedCover;
-      }
-
-      return inserted;
-    });
-
-    for (const task of copiedFileThumbTasks) {
-      enqueueThumbnailGeneration(task.id, task.storagePath, task.mimeType);
     }
 
-    await recordCreatorHistory({
-      creatorId: existing.creatorId,
-      contentId: duplicated.id,
-      action: 'duplicated',
-      contentTitle: duplicated.title,
-      contentType: duplicated.contentType,
-      authorName: duplicated.authorName,
-      details: {
-        sourceContentId: existing.id,
-        sourceTitle: existing.title,
-        slug: duplicated.slug,
-        status: duplicated.status,
-      },
+    const { content: duplicated, fileMappings } = await duplicateContentMongo({
+      sourceContentId: id,
+      copyTitle,
+      copySlug,
+      clonedFiles: preparedFiles,
     });
+
+    for (const fm of fileMappings) {
+      if (fm.storageProvider === 'local') {
+        enqueueThumbnailGeneration(fm.newFileId, fm.storagePath, fm.mimeType);
+      }
+    }
     invalidateCatalogCache();
     syncContentEmbedding(duplicated.id).catch(() => {});
-
     return res.status(201).json({
       content: duplicated,
       message: 'Content duplicated as a draft.',
@@ -2745,6 +2519,9 @@ router.post('/contents/:id/duplicate', requireAuth, requireCreator, async (req: 
         } catch {}
       }
     }
+    if (handleMongoContentRouteError(res, error, 'Unable to duplicate content.')) {
+      return;
+    }
     console.error('Duplicate content error:', error);
     return res.status(500).json({ error: 'Unable to duplicate content.' });
   }
@@ -2756,7 +2533,7 @@ router.post('/contents/:id/move-to-draft', requireAuth, requireCreator, async (r
     const id = parsePositiveInt(req.params.id);
     if (!id) return res.status(400).json({ error: 'Invalid content ID.' });
 
-    const [existing] = await db.select().from(contents).where(eq(contents.id, id)).limit(1);
+    const existing = await getContentByIdMongo(id);
     if (!existing) return res.status(404).json({ error: 'Content not found.' });
     if (existing.creatorId !== req.user!.id && req.user!.role !== 'admin') {
       return res.status(403).json({ error: 'You can only manage your own content.' });
@@ -2767,40 +2544,17 @@ router.post('/contents/:id/move-to-draft', requireAuth, requireCreator, async (r
     if (existing.status !== 'approved') {
       return res.status(400).json({ error: 'Only published content can be moved to Draft.' });
     }
-
-    const [updated] = await db
-      .update(contents)
-      .set({
-        status: 'draft',
-        updatedAt: new Date(),
-      })
-      .where(eq(contents.id, id))
-      .returning();
-
-    await recordCreatorHistory({
-      creatorId: existing.creatorId,
-      contentId: updated.id,
-      action: 'moved_to_draft',
-      contentTitle: updated.title,
-      contentType: updated.contentType,
-      authorName: updated.authorName,
-      details: {
-        slug: updated.slug,
-        previousStatus: existing.status,
-        newStatus: 'draft',
-        viewsCount: existing.viewsCount,
-        downloadsCount: existing.downloadsCount,
-        purchasesCount: existing.purchasesCount,
-      },
-    });
+    const updated = await moveContentToDraftMongo(id);
     invalidateCatalogCache();
     syncContentEmbedding(updated.id).catch(() => {});
-
     return res.json({
       content: updated,
       message: 'Content moved to Draft successfully.',
     });
   } catch (error) {
+    if (handleMongoContentRouteError(res, error, 'Unable to move content to Draft.')) {
+      return;
+    }
     console.error('Move to draft error:', error);
     return res.status(500).json({ error: 'Unable to move content to Draft.' });
   }
@@ -2809,9 +2563,11 @@ router.post('/contents/:id/move-to-draft', requireAuth, requireCreator, async (r
 // GET /api/creator/upload-config (Live server settings, commission %, upload limits, and creator identity)
 router.get('/upload-config', requireAuth, requireCreator, async (req: AuthRequest, res) => {
   try {
-    const [settingsMap, profileRows, comm] = await Promise.all([
+    const [settingsMap, profileRow, comm] = await Promise.all([
       getCachedAdminSettingsMap(),
-      db.select({ displayName: creatorProfiles.displayName }).from(creatorProfiles).where(eq(creatorProfiles.userId, req.user!.id)).limit(1),
+      getCreatorProfileByUserIdMongo(req.user!.id).then((p) =>
+        p ? { displayName: p.displayName } : undefined
+      ),
       resolveCommissionRate(0, req.user!.id),
     ]);
     return res.json({
@@ -2822,7 +2578,7 @@ router.get('/upload-config', requireAuth, requireCreator, async (req: AuthReques
       commissionRate: Number(comm.rate || settingsMap.default_commission_rate || 10),
       commissionSource: comm.source,
       requireApproval: settingsMap.require_content_approval !== 'false',
-      creatorDisplayName: profileRows[0]?.displayName || req.user!.name,
+      creatorDisplayName: profileRow?.displayName || req.user!.name,
     });
   } catch (error) {
     console.error('Upload config error:', error);
@@ -2897,7 +2653,7 @@ async function handlePublishOrSubmitContent(req: AuthRequest, res: import('expre
     const id = parsePositiveInt(req.params.id);
     if (!id) return res.status(400).json({ error: 'Invalid content ID.' });
 
-    const [existing] = await db.select().from(contents).where(eq(contents.id, id)).limit(1);
+    const existing = await getContentByIdMongo(id);
     if (!existing) return res.status(404).json({ error: 'Content not found.' });
     if (existing.creatorId !== req.user!.id && req.user!.role !== 'admin') {
       return res.status(403).json({ error: 'You can only publish your own content.' });
@@ -2924,7 +2680,7 @@ async function handlePublishOrSubmitContent(req: AuthRequest, res: import('expre
       });
     }
 
-    if (!['draft', 'changes_requested', 'rejected'].includes(existing.status)) {
+    if (!ALLOWED_PUBLISH_SOURCE_STATUSES.includes(existing.status)) {
       return res.status(400).json({
         error:
           existing.status === 'pending'
@@ -2958,9 +2714,7 @@ async function handlePublishOrSubmitContent(req: AuthRequest, res: import('expre
     }
 
     const ownershipConfirmed = Boolean(req.body?.ownershipConfirmed) || Boolean(existing.ownershipConfirmed);
-    const declarationsAllValid = await upsertCopyrightDeclarations(
-      id,
-      existing.creatorId,
+    const { allValid: declarationsAllValid } = buildCopyrightDeclarationMap(
       req.body?.copyrightDeclarations,
       ownershipConfirmed
     );
@@ -2970,12 +2724,10 @@ async function handlePublishOrSubmitContent(req: AuthRequest, res: import('expre
       });
     }
 
-    const attachedFiles = await db
-      .select({ id: contentFiles.id, fileType: contentFiles.fileType, scanStatus: contentFiles.scanStatus })
-      .from(contentFiles)
-      .where(eq(contentFiles.contentId, id));
-
-    const blockedFile = attachedFiles.find((f) => f.scanStatus === 'quarantined' || f.scanStatus === 'rejected');
+    const attachedFiles = await listContentFilesMongo(id);
+    const blockedFile = attachedFiles.find(
+      (f) => f.scanStatus === 'quarantined' || f.scanStatus === 'rejected'
+    );
     if (blockedFile) {
       return res.status(400).json({
         error: 'One or more attached files failed security scanning. Please remove flagged files before publishing.',
@@ -2991,7 +2743,6 @@ async function handlePublishOrSubmitContent(req: AuthRequest, res: import('expre
       .replace(/<[^>]*>/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-
     if (plainBodyText.length < 10 && plainDetailedText.length < 20 && nonCoverFiles.length === 0) {
       return res.status(400).json({
         error: 'Add rich-text content, detailed educational text, YouTube video/playlist, external link, or attach a file before publishing.',
@@ -3000,79 +2751,45 @@ async function handlePublishOrSubmitContent(req: AuthRequest, res: import('expre
 
     const settingsMap = await getCachedAdminSettingsMap();
     const requireApproval = settingsMap.require_content_approval !== 'false';
-
-    const now = new Date();
-    const nextStatus = !requireApproval || req.user!.role === 'admin' ? 'approved' : 'pending';
-    const publishedAt = nextStatus === 'approved' ? existing.publishedAt || now : existing.publishedAt;
+    const nextStatus: 'approved' | 'pending' =
+      !requireApproval || req.user!.role === 'admin' ? 'approved' : 'pending';
+    const publishedAt =
+      nextStatus === 'approved' ? existing.publishedAt || new Date() : existing.publishedAt;
     const visibility =
       req.body?.visibility !== undefined ? normalizeVisibility(req.body.visibility) : existing.visibility;
     const allowDownload = parseBooleanOption(req.body?.allowDownload, existing.allowDownload);
     const allowComments = parseBooleanOption(req.body?.allowComments, existing.allowComments);
     const allowReviews = parseBooleanOption(req.body?.allowReviews, existing.allowReviews);
 
-    // Atomic status-guarded update prevents race conditions on rapid double-clicks
-    const updatedRows = await db
-      .update(contents)
-      .set({
-        status: nextStatus,
-        ownershipConfirmed: true,
-        visibility,
-        allowDownload,
-        allowComments,
-        allowReviews,
-        rejectionReason: nextStatus === 'pending' && existing.status !== 'draft' ? null : existing.rejectionReason,
-        clientPublishKey: clientPublishKey || existing.clientPublishKey,
-        publishedAt,
-        updatedAt: now,
-      })
-      .where(and(eq(contents.id, id), eq(contents.status, existing.status)))
-      .returning();
+    const result = await publishOrSubmitContentMongo({
+      contentId: id,
+      actorId: req.user!.id,
+      actorName: req.user!.name,
+      actorRole: req.user!.role,
+      expectedStatus: existing.status,
+      nextStatus,
+      visibility,
+      allowDownload,
+      allowComments,
+      allowReviews,
+      clientPublishKey,
+      copyrightDeclarationsRaw: req.body?.copyrightDeclarations,
+      ownershipConfirmed,
+      publishedAt,
+    });
 
-    const updated = updatedRows[0];
-    if (!updated) {
-      const [latest] = await db.select().from(contents).where(eq(contents.id, id)).limit(1);
+    invalidateCatalogCache();
+    syncContentEmbedding(result.content.id).catch(() => {});
+    if (result.idempotentReplay) {
       return res.json({
-        content: latest || existing,
-        status: latest?.status || existing.status,
+        content: result.content,
+        status: result.content.status,
         idempotentReplay: true,
         message: 'Publication request already processed.',
       });
     }
-
-    if (nextStatus === 'pending') {
-      const admins = await db.select({ id: users.id }).from(users).where(eq(users.role, 'admin'));
-      if (admins.length > 0) {
-        await db.insert(notifications).values(
-          admins.map((a) => ({
-            userId: a.id,
-            type: 'content_submission',
-            title: 'New content awaiting approval',
-            message: `${req.user!.name} submitted "${title}" (${existing.contentType}) for review.`,
-            link: '#/admin/approvals',
-          }))
-        );
-      }
-    }
-
-    await recordCreatorHistory({
-      creatorId: existing.creatorId,
-      contentId: updated.id,
-      action: nextStatus === 'approved' ? 'published' : 'submitted_for_review',
-      contentTitle: updated.title,
-      contentType: updated.contentType,
-      authorName: updated.authorName,
-      details: {
-        slug: updated.slug,
-        previousStatus: existing.status,
-        newStatus: nextStatus,
-        visibility,
-      },
-    });
-    invalidateCatalogCache();
-    syncContentEmbedding(updated.id).catch(() => {});
-
     return res.json({
-      content: updated,
+      content: result.content,
       status: nextStatus,
       message:
         nextStatus === 'approved'
@@ -3080,6 +2797,9 @@ async function handlePublishOrSubmitContent(req: AuthRequest, res: import('expre
           : 'Content submitted for administrator approval.',
     });
   } catch (error) {
+    if (handleMongoContentRouteError(res, error, 'Unable to publish content.')) {
+      return;
+    }
     console.error('Publish draft error:', error);
     return res.status(500).json({ error: 'Unable to publish content.' });
   }
@@ -3093,7 +2813,7 @@ router.put('/contents/:id/settings', requireAuth, requireCreator, async (req: Au
   try {
     const id = parsePositiveInt(req.params.id);
     if (!id) return res.status(400).json({ error: 'Invalid content ID.' });
-    const [existing] = await db.select().from(contents).where(eq(contents.id, id)).limit(1);
+    const existing = await getContentByIdMongo(id);
     if (!existing) return res.status(404).json({ error: 'Content not found.' });
     if (existing.creatorId !== req.user!.id && req.user!.role !== 'admin') {
       return res.status(403).json({ error: 'You can only manage your own content.' });
@@ -3101,27 +2821,22 @@ router.put('/contents/:id/settings', requireAuth, requireCreator, async (req: Au
     if (existing.status === 'pending' && req.user!.role !== 'admin') {
       return res.status(403).json({ error: 'Cannot change settings while content is Under Review.' });
     }
-
     const visibility = req.body?.visibility !== undefined ? normalizeVisibility(req.body.visibility) : existing.visibility;
     const allowDownload = parseBooleanOption(req.body?.allowDownload, existing.allowDownload);
     const allowComments = parseBooleanOption(req.body?.allowComments, existing.allowComments);
     const allowReviews = parseBooleanOption(req.body?.allowReviews, existing.allowReviews);
-
-    const [updated] = await db
-      .update(contents)
-      .set({
-        visibility,
-        allowDownload,
-        allowComments,
-        allowReviews,
-        updatedAt: new Date(),
-      })
-      .where(eq(contents.id, id))
-      .returning();
-
+    const updated = await updateContentSettingsMongo(id, {
+      visibility,
+      allowDownload,
+      allowComments,
+      allowReviews,
+    });
     invalidateCatalogCache();
     return res.json({ content: updated, message: 'Content settings updated.' });
   } catch (error) {
+    if (handleMongoContentRouteError(res, error, 'Unable to update content settings.')) {
+      return;
+    }
     console.error('Update content settings error:', error);
     return res.status(500).json({ error: 'Unable to update content settings.' });
   }
@@ -3132,7 +2847,7 @@ router.post('/contents/:id/links', requireAuth, requireCreator, async (req: Auth
   try {
     const id = parsePositiveInt(req.params.id);
     if (!id) return res.status(400).json({ error: 'Invalid content ID.' });
-    const [existing] = await db.select().from(contents).where(eq(contents.id, id)).limit(1);
+    const existing = await getContentByIdMongo(id);
     if (!existing) return res.status(404).json({ error: 'Content not found.' });
     if (existing.creatorId !== req.user!.id && req.user!.role !== 'admin') {
       return res.status(403).json({ error: 'Unauthorized.' });
@@ -3140,7 +2855,6 @@ router.post('/contents/:id/links', requireAuth, requireCreator, async (req: Auth
     if (existing.status === 'pending' && req.user!.role !== 'admin') {
       return res.status(403).json({ error: 'Cannot modify links while submission is Under Review.' });
     }
-
     const safeUrl = sanitizeSafeUrl(req.body?.url, false, false);
     if (!safeUrl) {
       return res.status(400).json({ error: 'Please enter a valid HTTP or HTTPS educational URL.' });
@@ -3148,40 +2862,29 @@ router.post('/contents/:id/links', requireAuth, requireCreator, async (req: Auth
     const label = String(req.body?.title || '').trim().slice(0, 160) || safeUrl;
     const parsedVideo = parseExternalVideoInfo(safeUrl);
     const isVideoLink = parsedVideo && parsedVideo.provider === 'youtube';
-
-    const [dup] = await db
-      .select()
-      .from(contentFiles)
-      .where(
-        and(
-          eq(contentFiles.contentId, id),
-          eq(contentFiles.externalVideoUrl, isVideoLink ? parsedVideo.embedUrl : safeUrl)
-        )
-      )
-      .limit(1);
+    const targetUrl = isVideoLink ? parsedVideo.embedUrl : safeUrl;
+    const dup = await findContentFileByExternalUrlMongo(id, targetUrl);
     if (dup) {
       return res.status(200).json({ duplicate: true, file: dup });
     }
-
-    const [saved] = await db
-      .insert(contentFiles)
-      .values({
-        contentId: id,
-        fileType: isVideoLink ? 'video' : 'link',
-        originalName: label,
-        storagePath: 'external',
-        storageProvider: 'external',
-        mimeType: isVideoLink ? 'video/external' : 'text/uri-list',
-        sizeBytes: 0,
-        isPreview: false,
-        externalVideoUrl: isVideoLink ? parsedVideo.embedUrl : safeUrl,
-        scanStatus: 'clean',
-        scanDetails: 'Verified HTTPS URL',
-      })
-      .returning();
-
+    const saved = await insertContentFileMongo({
+      contentId: id,
+      fileType: isVideoLink ? 'video' : 'link',
+      originalName: label,
+      storagePath: 'external',
+      storageProvider: 'external',
+      mimeType: isVideoLink ? 'video/external' : 'text/uri-list',
+      sizeBytes: 0,
+      isPreview: false,
+      externalVideoUrl: targetUrl,
+      scanStatus: 'clean',
+      scanDetails: 'Verified HTTPS URL',
+    });
     return res.status(201).json({ file: saved, message: 'Resource link added.' });
   } catch (error) {
+    if (handleMongoContentRouteError(res, error, 'Unable to add resource link.')) {
+      return;
+    }
     console.error('Add external link error:', error);
     return res.status(500).json({ error: 'Unable to add resource link.' });
   }
@@ -3190,41 +2893,25 @@ router.post('/contents/:id/links', requireAuth, requireCreator, async (req: Auth
 // GET /api/creator/drafts/active (Latest in-progress draft for seamless browser-refresh / re-login resume)
 router.get('/drafts/active', requireAuth, requireCreator, async (req: AuthRequest, res) => {
   try {
-    const [item] = await db
-      .select()
-      .from(contents)
-      .where(
-        and(
-          eq(contents.creatorId, req.user!.id),
-          eq(contents.status, 'draft'),
-          isNull(contents.deletedAt)
-        )
-      )
-      .orderBy(desc(contents.updatedAt), desc(contents.id))
-      .limit(1);
-
-    if (!item) {
+    const bundle = await getActiveDraftForCreatorMongo(req.user!.id);
+    if (!bundle) {
       return res.json({ content: null, files: [], copyrightDeclarations: [] });
     }
-
-    const [files, tags, declarations, comm] = await Promise.all([
-      db.select().from(contentFiles).where(eq(contentFiles.contentId, item.id)),
-      db.select().from(contentTags).where(eq(contentTags.contentId, item.id)),
-      db.select().from(copyrightDeclarations).where(eq(copyrightDeclarations.contentId, item.id)),
-      resolveCommissionRate(item.id, item.creatorId),
-    ]);
-
+    const comm = await resolveCommissionRate(bundle.content.id, bundle.content.creatorId);
     return res.json({
       content: {
-        ...item,
-        coverImageUrl: signCreatorCoverUrl(item.id, item.coverImageUrl, req.user!.id),
-        tags: tags.map((t) => t.tag),
+        ...bundle.content,
+        coverImageUrl: signCreatorCoverUrl(bundle.content.id, bundle.content.coverImageUrl, req.user!.id),
+        tags: bundle.tags.map((t) => t.tag),
       },
-      files: files.map((f) => withCreatorFileAccessUrl(f, req.user!.id)),
-      copyrightDeclarations: declarations,
+      files: bundle.files.map((f) => withCreatorFileAccessUrl(f, req.user!.id)),
+      copyrightDeclarations: bundle.copyrightDeclarations,
       commission: comm,
     });
   } catch (error) {
+    if (handleMongoContentRouteError(res, error, 'Unable to check active draft.')) {
+      return;
+    }
     console.error('Fetch active creator draft error:', error);
     return res.status(500).json({ error: 'Unable to check active draft.' });
   }
@@ -3235,28 +2922,26 @@ router.get('/contents/:id', requireAuth, requireCreator, async (req: AuthRequest
   try {
     const id = parsePositiveInt(req.params.id);
     if (!id) return res.status(400).json({ error: 'Invalid content ID.' });
-    const [item] = await db.select().from(contents).where(eq(contents.id, id)).limit(1);
-    if (!item) return res.status(404).json({ error: 'Content not found.' });
-    if (item.creatorId !== req.user!.id && req.user!.role !== 'admin') {
+    const bundle = await getContentBundleForEditMongo(id);
+    if (!bundle) return res.status(404).json({ error: 'Content not found.' });
+    if (bundle.content.creatorId !== req.user!.id && req.user!.role !== 'admin') {
       return res.status(403).json({ error: 'You can only manage your own content.' });
     }
-    const [files, tags, declarations, comm] = await Promise.all([
-      db.select().from(contentFiles).where(eq(contentFiles.contentId, id)),
-      db.select().from(contentTags).where(eq(contentTags.contentId, id)),
-      db.select().from(copyrightDeclarations).where(eq(copyrightDeclarations.contentId, id)),
-      resolveCommissionRate(id, item.creatorId),
-    ]);
+    const comm = await resolveCommissionRate(id, bundle.content.creatorId);
     return res.json({
       content: {
-        ...item,
-        coverImageUrl: signCreatorCoverUrl(item.id, item.coverImageUrl, req.user!.id),
-        tags: tags.map((t) => t.tag),
+        ...bundle.content,
+        coverImageUrl: signCreatorCoverUrl(bundle.content.id, bundle.content.coverImageUrl, req.user!.id),
+        tags: bundle.tags.map((t) => t.tag),
       },
-      files: files.map((f) => withCreatorFileAccessUrl(f, req.user!.id)),
-      copyrightDeclarations: declarations,
+      files: bundle.files.map((f) => withCreatorFileAccessUrl(f, req.user!.id)),
+      copyrightDeclarations: bundle.copyrightDeclarations,
       commission: comm,
     });
   } catch (error) {
+    if (handleMongoContentRouteError(res, error, 'Unable to load content for editing.')) {
+      return;
+    }
     console.error('Fetch creator content error:', error);
     return res.status(500).json({ error: 'Unable to load content for editing.' });
   }
@@ -3267,17 +2952,7 @@ router.post('/contents', requireAuth, requireCreator, async (req: AuthRequest, r
   try {
     const clientPublishKey = String(req.body?.clientPublishKey || '').trim().slice(0, 80) || null;
     if (clientPublishKey) {
-      const [replay] = await db
-        .select()
-        .from(contents)
-        .where(
-          and(
-            eq(contents.creatorId, req.user!.id),
-            eq(contents.clientPublishKey, clientPublishKey),
-            isNull(contents.deletedAt)
-          )
-        )
-        .limit(1);
+      const replay = await findContentByClientPublishKeyMongo(req.user!.id, clientPublishKey);
       if (replay) {
         return res.status(200).json({
           content: replay,
@@ -3376,11 +3051,8 @@ router.post('/contents', requireAuth, requireCreator, async (req: AuthRequest, r
       if (!Number.isInteger(categoryId) || categoryId <= 0) {
         return res.status(400).json({ error: 'Selected category ID is invalid.' });
       }
-      const [validCat] = await db
-        .select({ id: categories.id })
-        .from(categories)
-        .where(eq(categories.id, categoryId))
-        .limit(1);
+      const catCol = await getMongoCollection<CategoryDoc>(MONGO_COLLECTIONS.categories);
+      const validCat = await catCol.findOne({ id: categoryId }, { projection: { id: 1 } });
       if (!validCat) {
         return res.status(400).json({ error: 'Selected category does not exist.' });
       }
@@ -3390,11 +3062,8 @@ router.post('/contents', requireAuth, requireCreator, async (req: AuthRequest, r
       if (!Number.isInteger(subjectId) || subjectId <= 0) {
         return res.status(400).json({ error: 'Selected subject ID is invalid.' });
       }
-      const [validSubj] = await db
-        .select({ id: subjects.id })
-        .from(subjects)
-        .where(eq(subjects.id, subjectId))
-        .limit(1);
+      const subjCol = await getMongoCollection<SubjectDoc>(MONGO_COLLECTIONS.subjects);
+      const validSubj = await subjCol.findOne({ id: subjectId }, { projection: { id: 1 } });
       if (!validSubj) {
         return res.status(400).json({ error: 'Selected subject does not exist.' });
       }
@@ -3402,7 +3071,7 @@ router.post('/contents', requireAuth, requireCreator, async (req: AuthRequest, r
 
     const settingsMap = await getCachedAdminSettingsMap();
     const requireApproval = settingsMap.require_content_approval !== 'false';
-    let status: string = 'draft';
+    let status: ContentStatus = 'draft';
     let publishedAt: Date | null = null;
     if (submitAction === 'submit') {
       if (!requireApproval || req.user!.role === 'admin') {
@@ -3417,137 +3086,71 @@ router.post('/contents', requireAuth, requireCreator, async (req: AuthRequest, r
     const previewHtml = customPreview || createAutoPreview(bodyHtml || detailedDescriptionHtml || shortDescription);
     const readingTimeMins = estimateReadingTime(bodyHtml || detailedDescriptionHtml || shortDescription);
 
-    const [created] = await db
-      .insert(contents)
-      .values({
-        creatorId: req.user!.id,
-        title,
-        slug: slugify(title),
-        authorName,
-        publisherName,
-        shortDescription,
-        detailedDescriptionHtml,
-        bodyHtml,
-        previewHtml,
-        coverImageUrl,
-        categoryId,
-        subjectId,
-        language,
-        contentType,
-        classLevel,
-        chapter,
-        topic,
-        chapterOrder,
-        durationSeconds,
-        studyLabel,
-        priceInr: finalPrice,
-        isFree,
-        visibility,
-        allowDownload,
-        allowComments,
-        allowReviews,
-        wizardStep,
-        wizardMeta,
-        clientPublishKey,
-        status,
-        ownershipConfirmed,
-        readingTimeMins,
-        publishedAt,
-      })
-      .returning();
-
-    if (tagsInput.length > 0) {
-      const uniqueTags = Array.from(
-        new Set(tagsInput.map((t) => t.toLowerCase().slice(0, 40)))
-      ).slice(0, 15);
-      await db
-        .insert(contentTags)
-        .values(uniqueTags.map((tag) => ({ contentId: created.id, tag })));
-    }
-
-    if (externalVideoUrl && /^https?:\/\//i.test(externalVideoUrl)) {
-      const ytMeta = parseExternalVideoInfo(externalVideoUrl);
-      await db.insert(contentFiles).values({
-        contentId: created.id,
-        fileType: 'video',
-        originalName:
-          String(req.body?.externalVideoTitle || '').trim().slice(0, 160) ||
-          (ytMeta?.isPlaylist ? `${title} - YouTube Playlist` : `${title} - Authorized Video Stream`),
-        storagePath: 'external',
-        storageProvider: 'external',
-        mimeType: 'video/external',
-        sizeBytes: 0,
-        isPreview: false,
-        externalVideoUrl,
-        scanStatus: 'clean',
-        scanDetails: 'Verified external video embed URL',
-      });
-    }
-
+    const ytMeta = externalVideoUrl ? parseExternalVideoInfo(externalVideoUrl) : null;
+    const safeLinks: Array<{ url: string; title: string }> = [];
     if (Array.isArray(req.body?.links)) {
       for (const l of req.body.links.slice(0, 15)) {
         const safeLinkUrl = sanitizeSafeUrl(l?.url, false, false);
         if (!safeLinkUrl) continue;
-        await db.insert(contentFiles).values({
-          contentId: created.id,
-          fileType: 'link',
-          originalName: String(l?.title || safeLinkUrl).trim().slice(0, 160) || safeLinkUrl,
-          storagePath: 'external',
-          storageProvider: 'external',
-          mimeType: 'text/uri-list',
-          sizeBytes: 0,
-          isPreview: false,
-          externalVideoUrl: safeLinkUrl,
-          scanStatus: 'clean',
-          scanDetails: 'Verified HTTPS URL',
+        safeLinks.push({
+          url: safeLinkUrl,
+          title: String(l?.title || safeLinkUrl).trim().slice(0, 160) || safeLinkUrl,
         });
       }
     }
 
-    if (req.body?.copyrightDeclarations !== undefined || ownershipConfirmed) {
-      await upsertCopyrightDeclarations(
-        created.id,
-        req.user!.id,
-        req.body?.copyrightDeclarations,
-        ownershipConfirmed
-      );
-    }
-
-    if (status === 'pending') {
-      const admins = await db
-        .select({ id: users.id })
-        .from(users)
-        .where(eq(users.role, 'admin'));
-      if (admins.length > 0) {
-        await db.insert(notifications).values(
-          admins.map((a) => ({
-            userId: a.id,
-            type: 'content_submission',
-            title: 'New content awaiting approval',
-            message: `${req.user!.name} submitted "${title}" (${contentType}) for review.`,
-            link: '#/admin/approvals',
-          }))
-        );
-      }
-    }
-
-    await recordCreatorHistory({
+    const created = await createContentMongo({
       creatorId: req.user!.id,
-      contentId: created.id,
-      action: status === 'approved' ? 'published' : status === 'pending' ? 'submitted_for_review' : 'created',
-      contentTitle: created.title,
-      contentType: created.contentType,
-      authorName: created.authorName,
-      details: {
-        slug: created.slug,
-        status: created.status,
-        visibility: created.visibility,
-        publisherName: created.publisherName,
-        isFree: created.isFree,
-        priceInr: created.priceInr,
-        language: created.language,
-      },
+      creatorName: req.user!.name,
+      title,
+      slug: slugify(title),
+      authorName,
+      publisherName,
+      shortDescription,
+      detailedDescriptionHtml,
+      bodyHtml,
+      previewHtml,
+      coverImageUrl,
+      categoryId,
+      subjectId,
+      language,
+      contentType,
+      classLevel,
+      chapter,
+      topic,
+      chapterOrder,
+      durationSeconds,
+      studyLabel,
+      priceInr: finalPrice,
+      isFree,
+      visibility,
+      allowDownload,
+      allowComments,
+      allowReviews,
+      wizardStep,
+      wizardMeta,
+      clientPublishKey,
+      status,
+      ownershipConfirmed,
+      readingTimeMins,
+      publishedAt,
+      tags: tagsInput,
+      externalVideo:
+        externalVideoUrl && /^https?:\/\//i.test(externalVideoUrl)
+          ? {
+              url: externalVideoUrl,
+              title:
+                String(req.body?.externalVideoTitle || '').trim().slice(0, 160) ||
+                (ytMeta?.isPlaylist
+                  ? `${title} - YouTube Playlist`
+                  : `${title} - Authorized Video Stream`),
+            }
+          : null,
+      links: safeLinks,
+      copyrightDeclarationsRaw: req.body?.copyrightDeclarations,
+      writeCopyrightDeclarations: req.body?.copyrightDeclarations !== undefined || ownershipConfirmed,
     });
+
     invalidateCatalogCache();
     syncContentEmbedding(created.id).catch(() => {});
 
@@ -3561,6 +3164,9 @@ router.post('/contents', requireAuth, requireCreator, async (req: AuthRequest, r
           : 'Draft saved.',
     });
   } catch (error) {
+    if (handleMongoContentRouteError(res, error, 'Unable to save content.')) {
+      return;
+    }
     console.error('Create content error:', error);
     return res.status(500).json({ error: 'Unable to save content.' });
   }
@@ -3571,7 +3177,7 @@ router.put('/contents/:id', requireAuth, requireCreator, async (req: AuthRequest
   try {
     const id = parsePositiveInt(req.params.id);
     if (!id) return res.status(400).json({ error: 'Invalid content ID.' });
-    const [existing] = await db.select().from(contents).where(eq(contents.id, id)).limit(1);
+    const existing = await getContentByIdMongo(id);
     if (!existing) return res.status(404).json({ error: 'Content not found.' });
     if (existing.creatorId !== req.user!.id && req.user!.role !== 'admin') {
       return res.status(403).json({ error: 'You can only edit your own content.' });
@@ -3740,7 +3346,10 @@ router.put('/contents/:id', requireAuth, requireCreator, async (req: AuthRequest
       if (!Number.isInteger(categoryId) || categoryId <= 0) {
         return res.status(400).json({ error: 'Invalid category selected.' });
       }
-      const [catRow] = await db.select({ id: categories.id }).from(categories).where(eq(categories.id, categoryId)).limit(1);
+      const catRow = await getMongoCollection<CategoryDoc>(MONGO_COLLECTIONS.categories).findOne(
+        { id: categoryId },
+        { projection: { _id: 0, id: 1 } }
+      );
       if (!catRow) return res.status(400).json({ error: 'Selected category does not exist.' });
     }
 
@@ -3748,7 +3357,10 @@ router.put('/contents/:id', requireAuth, requireCreator, async (req: AuthRequest
       if (!Number.isInteger(subjectId) || subjectId <= 0) {
         return res.status(400).json({ error: 'Invalid subject selected.' });
       }
-      const [subRow] = await db.select({ id: subjects.id }).from(subjects).where(eq(subjects.id, subjectId)).limit(1);
+      const subRow = await getMongoCollection<SubjectDoc>(MONGO_COLLECTIONS.subjects).findOne(
+        { id: subjectId },
+        { projection: { _id: 0, id: 1 } }
+      );
       if (!subRow) return res.status(400).json({ error: 'Selected subject does not exist.' });
     }
 
@@ -3765,21 +3377,13 @@ router.put('/contents/:id', requireAuth, requireCreator, async (req: AuthRequest
       }
     }
 
-    const settingsMap = await getCachedAdminSettingsMap();
-    const requireApproval = settingsMap.require_content_approval !== 'false';
+    const requireApproval = (await getCachedAdminSettingsMap()).require_content_approval !== 'false';
 
     const existingExternalVideos =
       req.body?.externalVideoUrl !== undefined
-        ? await db
-            .select()
-            .from(contentFiles)
-            .where(
-              and(
-                eq(contentFiles.contentId, id),
-                eq(contentFiles.fileType, 'video'),
-                eq(contentFiles.storagePath, 'external')
-              )
-            )
+        ? (await listContentFilesMongo(id)).filter(
+            (f) => f.fileType === 'video' && f.storagePath === 'external'
+          )
         : [];
     const existingExtUrl = existingExternalVideos[0]?.externalVideoUrl || '';
 
@@ -3819,155 +3423,82 @@ router.put('/contents/:id', requireAuth, requireCreator, async (req: AuthRequest
       }
     }
 
-    const updated = await db.transaction(async (tx) => {
-      const [savedRow] = await tx
-        .update(contents)
-        .set({
-          title,
-          authorName,
-          publisherName,
-          shortDescription,
-          detailedDescriptionHtml,
-          bodyHtml,
-          previewHtml,
-          coverImageUrl,
-          categoryId,
-          subjectId,
-          language,
-          contentType,
-          classLevel,
-          chapter,
-          topic,
-          chapterOrder,
-          durationSeconds,
-          studyLabel,
-          isFree,
-          priceInr: isFree ? '0.00' : rawPrice.toFixed(2),
-          visibility,
-          allowDownload,
-          allowComments,
-          allowReviews,
-          wizardStep,
-          wizardMeta,
-          clientPublishKey: clientPublishKey || existing.clientPublishKey,
-          ownershipConfirmed,
-          status: nextStatus,
-          rejectionReason: nextRejectionReason,
-          publishedAt,
-          readingTimeMins: estimateReadingTime(bodyHtml || detailedDescriptionHtml || shortDescription),
-          updatedAt: new Date(),
-        })
-        .where(eq(contents.id, id))
-        .returning();
-
-      if (req.body?.tags !== undefined) {
-        const tagsInput: string[] = Array.isArray(req.body.tags)
-          ? req.body.tags
-          : String(req.body.tags || '')
-              .split(',')
-              .map((t) => t.trim())
-              .filter(Boolean);
-        await tx.delete(contentTags).where(eq(contentTags.contentId, id));
-        if (tagsInput.length > 0) {
-          const uniqueTags = Array.from(
-            new Set(tagsInput.map((t) => t.toLowerCase().slice(0, 40)))
-          ).slice(0, 15);
-          await tx.insert(contentTags).values(uniqueTags.map((tag) => ({ contentId: id, tag })));
-        }
-      }
-
-      if (req.body?.externalVideoUrl !== undefined) {
-        if (normalizedVideoUrl) {
-          const ytMeta = parseExternalVideoInfo(normalizedVideoUrl);
-          const videoTitle =
-            String(req.body?.externalVideoTitle || '').trim().slice(0, 160) ||
-            (ytMeta?.isPlaylist ? `${title} - YouTube Playlist` : `${title} - Video Lecture`);
-          if (existingExternalVideos.length > 0) {
-            await tx
-              .update(contentFiles)
-              .set({
-                externalVideoUrl: normalizedVideoUrl,
-                originalName: videoTitle,
-                scanStatus: 'clean',
-              })
-              .where(eq(contentFiles.id, existingExternalVideos[0].id));
-          } else {
-            await tx.insert(contentFiles).values({
-              contentId: id,
-              fileType: 'video',
-              originalName: videoTitle,
-              storagePath: 'external',
-              storageProvider: 'external',
-              mimeType: 'video/external',
-              sizeBytes: 0,
-              isPreview: false,
-              externalVideoUrl: normalizedVideoUrl,
-              scanStatus: 'clean',
-              scanDetails: 'Verified external video embed URL',
-            });
-          }
-        } else if (existingExternalVideos.length > 0) {
-          for (const ev of existingExternalVideos) {
-            await tx.delete(contentFiles).where(eq(contentFiles.id, ev.id));
-          }
-        }
-      }
-
-      return savedRow;
-    });
-
-    if (req.body?.copyrightDeclarations !== undefined || req.body?.ownershipConfirmed !== undefined) {
-      await upsertCopyrightDeclarations(
-        id,
-        existing.creatorId,
-        req.body?.copyrightDeclarations,
-        ownershipConfirmed
-      );
-    }
-
-    if (nextStatus === 'pending' && existing.status !== 'pending') {
-      const admins = await db
-        .select({ id: users.id })
-        .from(users)
-        .where(eq(users.role, 'admin'));
-      if (admins.length > 0) {
-        await db.insert(notifications).values(
-          admins.map((a) => ({
-            userId: a.id,
-            type: 'content_submission',
-            title: isResubmission ? 'Resubmitted content awaiting approval' : 'Updated content awaiting approval',
-            message: `${req.user!.name} ${isResubmission ? 'resubmitted' : 'updated'} "${title}" (${contentType}) for review.`,
-            link: '#/admin/approvals',
-          }))
-        );
-      }
-    }
-
     const historyAction = isResubmission
       ? 'resubmitted'
       : isSubmitAction && existing.status === 'draft' && nextStatus === 'pending'
       ? 'submitted_for_review'
       : 'updated';
 
-    await recordCreatorHistory({
+    const tagsForUpdate =
+      req.body?.tags !== undefined
+        ? Array.isArray(req.body.tags)
+          ? req.body.tags
+          : String(req.body.tags || '')
+              .split(',')
+              .map((t) => t.trim())
+              .filter(Boolean)
+        : undefined;
+
+    const ytMeta = normalizedVideoUrl ? parseExternalVideoInfo(normalizedVideoUrl) : null;
+    const videoTitle =
+      String(req.body?.externalVideoTitle || '').trim().slice(0, 160) ||
+      (ytMeta?.isPlaylist ? `${title} - YouTube Playlist` : `${title} - Video Lecture`);
+
+    const updated = await updateContentMongo({
+      contentId: id,
+      actorName: req.user!.name,
+      previousStatus: existing.status as ContentStatus,
+      previousRejectionReason: existing.rejectionReason,
       creatorId: existing.creatorId,
-      contentId: updated.id,
-      action: historyAction,
-      contentTitle: updated.title,
-      contentType: updated.contentType,
-      authorName: updated.authorName,
-      details: {
-        slug: updated.slug,
-        previousStatus: existing.status,
-        newStatus: updated.status,
-        status: updated.status,
-        visibility: updated.visibility,
-        previousFeedback: isResubmission ? existing.rejectionReason || null : undefined,
-        publisherName: updated.publisherName,
-        isFree: updated.isFree,
-        priceInr: updated.priceInr,
-      },
+      title,
+      authorName,
+      publisherName,
+      shortDescription,
+      detailedDescriptionHtml,
+      bodyHtml,
+      previewHtml,
+      coverImageUrl,
+      categoryId,
+      subjectId,
+      language,
+      contentType,
+      classLevel,
+      chapter,
+      topic,
+      chapterOrder,
+      durationSeconds,
+      studyLabel,
+      isFree,
+      priceInr: isFree ? '0.00' : rawPrice.toFixed(2),
+      visibility: normalizeVisibility(visibility),
+      allowDownload,
+      allowComments,
+      allowReviews,
+      wizardStep,
+      wizardMeta,
+      clientPublishKey: clientPublishKey || existing.clientPublishKey,
+      ownershipConfirmed,
+      status: nextStatus as ContentStatus,
+      rejectionReason: nextRejectionReason,
+      publishedAt,
+      readingTimeMins: estimateReadingTime(bodyHtml || detailedDescriptionHtml || shortDescription),
+      tags: tagsForUpdate,
+      externalVideoUpdate:
+        req.body?.externalVideoUrl !== undefined
+          ? {
+              provided: true,
+              normalizedUrl: normalizedVideoUrl || null,
+              videoTitle,
+              existingFileIds: existingExternalVideos.map((ev) => ev.id),
+            }
+          : undefined,
+      copyrightDeclarationsRaw: req.body?.copyrightDeclarations,
+      writeCopyrightDeclarations:
+        req.body?.copyrightDeclarations !== undefined || req.body?.ownershipConfirmed !== undefined,
+      isResubmission,
+      historyAction,
     });
+
     invalidateCatalogCache();
     syncContentEmbedding(updated.id).catch(() => {});
 
@@ -3985,6 +3516,9 @@ router.put('/contents/:id', requireAuth, requireCreator, async (req: AuthRequest
           : 'Content saved as draft.',
     });
   } catch (error) {
+    if (handleMongoContentRouteError(res, error, 'Unable to update content.')) {
+      return;
+    }
     console.error('Update content error:', error);
     return res.status(500).json({ error: 'Unable to update content.' });
   }
@@ -3995,64 +3529,36 @@ router.delete('/contents/:id', requireAuth, requireCreator, async (req: AuthRequ
   try {
     const id = parsePositiveInt(req.params.id);
     if (!id) return res.status(400).json({ error: 'Invalid content ID.' });
-    const [existing] = await db.select().from(contents).where(eq(contents.id, id)).limit(1);
+    const existing = await getContentByIdMongo(id);
     if (!existing) return res.status(404).json({ error: 'Content not found.' });
     if (existing.creatorId !== req.user!.id && req.user!.role !== 'admin') {
       return res.status(403).json({ error: 'You can only delete your own content.' });
     }
-    if (existing.deletedAt) {
+    const resDel = await softDeleteContentMongo({
+      contentId: id,
+      deletedBy: req.user!.id,
+      retentionMs: RETENTION_MS,
+      retentionDays: RETENTION_DAYS,
+    });
+    if (resDel.alreadyDeleted) {
       return res.json({
         deleted: true,
         softDeleted: true,
         message: 'Content is already in your 15-day recovery bin.',
       });
     }
-
-    const now = new Date();
-    const purgeAfter = new Date(now.getTime() + RETENTION_MS);
-
-    await db
-      .update(contents)
-      .set({
-        previousStatus: existing.status,
-        status: 'deleted',
-        deletedAt: now,
-        deletedBy: req.user!.id,
-        purgeAfter,
-        updatedAt: now,
-      })
-      .where(eq(contents.id, id));
-
-    await recordCreatorHistory({
-      creatorId: existing.creatorId,
-      contentId: existing.id,
-      action: 'deleted',
-      contentTitle: existing.title,
-      contentType: existing.contentType,
-      authorName: existing.authorName,
-      details: {
-        slug: existing.slug,
-        publisherName: existing.publisherName,
-        previousStatus: existing.status,
-        priceInr: existing.priceInr,
-        isFree: existing.isFree,
-        viewsCount: existing.viewsCount,
-        purchasesCount: existing.purchasesCount,
-        deletedAt: now.toISOString(),
-        purgeAfter: purgeAfter.toISOString(),
-        retentionDays: RETENTION_DAYS,
-      },
-    });
     invalidateCatalogCache();
-
     return res.json({
       deleted: true,
       softDeleted: true,
-      deletedAt: now.toISOString(),
-      purgeAfter: purgeAfter.toISOString(),
+      deletedAt: resDel.deletedAt.toISOString(),
+      purgeAfter: resDel.purgeAfter ? resDel.purgeAfter.toISOString() : null,
       message: `Moved to History & Recovery Bin. You can recover this content anytime within ${RETENTION_DAYS} days.`,
     });
   } catch (error) {
+    if (handleMongoContentRouteError(res, error, 'Unable to delete content.')) {
+      return;
+    }
     console.error('Delete content error:', error);
     return res.status(500).json({ error: 'Unable to delete content.' });
   }
@@ -4063,7 +3569,7 @@ router.post('/contents/:id/recover', requireAuth, requireCreator, async (req: Au
   try {
     const id = parsePositiveInt(req.params.id);
     if (!id) return res.status(400).json({ error: 'Invalid content ID.' });
-    const [existing] = await db.select().from(contents).where(eq(contents.id, id)).limit(1);
+    const existing = await getContentByIdMongo(id);
     if (!existing) return res.status(404).json({ error: 'Content not found or already permanently purged.' });
     if (existing.creatorId !== req.user!.id && req.user!.role !== 'admin') {
       return res.status(403).json({ error: 'You can only recover your own content.' });
@@ -4071,52 +3577,25 @@ router.post('/contents/:id/recover', requireAuth, requireCreator, async (req: Au
     if (!existing.deletedAt) {
       return res.status(400).json({ error: 'This content is already active.' });
     }
-    if (existing.purgeAfter && new Date(existing.purgeAfter).getTime() <= Date.now()) {
-      await purgeExpiredDeletedContents();
-      return res.status(410).json({ error: 'The 15-day recovery period for this content has expired.' });
+    try {
+      const { content: recovered, restoredStatus } = await recoverContentMongo(id);
+      invalidateCatalogCache();
+      syncContentEmbedding(recovered.id).catch(() => {});
+      return res.json({
+        recovered: true,
+        content: recovered,
+        message: `"${existing.title}" has been recovered and restored as ${restoredStatus}.`,
+      });
+    } catch (recErr) {
+      if ((recErr as { httpStatus?: number })?.httpStatus === 410) {
+        await purgeExpiredDeletedContents();
+      }
+      throw recErr;
     }
-
-    const restoredStatus =
-      existing.previousStatus && existing.previousStatus !== 'deleted'
-        ? existing.previousStatus
-        : 'draft';
-
-    const [recovered] = await db
-      .update(contents)
-      .set({
-        status: restoredStatus,
-        previousStatus: null,
-        deletedAt: null,
-        deletedBy: null,
-        purgeAfter: null,
-        updatedAt: new Date(),
-      })
-      .where(eq(contents.id, id))
-      .returning();
-
-    await recordCreatorHistory({
-      creatorId: existing.creatorId,
-      contentId: existing.id,
-      action: 'recovered',
-      contentTitle: existing.title,
-      contentType: existing.contentType,
-      authorName: existing.authorName,
-      details: {
-        slug: existing.slug,
-        restoredStatus,
-        originallyDeletedAt: existing.deletedAt,
-        recoveredAt: new Date().toISOString(),
-      },
-    });
-    invalidateCatalogCache();
-    syncContentEmbedding(recovered.id).catch(() => {});
-
-    return res.json({
-      recovered: true,
-      content: recovered,
-      message: `"${existing.title}" has been recovered and restored as ${restoredStatus}.`,
-    });
   } catch (error) {
+    if (handleMongoContentRouteError(res, error, 'Unable to recover content.')) {
+      return;
+    }
     console.error('Recover content error:', error);
     return res.status(500).json({ error: 'Unable to recover content.' });
   }
@@ -4127,29 +3606,18 @@ router.delete('/contents/:id/permanent', requireAuth, requireCreator, async (req
   try {
     const id = parsePositiveInt(req.params.id);
     if (!id) return res.status(400).json({ error: 'Invalid content ID.' });
-    const [existing] = await db.select().from(contents).where(eq(contents.id, id)).limit(1);
+    const existing = await getContentByIdMongo(id);
     if (!existing) return res.status(404).json({ error: 'Content not found.' });
     if (existing.creatorId !== req.user!.id && req.user!.role !== 'admin') {
       return res.status(403).json({ error: 'You can only permanently delete your own content.' });
     }
-
-    // Protect student purchase entitlements and creator commission/payment accounting ledgers
-    const [pRow, cRow, payRow] = await Promise.all([
-      db.select({ id: purchases.id }).from(purchases).where(eq(purchases.contentId, id)).limit(1),
-      db.select({ id: commissionRecords.id }).from(commissionRecords).where(eq(commissionRecords.contentId, id)).limit(1),
-      db
-        .select({ id: payments.id })
-        .from(payments)
-        .where(and(eq(payments.contentId, id), eq(payments.status, 'captured')))
-        .limit(1),
-    ]);
-    if (pRow.length > 0 || cRow.length > 0 || payRow.length > 0) {
+    const hasFinancialRecords = await checkContentFinancialProtectionMongo(id);
+    if (hasFinancialRecords) {
       return res.status(409).json({
         error: 'This publication has verified student purchases or financial earnings records and cannot be permanently erased.',
       });
     }
-
-    const files = await db.select().from(contentFiles).where(eq(contentFiles.contentId, id));
+    const files = await listContentFilesMongo(id);
     const uniqueS3Keys = Array.from(
       new Set(
         files
@@ -4158,21 +3626,19 @@ router.delete('/contents/:id/permanent', requireAuth, requireCreator, async (req
       )
     );
     for (const objectKey of uniqueS3Keys) {
-      const s3Res = await deleteS3ObjectIfUnreferenced(objectKey, sql`${contentFiles.contentId} <> ${id}`);
+      const s3Res = await deleteS3ObjectIfUnreferencedMongo(objectKey, { excludeContentId: id });
       if (!s3Res.deleted) {
         return res.status(502).json({
           error: 'Unable to delete one or more cloud storage files. Please try again.',
         });
       }
     }
-
     for (const f of files) {
       if (f.storageProvider === 'local' && f.storagePath && f.storagePath !== 'external') {
-        const refRows = await db
-          .select({ value: count() })
-          .from(contentFiles)
-          .where(and(eq(contentFiles.storagePath, f.storagePath), sql`${contentFiles.contentId} <> ${id}`));
-        if (Number(refRows[0]?.value || 0) === 0) {
+        const refCount = await countOtherContentFileLocalRefsMongo(f.storagePath, {
+          excludeContentId: id,
+        });
+        if (refCount === 0) {
           const resolved = path.resolve(storageRoot, path.basename(f.storagePath));
           if (resolved.startsWith(storageRoot) && fs.existsSync(resolved)) {
             fs.unlinkSync(resolved);
@@ -4180,22 +3646,15 @@ router.delete('/contents/:id/permanent', requireAuth, requireCreator, async (req
         }
       }
     }
-
-    await recordCreatorHistory({
-      creatorId: existing.creatorId,
-      contentId: null,
-      action: 'permanently_deleted',
-      contentTitle: existing.title,
-      contentType: existing.contentType,
-      authorName: existing.authorName,
-      details: {
+    await permanentlyDeleteContentMongo({
+      contentId: id,
+      historyAction: 'permanently_deleted',
+      historyDetails: {
         slug: existing.slug,
         originallyDeletedAt: existing.deletedAt,
         permanentlyDeletedAt: new Date().toISOString(),
       },
     });
-
-    await db.delete(contents).where(eq(contents.id, id));
     invalidateCatalogCache();
     return res.json({
       deleted: true,
@@ -4204,6 +3663,9 @@ router.delete('/contents/:id/permanent', requireAuth, requireCreator, async (req
       message: 'Content permanently erased.',
     });
   } catch (error) {
+    if (handleMongoContentRouteError(res, error, 'Unable to permanently delete content.')) {
+      return;
+    }
     console.error('Permanent delete content error:', error);
     return res.status(500).json({ error: 'Unable to permanently delete content.' });
   }
@@ -4232,7 +3694,7 @@ router.post('/uploads/presign', requireAuth, requireCreator, async (req: AuthReq
       });
     }
 
-    const [content] = await db.select().from(contents).where(eq(contents.id, contentId)).limit(1);
+    const content = await getContentByIdMongo(contentId);
     if (!content) return res.status(404).json({ error: 'Content item not found.' });
     if (content.creatorId !== req.user!.id && req.user!.role !== 'admin') {
       return res.status(403).json({ error: 'Unauthorized to upload files to this content.' });
@@ -4243,17 +3705,10 @@ router.post('/uploads/presign', requireAuth, requireCreator, async (req: AuthReq
 
     // Duplicate upload prevention using SHA-256 hash
     if (/^[a-f0-9]{64}$/.test(sha256Hash)) {
-      const [existing] = await db
-        .select()
-        .from(contentFiles)
-        .where(and(eq(contentFiles.contentId, contentId), eq(contentFiles.sha256Hash, sha256Hash)))
-        .limit(1);
+      const existing = await findContentFileBySha256Mongo(contentId, sha256Hash);
       if (existing) {
         if (req.body?.setAsCover) {
-          await db
-            .update(contents)
-            .set({ coverImageUrl: `/api/catalog/files/${existing.id}`, updatedAt: new Date() })
-            .where(eq(contents.id, contentId));
+          await updateContentCoverUrlMongo(contentId, `/api/catalog/files/${existing.id}`);
           invalidateCatalogCache();
         }
         return res.json({
@@ -4294,6 +3749,9 @@ router.post('/uploads/presign', requireAuth, requireCreator, async (req: AuthReq
       chunkSizeBytes: 2 * 1024 * 1024, // 2 MB chunks for resilient mobile uploads
     });
   } catch (error) {
+    if (handleMongoContentRouteError(res, error, 'Unable to initialize upload.')) {
+      return;
+    }
     console.error('Presign upload error:', error);
     return res.status(500).json({ error: 'Unable to initialize upload.' });
   }
@@ -4319,7 +3777,7 @@ router.post('/uploads/complete', requireAuth, requireCreator, async (req: AuthRe
       return res.status(400).json({ error: 'Invalid file type or size.' });
     }
 
-    const [content] = await db.select().from(contents).where(eq(contents.id, contentId)).limit(1);
+    const content = await getContentByIdMongo(contentId);
     if (!content) return res.status(404).json({ error: 'Content item not found.' });
     if (content.creatorId !== req.user!.id && req.user!.role !== 'admin') {
       return res.status(403).json({ error: 'Unauthorized.' });
@@ -4332,17 +3790,10 @@ router.post('/uploads/complete', requireAuth, requireCreator, async (req: AuthRe
       return res.status(503).json({ error: 'Object storage is not configured.' });
     }
 
-    const [existingKeyRow] = await db
-      .select()
-      .from(contentFiles)
-      .where(and(eq(contentFiles.contentId, contentId), eq(contentFiles.storageKey, objectKey)))
-      .limit(1);
+    const existingKeyRow = await findContentFileByStorageKeyMongo(contentId, objectKey);
     if (existingKeyRow) {
       if (req.body?.setAsCover) {
-        await db
-          .update(contents)
-          .set({ coverImageUrl: `/api/catalog/files/${existingKeyRow.id}`, updatedAt: new Date() })
-          .where(eq(contents.id, contentId));
+        await updateContentCoverUrlMongo(contentId, `/api/catalog/files/${existingKeyRow.id}`);
         invalidateCatalogCache();
       }
       return res.status(200).json({
@@ -4368,29 +3819,23 @@ router.post('/uploads/complete', requireAuth, requireCreator, async (req: AuthRe
     const setAsCover = Boolean(req.body?.setAsCover);
     const isPreview = Boolean(req.body?.isPreview) || setAsCover || rule.fileType === 'cover';
 
-    const [savedFile] = await db
-      .insert(contentFiles)
-      .values({
-        contentId,
-        fileType: setAsCover ? 'cover' : rule.fileType,
-        originalName,
-        storagePath: objectKey,
-        storageProvider: 's3',
-        storageKey: objectKey,
-        sha256Hash,
-        mimeType,
-        sizeBytes: verifiedSizeBytes,
-        isPreview,
-        scanStatus: 'clean',
-        scanDetails: 'Verified presigned Tigris/S3 object upload',
-      })
-      .returning();
+    const savedFile = await insertContentFileMongo({
+      contentId,
+      fileType: setAsCover ? 'cover' : rule.fileType,
+      originalName,
+      storagePath: objectKey,
+      storageProvider: 's3',
+      storageKey: objectKey,
+      sha256Hash,
+      mimeType,
+      sizeBytes: verifiedSizeBytes,
+      isPreview,
+      scanStatus: 'clean',
+      scanDetails: 'Verified presigned Tigris/S3 object upload',
+    });
 
     if (setAsCover) {
-      await db
-        .update(contents)
-        .set({ coverImageUrl: `/api/catalog/files/${savedFile.id}`, updatedAt: new Date() })
-        .where(eq(contents.id, contentId));
+      await updateContentCoverUrlMongo(contentId, `/api/catalog/files/${savedFile.id}`);
       invalidateCatalogCache();
     }
 
@@ -4398,6 +3843,9 @@ router.post('/uploads/complete', requireAuth, requireCreator, async (req: AuthRe
       file: withCreatorFileAccessUrl(savedFile, req.user!.id),
     });
   } catch (error) {
+    if (handleMongoContentRouteError(res, error, 'Unable to finalize direct upload.')) {
+      return;
+    }
     console.error('Complete presigned upload error:', error);
     return res.status(500).json({ error: 'Unable to finalize direct upload.' });
   }
@@ -4466,7 +3914,7 @@ router.post('/uploads/chunk/complete', requireAuth, requireCreator, async (req: 
       return res.status(400).json({ error: `Unsupported file type: ${mimeType}` });
     }
 
-    const [content] = await db.select().from(contents).where(eq(contents.id, contentId)).limit(1);
+    const content = await getContentByIdMongo(contentId);
     if (!content) {
       cleanupDir();
       return res.status(404).json({ error: 'Content item not found.' });
@@ -4537,20 +3985,13 @@ router.post('/uploads/chunk/complete', requireAuth, requireCreator, async (req: 
     }
 
     const sha256Hash = await computeFileSha256(finalPath);
-    const [existingDup] = await db
-      .select()
-      .from(contentFiles)
-      .where(and(eq(contentFiles.contentId, contentId), eq(contentFiles.sha256Hash, sha256Hash)))
-      .limit(1);
+    const existingDup = await findContentFileBySha256Mongo(contentId, sha256Hash);
 
     const setAsCover = Boolean(req.body?.setAsCover);
     if (existingDup) {
       if (fs.existsSync(finalPath)) fs.unlinkSync(finalPath);
       if (setAsCover) {
-        await db
-          .update(contents)
-          .set({ coverImageUrl: `/api/catalog/files/${existingDup.id}`, updatedAt: new Date() })
-          .where(eq(contents.id, contentId));
+        await updateContentCoverUrlMongo(contentId, `/api/catalog/files/${existingDup.id}`);
         invalidateCatalogCache();
       }
       return res.status(200).json({
@@ -4560,30 +4001,24 @@ router.post('/uploads/chunk/complete', requireAuth, requireCreator, async (req: 
     }
 
     const isPreview = Boolean(req.body?.isPreview) || setAsCover || rule.fileType === 'cover';
-    const [savedFile] = await db
-      .insert(contentFiles)
-      .values({
-        contentId,
-        fileType: setAsCover ? 'cover' : rule.fileType,
-        originalName,
-        storagePath: finalName,
-        storageProvider: 'local',
-        sha256Hash,
-        mimeType,
-        sizeBytes: totalSize,
-        isPreview,
-        scanStatus: 'clean',
-        scanDetails: 'Verified binary signature & archive check',
-      })
-      .returning();
+    const savedFile = await insertContentFileMongo({
+      contentId,
+      fileType: setAsCover ? 'cover' : rule.fileType,
+      originalName,
+      storagePath: finalName,
+      storageProvider: 'local',
+      sha256Hash,
+      mimeType,
+      sizeBytes: totalSize,
+      isPreview,
+      scanStatus: 'clean',
+      scanDetails: 'Verified binary signature & archive check',
+    });
 
     enqueueThumbnailGeneration(savedFile.id, finalName, mimeType);
 
     if (setAsCover) {
-      await db
-        .update(contents)
-        .set({ coverImageUrl: `/api/catalog/files/${savedFile.id}`, updatedAt: new Date() })
-        .where(eq(contents.id, contentId));
+      await updateContentCoverUrlMongo(contentId, `/api/catalog/files/${savedFile.id}`);
       invalidateCatalogCache();
     }
 
@@ -4592,6 +4027,9 @@ router.post('/uploads/chunk/complete', requireAuth, requireCreator, async (req: 
     });
   } catch (error) {
     cleanupDir();
+    if (handleMongoContentRouteError(res, error, 'Unable to finalize chunked upload.')) {
+      return;
+    }
     console.error('Complete chunk upload error:', error);
     return res.status(500).json({ error: 'Unable to finalize chunked upload.' });
   }
@@ -4610,11 +4048,7 @@ router.post(
         if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
         return res.status(400).json({ error: 'Invalid content ID.' });
       }
-      const [content] = await db
-        .select()
-        .from(contents)
-        .where(eq(contents.id, contentId))
-        .limit(1);
+      const content = await getContentByIdMongo(contentId);
 
       if (!content) {
         if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
@@ -4658,19 +4092,12 @@ router.post(
 
       // Compute streaming SHA-256 hash to prevent duplicate uploads for the same publication
       const sha256Hash = await computeFileSha256(req.file.path);
-      const [existingDup] = await db
-        .select()
-        .from(contentFiles)
-        .where(and(eq(contentFiles.contentId, contentId), eq(contentFiles.sha256Hash, sha256Hash)))
-        .limit(1);
+      const existingDup = await findContentFileBySha256Mongo(contentId, sha256Hash);
 
       if (existingDup) {
         fs.unlinkSync(req.file.path);
         if (req.body?.setAsCover === 'true') {
-          await db
-            .update(contents)
-            .set({ coverImageUrl: `/api/catalog/files/${existingDup.id}`, updatedAt: new Date() })
-            .where(eq(contents.id, contentId));
+          await updateContentCoverUrlMongo(contentId, `/api/catalog/files/${existingDup.id}`);
           invalidateCatalogCache();
         }
         return res.status(200).json({
@@ -4681,31 +4108,25 @@ router.post(
 
       const isPreview = req.body?.isPreview === 'true' || rule.fileType === 'cover';
 
-      const [savedFile] = await db
-        .insert(contentFiles)
-        .values({
-          contentId,
-          fileType: req.body?.setAsCover === 'true' ? 'cover' : rule.fileType,
-          originalName: req.file.originalname,
-          storagePath: req.file.filename,
-          storageProvider: 'local',
-          sha256Hash,
-          mimeType: req.file.mimetype,
-          sizeBytes: req.file.size,
-          isPreview,
-          scanStatus: 'clean',
-          scanDetails: 'Verified binary signature & archive check',
-        })
-        .returning();
+      const savedFile = await insertContentFileMongo({
+        contentId,
+        fileType: req.body?.setAsCover === 'true' ? 'cover' : rule.fileType,
+        originalName: req.file.originalname,
+        storagePath: req.file.filename,
+        storageProvider: 'local',
+        sha256Hash,
+        mimeType: req.file.mimetype,
+        sizeBytes: req.file.size,
+        isPreview,
+        scanStatus: 'clean',
+        scanDetails: 'Verified binary signature & archive check',
+      });
 
       // Non-blocking background thumbnail generation (480w WebP + AVIF)
       enqueueThumbnailGeneration(savedFile.id, req.file.filename, req.file.mimetype);
 
       if (req.body?.setAsCover === 'true') {
-        await db
-          .update(contents)
-          .set({ coverImageUrl: `/api/catalog/files/${savedFile.id}`, updatedAt: new Date() })
-          .where(eq(contents.id, contentId));
+        await updateContentCoverUrlMongo(contentId, `/api/catalog/files/${savedFile.id}`);
         invalidateCatalogCache();
       }
 
@@ -4717,6 +4138,9 @@ router.post(
         try {
           fs.unlinkSync(req.file.path);
         } catch {}
+      }
+      if (handleMongoContentRouteError(res, error, 'File upload failed.')) {
+        return;
       }
       console.error('File upload error:', error);
       return res.status(500).json({ error: 'File upload failed.' });
@@ -4748,11 +4172,7 @@ router.post(
         cleanupUploaded();
         return res.status(400).json({ error: 'Invalid content ID.' });
       }
-      const [content] = await db
-        .select()
-        .from(contents)
-        .where(eq(contents.id, contentId))
-        .limit(1);
+      const content = await getContentByIdMongo(contentId);
 
       if (!content) {
         cleanupUploaded();
@@ -4801,11 +4221,7 @@ router.post(
       for (const f of uploadedFiles) {
         const rule = ALLOWED_UPLOAD_MIMES[f.mimetype];
         const sha256Hash = await computeFileSha256(f.path);
-        const [existingDup] = await db
-          .select()
-          .from(contentFiles)
-          .where(and(eq(contentFiles.contentId, contentId), eq(contentFiles.sha256Hash, sha256Hash)))
-          .limit(1);
+        const existingDup = await findContentFileBySha256Mongo(contentId, sha256Hash);
 
         if (existingDup) {
           if (fs.existsSync(f.path)) fs.unlinkSync(f.path);
@@ -4816,22 +4232,19 @@ router.post(
           continue;
         }
 
-        const [savedFile] = await db
-          .insert(contentFiles)
-          .values({
-            contentId,
-            fileType: rule.fileType,
-            originalName: f.originalname,
-            storagePath: f.filename,
-            storageProvider: 'local',
-            sha256Hash,
-            mimeType: f.mimetype,
-            sizeBytes: f.size,
-            isPreview,
-            scanStatus: 'clean',
-            scanDetails: 'Verified binary signature & archive check',
-          })
-          .returning();
+        const savedFile = await insertContentFileMongo({
+          contentId,
+          fileType: rule.fileType,
+          originalName: f.originalname,
+          storagePath: f.filename,
+          storageProvider: 'local',
+          sha256Hash,
+          mimeType: f.mimetype,
+          sizeBytes: f.size,
+          isPreview,
+          scanStatus: 'clean',
+          scanDetails: 'Verified binary signature & archive check',
+        });
 
         enqueueThumbnailGeneration(savedFile.id, f.filename, f.mimetype);
         savedList.push(withCreatorFileAccessUrl(savedFile, req.user!.id));
@@ -4844,6 +4257,9 @@ router.post(
       });
     } catch (error) {
       cleanupUploaded();
+      if (handleMongoContentRouteError(res, error, 'Batch gallery upload failed.')) {
+        return;
+      }
       console.error('Batch file upload error:', error);
       return res.status(500).json({ error: 'Batch gallery upload failed.' });
     }
@@ -4892,48 +4308,40 @@ router.delete('/files/:fileId', requireAuth, requireCreator, async (req: AuthReq
   try {
     const fileId = parsePositiveInt(req.params.fileId);
     if (!fileId) return res.status(400).json({ error: 'Invalid file ID.' });
-    const [file] = await db
-      .select()
-      .from(contentFiles)
-      .where(eq(contentFiles.id, fileId))
-      .limit(1);
+    const file = await getContentFileByIdMongo(fileId);
     if (!file) return res.status(404).json({ error: 'File not found.' });
-
-    const [content] = await db
-      .select()
-      .from(contents)
-      .where(eq(contents.id, file.contentId))
-      .limit(1);
+    const content = await getContentByIdMongo(file.contentId);
     if (!content || (content.creatorId !== req.user!.id && req.user!.role !== 'admin')) {
       return res.status(403).json({ error: 'Unauthorized.' });
     }
     if (content.status === 'pending' && req.user!.role !== 'admin') {
       return res.status(403).json({ error: 'Cannot modify files while submission is Under Review.' });
     }
-
     if (file.storageProvider === 's3' && file.storageKey) {
-      const s3Res = await deleteS3ObjectIfUnreferenced(file.storageKey, sql`${contentFiles.id} <> ${fileId}`);
+      const s3Res = await deleteS3ObjectIfUnreferencedMongo(file.storageKey, { excludeFileId: fileId });
       if (!s3Res.deleted) {
         return res.status(502).json({
           error: 'Unable to remove file from cloud storage. Please try again.',
         });
       }
     } else if (file.storageProvider === 'local' && file.storagePath && file.storagePath !== 'external') {
-      const refRows = await db
-        .select({ value: count() })
-        .from(contentFiles)
-        .where(and(eq(contentFiles.storagePath, file.storagePath), sql`${contentFiles.id} <> ${fileId}`));
-      if (Number(refRows[0]?.value || 0) === 0) {
+      const refCount = await countOtherContentFileLocalRefsMongo(file.storagePath, {
+        excludeFileId: fileId,
+      });
+      if (refCount === 0) {
         const resolved = path.resolve(storageRoot, path.basename(file.storagePath));
         if (resolved.startsWith(storageRoot) && fs.existsSync(resolved)) {
           fs.unlinkSync(resolved);
         }
       }
     }
-    await db.delete(contentFiles).where(eq(contentFiles.id, fileId));
+    await deleteContentFileRecordMongo(fileId);
     invalidateCatalogCache();
     return res.json({ deleted: true });
   } catch (error) {
+    if (handleMongoContentRouteError(res, error, 'Unable to delete file.')) {
+      return;
+    }
     console.error('Delete file error:', error);
     return res.status(500).json({ error: 'Unable to delete file.' });
   }
@@ -4942,7 +4350,8 @@ router.delete('/files/:fileId', requireAuth, requireCreator, async (req: AuthReq
 // PUT /api/creator/payout-details
 router.put('/payout-details', requireAuth, requireCreator, async (req: AuthRequest, res) => {
   try {
-    const payoutMethod = req.body?.payoutMethod === 'bank_transfer' ? 'bank_transfer' : 'upi';
+    const payoutMethod: 'upi' | 'bank_transfer' =
+      req.body?.payoutMethod === 'bank_transfer' ? 'bank_transfer' : 'upi';
     const upiId = String(req.body?.upiId || '').trim();
     const accountHolder = String(req.body?.accountHolder || '').trim();
     const accountNumber = String(req.body?.accountNumber || '').trim();
@@ -4952,8 +4361,13 @@ router.put('/payout-details', requireAuth, requireCreator, async (req: AuthReque
     if (payoutMethod === 'upi' && !upiId.includes('@')) {
       return res.status(400).json({ error: 'Please provide a valid UPI ID (e.g., name@upi).' });
     }
-    if (payoutMethod === 'bank_transfer' && (!accountHolder || accountNumber.length < 8 || ifscCode.length < 8)) {
-      return res.status(400).json({ error: 'Please provide valid bank account holder, number, and IFSC code.' });
+    if (
+      payoutMethod === 'bank_transfer' &&
+      (!accountHolder || accountNumber.length < 8 || ifscCode.length < 8)
+    ) {
+      return res.status(400).json({
+        error: 'Please provide valid bank account holder, number, and IFSC code.',
+      });
     }
 
     const payoutDetails =
@@ -4961,13 +4375,31 @@ router.put('/payout-details', requireAuth, requireCreator, async (req: AuthReque
         ? { upiId }
         : { accountHolder, accountNumber, ifscCode, bankName };
 
-    await db
-      .update(creatorProfiles)
-      .set({ payoutMethod, payoutDetails, updatedAt: new Date() })
-      .where(eq(creatorProfiles.userId, req.user!.id));
-
-    return res.json({ message: 'Payout details updated.', payoutMethod, payoutDetails });
+    const updated = await updateCreatorPayoutDetailsMongo({
+      userId: req.user!.id,
+      payoutMethod,
+      payoutDetails,
+    });
+    if (!updated) {
+      return res.status(404).json({ error: 'Creator profile not found.' });
+    }
+    return res.json({
+      message: 'Payout details updated.',
+      payoutMethod: updated.payoutMethod,
+      payoutDetails: updated.payoutDetails,
+    });
   } catch (error) {
+    const httpErr = error as { httpStatus?: number; message?: string };
+    if (httpErr?.httpStatus === 400) {
+      return res.status(400).json({ error: httpErr.message });
+    }
+    if (isMongoAuthUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Creator profile database is temporarily unavailable. Please retry.',
+        code: 'DB_BACKEND_UNAVAILABLE',
+        retryable: true,
+      });
+    }
     console.error('Payout details error:', error);
     return res.status(500).json({ error: 'Unable to update payout details.' });
   }
@@ -4978,7 +4410,6 @@ router.post('/withdrawals', requireAuth, requireCreator, async (req: AuthRequest
   try {
     const creatorId = req.user!.id;
     const requestedAmount = Number(req.body?.amountInr);
-
     const settingsMap = await getCachedAdminSettingsMap();
     const minWithdrawal = Number(settingsMap.min_withdrawal_inr || 100);
 
@@ -4988,11 +4419,7 @@ router.post('/withdrawals', requireAuth, requireCreator, async (req: AuthRequest
       });
     }
 
-    const [profile] = await db
-      .select()
-      .from(creatorProfiles)
-      .where(eq(creatorProfiles.userId, creatorId))
-      .limit(1);
+    const profile = await getCreatorProfileByUserIdMongo(creatorId);
 
     const payoutMethod = req.body?.payoutMethod || profile?.payoutMethod || 'upi';
     const payoutDetails = req.body?.payoutDetails || profile?.payoutDetails || {};
@@ -5006,77 +4433,41 @@ router.post('/withdrawals', requireAuth, requireCreator, async (req: AuthRequest
       });
     }
 
-    const result = await db.transaction(async (tx) => {
-      // Lock creator wallet row with FOR UPDATE to prevent concurrent double-withdrawal races
-      const [wallet] = await tx
-        .select()
-        .from(creatorWallets)
-        .where(eq(creatorWallets.creatorId, creatorId))
-        .for('update')
-        .limit(1);
+    const adminUserIds = (
+      await getMongoCollection<{ id: number }>(MONGO_COLLECTIONS.users)
+        .find({ role: 'admin' }, { projection: { _id: 0, id: 1 } })
+        .toArray()
+    ).map((a) => a.id);
 
-      const available = Number(wallet?.availableBalanceInr || 0);
-      if (!wallet || available < requestedAmount) {
-        throw new Error(`Insufficient available balance (₹${available.toFixed(2)}).`);
-      }
-
-      const nextAvailable = (available - requestedAmount).toFixed(2);
-      const nextPending = (Number(wallet.pendingEarningsInr) + requestedAmount).toFixed(2);
-
-      await tx
-        .update(creatorWallets)
-        .set({
-          availableBalanceInr: nextAvailable,
-          pendingEarningsInr: nextPending,
-          updatedAt: new Date(),
-        })
-        .where(eq(creatorWallets.creatorId, creatorId));
-
-      const [withdrawal] = await tx
-        .insert(withdrawals)
-        .values({
-          creatorId,
-          amountInr: requestedAmount.toFixed(2),
-          payoutMethod,
-          payoutDetails,
-          status: 'pending',
-        })
-        .returning();
-
-      await tx.insert(transactions).values({
-        creatorId,
-        withdrawalId: withdrawal.id,
-        type: 'withdrawal',
-        amountInr: requestedAmount.toFixed(2),
-        direction: 'debit',
-        description: `Withdrawal request #${withdrawal.id} via ${payoutMethod.toUpperCase()} (pending review)`,
-        status: 'pending',
-      });
-
-      const admins = await tx
-        .select({ id: users.id })
-        .from(users)
-        .where(eq(users.role, 'admin'));
-      if (admins.length > 0) {
-        await tx.insert(notifications).values(
-          admins.map((a) => ({
-            userId: a.id,
-            type: 'withdrawal_request',
-            title: 'New creator withdrawal request',
-            message: `${req.user!.name} requested ₹${requestedAmount.toFixed(2)} via ${payoutMethod.toUpperCase()}.`,
-            link: '#/admin/withdrawals',
-          }))
-        );
-      }
-
-      return withdrawal;
+    const { withdrawal, sideEffectsPending } = await requestWithdrawalMongo({
+      creatorId,
+      amountPaise: inrToPaise(requestedAmount),
+      payoutMethod,
+      payoutDetails,
+      creatorName: req.user!.name,
+      adminUserIds,
+      communityAligned: true,
     });
 
     return res.status(201).json({
-      withdrawal: result,
+      withdrawal: toWithdrawalApiDto(withdrawal),
       message: 'Withdrawal request submitted for administrator verification.',
+      ...(sideEffectsPending ? { sideEffectsPending: true } : {}),
     });
   } catch (error: unknown) {
+    if (isMongoFinanceUnavailableError(error) || isMongoAuthUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Finance database is temporarily unavailable. Please retry.',
+        code: 'DB_BACKEND_UNAVAILABLE',
+        retryable: true,
+      });
+    }
+    if (error instanceof FinanceConflictError) {
+      return res.status(409).json({ error: error.message, code: error.code });
+    }
+    if (error instanceof FinanceValidationError) {
+      return res.status(400).json({ error: error.message, code: error.code });
+    }
     const msg = error instanceof Error ? error.message : 'Unable to submit withdrawal request.';
     if (msg.startsWith('Insufficient')) {
       return res.status(400).json({ error: msg });

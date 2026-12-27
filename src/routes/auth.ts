@@ -1,32 +1,60 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { Router, type Response } from 'express';
-import { and, count, desc, eq, gt, isNull, lt, ne, or, sql } from 'drizzle-orm';
-import { db } from '../db/index.ts';
 import {
-  auditLogs,
-  authTokens,
-  contentFiles,
-  contents,
-  creatorProfiles,
-  creatorWallets,
-  deletedAccountLogs,
-  notifications,
-  passwordResetTokens,
-  pendingSignups,
-  purchases,
-  userActivitySessions,
-  userDailyVisits,
-  userProfiles,
-  users,
-} from '../db/schema.ts';
+  isMongoMonitoringUnavailableError,
+  recordUserActivityHeartbeatMongo,
+} from '../db/mongo/repositories/monitoring.ts';
+import { countUnreadNotificationsMongo } from '../db/mongo/repositories/community.ts';
 import {
-  generateUnique10DigitUid,
-  getIstCalendarDate,
+  ensureCreatorWalletMongo,
+  getCreatorWalletMongo,
+  getUserPurchasedContentIdsMongo,
+  toWalletApiDto,
+} from '../db/mongo/repositories/finance.ts';
+import { MongoConfigError } from '../db/mongo/config.ts';
+import {
+  bootstrapAdminAccountMongo,
+  checkAndMarkSupersededMidFlightMongo,
+  consumeEmailVerificationTokenMongo,
+  consumePasswordResetTokenMongo,
+  countRecentPasswordResetRequestsMongo,
+  createEmailVerificationTokenMongo,
+  createPasswordResetTokenMongo,
+  deletePasswordResetTokenByIdMongo,
+  deletePendingSignupByIdMongo,
+  ensureUserProfileExistsMongo,
+  ensureUserPublicUidMongo,
+  findLatestDeletedAccountLogByEmailMongo,
+  findPendingSignupByTokenMongo,
+  findUserByEmailMongo,
+  findUserByIdMongo,
+  findUserByLoginIdentifierMongo,
+  getAuthEnvelopePartsMongo,
+  initiateSignupOtpMongo,
+  invalidatePendingSignupMongo,
+  isMongoAuthUnavailableError,
+  isPendingSignupSupersededMongo,
+  markPendingSignupExpiredMongo,
+  purgeExpiredPasswordResetTokensMongo,
+  purgeExpiredPendingSignupsMongo,
+  recordFailedOtpAttemptMongo,
+  resendOtpUpdateMongo,
+  rotateUserPasswordMongo,
+  validatePasswordResetTokenMongo,
+  verifyOtpAndCreateUserMongo,
+} from '../db/mongo/repositories/auth.ts';
+import {
+  activateCreatorProfileMongo,
+  getUserAvatarMetaMongo,
+  isAvatarObjectReferencedElsewhereMongo,
+  updateUserAndProfilesMongo,
+  updateUserAvatarReferenceMongo,
+} from '../db/mongo/repositories/users.ts';
+import {
   isUsernameTaken,
   validateUsername,
 } from '../lib/identity.ts';
-import { LruCache } from '../lib/dsa.ts';
 import {
   createSessionToken,
   generateNumericOtp,
@@ -46,6 +74,7 @@ import {
   autoUnblockIfExpired,
   buildBlockedPayload,
   invalidateUserAuthCache,
+  isAuthDbUnavailableError,
   isOwnerAdminEmail,
   isSuperAdminEmail,
   optionalAuth,
@@ -131,17 +160,7 @@ async function isAvatarObjectReferencedElsewhere(
   rawAvatarValue: string,
   objectKey: string
 ): Promise<boolean> {
-  const [otherUserRefs, contentFileRefs] = await Promise.all([
-    db
-      .select({ value: count() })
-      .from(users)
-      .where(and(eq(users.avatarUrl, rawAvatarValue), ne(users.id, ownerUserId))),
-    db
-      .select({ value: count() })
-      .from(contentFiles)
-      .where(eq(contentFiles.storageKey, objectKey)),
-  ]);
-  return Number(otherUserRefs[0]?.value || 0) > 0 || Number(contentFileRefs[0]?.value || 0) > 0;
+  return isAvatarObjectReferencedElsewhereMongo(ownerUserId, rawAvatarValue, objectKey);
 }
 
 function formatEmailDeliveryFailureMessage(fallbackMsg: string): string {
@@ -161,38 +180,30 @@ function formatEmailDeliveryFailureMessage(fallbackMsg: string): string {
   return fallbackMsg;
 }
 
-async function buildUserEnvelope(userId: number) {
-  const [userRows, profileRows, creatorProfileRows, walletRows, unreadRows, purchaseRows] = await Promise.all([
-    db.select().from(users).where(eq(users.id, userId)).limit(1),
-    db.select().from(userProfiles).where(eq(userProfiles.userId, userId)).limit(1),
-    db.select().from(creatorProfiles).where(eq(creatorProfiles.userId, userId)).limit(1),
-    db.select().from(creatorWallets).where(eq(creatorWallets.creatorId, userId)).limit(1),
-    db
-      .select({ value: count() })
-      .from(notifications)
-      .where(and(eq(notifications.userId, userId), eq(notifications.isRead, false))),
-    db
-      .select({ contentId: purchases.contentId })
-      .from(purchases)
-      .where(and(eq(purchases.userId, userId), eq(purchases.status, 'active'))),
-  ]);
+function handleMongoUnavailable(res: Response, error: unknown): boolean {
+  if (isMongoAuthUnavailableError(error) || isAuthDbUnavailableError(error)) {
+    res.status(503).json({ error: 'Authentication service temporarily unavailable. Please try again.' });
+    return true;
+  }
+  return false;
+}
 
-  const user = userRows[0];
+async function buildUserEnvelope(userId: number) {
+  const parts = await getAuthEnvelopePartsMongo(userId);
+  const user = parts.user;
   if (!user) return null;
-  const profile = profileRows[0];
-  const creatorProfile = creatorProfileRows[0];
-  const wallet = walletRows[0];
-  const unreadRow = unreadRows[0];
 
   let publicUid = user.publicUid;
   if (!publicUid) {
-    publicUid = await generateUnique10DigitUid();
-    await db
-      .update(users)
-      .set({ publicUid, updatedAt: new Date() })
-      .where(eq(users.id, user.id));
+    publicUid = await ensureUserPublicUidMongo(user.id);
     invalidateUserAuthCache(user.id, user.email);
   }
+
+  const [unreadNotifications, mongoWallet, mongoPurchasedIds] = await Promise.all([
+    countUnreadNotificationsMongo(user.id),
+    getCreatorWalletMongo(user.id),
+    getUserPurchasedContentIdsMongo(user.id),
+  ]);
 
   return {
     id: user.id,
@@ -210,11 +221,11 @@ async function buildUserEnvelope(userId: number) {
     avatarStorageConfigured: isObjectStorageConfigured(),
     bio: user.bio,
     createdAt: user.createdAt,
-    profile: profile || null,
-    creatorProfile: creatorProfile || null,
-    wallet: wallet || null,
-    purchasedContentIds: purchaseRows.map((p) => Number(p.contentId)),
-    unreadNotifications: Number(unreadRow?.value || 0),
+    profile: parts.profile || null,
+    creatorProfile: parts.creatorProfile || null,
+    wallet: mongoWallet ? toWalletApiDto(mongoWallet) : null,
+    purchasedContentIds: mongoPurchasedIds,
+    unreadNotifications,
     canBootstrapAdmin: user.role !== 'admin' && isSuperAdminEmail(user.email),
   };
 }
@@ -248,6 +259,7 @@ router.get('/check-username', optionalAuth, async (req: AuthRequest, res) => {
         : `@${check.normalized} is available!`,
     });
   } catch (error) {
+    if (handleMongoUnavailable(res, error)) return;
     console.error('Check username error:', error);
     return res.status(500).json({ error: 'Unable to check Unique ID right now.' });
   }
@@ -258,50 +270,13 @@ const OTP_MAX_ATTEMPTS = 5;
 const OTP_MAX_RESENDS = 5;
 
 export async function purgeExpiredPendingSignups(): Promise<void> {
-  const now = new Date();
-  const abandonedCutoff = new Date(Date.now() - 60 * 60 * 1000); // 1 hour
-  const verifiedCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000); // 24 hours
-
-  // Mark freshly expired pending sessions as expired so resend checks stay clean
-  await db
-    .update(pendingSignups)
-    .set({ status: 'expired', updatedAt: now })
-    .where(and(eq(pendingSignups.status, 'pending'), lt(pendingSignups.otpExpiresAt, now)));
-
-  // Delete stale unverified/superseded rows (> 1h old) and old verified audit rows (> 24h old)
-  await db
-    .delete(pendingSignups)
-    .where(
-      or(
-        and(eq(pendingSignups.status, 'verified'), lt(pendingSignups.verifiedAt, verifiedCutoff)),
-        and(
-          or(
-            eq(pendingSignups.status, 'expired'),
-            eq(pendingSignups.status, 'locked'),
-            eq(pendingSignups.status, 'pending'),
-            eq(pendingSignups.status, 'superseded')
-          ),
-          or(
-            lt(pendingSignups.otpExpiresAt, abandonedCutoff),
-            lt(pendingSignups.updatedAt, abandonedCutoff)
-          )
-        )
-      )
-    );
+  await purgeExpiredPendingSignupsMongo();
 }
 
 const PASSWORD_RESET_TTL_MS = 15 * 60 * 1000; // 15 minutes
 
 export async function purgeExpiredPasswordResetTokens(): Promise<void> {
-  const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000); // retain 24h audit window then prune
-  await db
-    .delete(passwordResetTokens)
-    .where(
-      or(
-        lt(passwordResetTokens.expiresAt, cutoff),
-        lt(passwordResetTokens.usedAt, cutoff)
-      )
-    );
+  await purgeExpiredPasswordResetTokensMongo();
 }
 
 async function isPendingSignupSuperseded(pending: {
@@ -310,17 +285,7 @@ async function isPendingSignupSuperseded(pending: {
   attemptVersion: number;
 }): Promise<boolean> {
   if (pending.status === 'superseded') return true;
-  const [newer] = await db
-    .select({ id: pendingSignups.id })
-    .from(pendingSignups)
-    .where(
-      and(
-        eq(pendingSignups.email, pending.email),
-        gt(pendingSignups.attemptVersion, pending.attemptVersion)
-      )
-    )
-    .limit(1);
-  return Boolean(newer);
+  return isPendingSignupSupersededMongo(pending);
 }
 
 // POST /api/auth/signup/invalidate — Immediately invalidates pending OTP attempt when user edits signup details
@@ -333,25 +298,10 @@ router.post('/signup/invalidate', async (req, res) => {
       return res.json({ ok: true, invalidated: false });
     }
 
-    const now = new Date();
-    const matchCond =
-      pendingToken && clientAttemptId
-        ? or(
-            eq(pendingSignups.pendingToken, pendingToken),
-            eq(pendingSignups.clientAttemptId, clientAttemptId)
-          )
-        : pendingToken
-        ? eq(pendingSignups.pendingToken, pendingToken)
-        : eq(pendingSignups.clientAttemptId, clientAttemptId);
-
-    const updated = await db
-      .update(pendingSignups)
-      .set({ status: 'superseded', updatedAt: now })
-      .where(and(eq(pendingSignups.status, 'pending'), matchCond))
-      .returning({ id: pendingSignups.id });
-
-    return res.json({ ok: true, invalidated: updated.length > 0 });
+    const invalidated = await invalidatePendingSignupMongo({ pendingToken, clientAttemptId });
+    return res.json({ ok: true, invalidated });
   } catch (error) {
+    if (handleMongoUnavailable(res, error)) return;
     console.error('Signup invalidate error:', (error as Error).message);
     return res.status(500).json({ error: 'Unable to reset previous signup attempt.' });
   }
@@ -410,11 +360,7 @@ router.post('/signup/initiate', async (req, res) => {
       finalUsername = uCheck.normalized;
     }
 
-    const [existingUser] = await db
-      .select({ id: users.id })
-      .from(users)
-      .where(eq(users.email, email))
-      .limit(1);
+    const existingUser = await findUserByEmailMongo(email);
     if (existingUser) {
       return res.status(409).json({
         error: 'An account with this email is already registered. Please sign in instead.',
@@ -429,112 +375,37 @@ router.post('/signup/initiate', async (req, res) => {
       });
     }
 
-    // Compute scrypt hash BEFORE opening the transaction/advisory lock so DB connections are never held during CPU hashing
+    // Compute scrypt hash BEFORE opening the transaction so DB connections are never held during CPU hashing
     const pendingToken = generateRandomToken(24);
     const otpCode = generateNumericOtp(4);
     const otpHash = hashOtpCode(pendingToken, otpCode);
     const passwordHash = await hashPasswordAsync(password);
     const role = isOwnerAdminEmail(email) ? 'admin' : registerAsCreator ? 'creator' : 'user';
     const otpExpiresAt = new Date(Date.now() + OTP_TTL_MS);
-    const fifteenMinsAgo = new Date(Date.now() - 15 * 60 * 1000);
+
+    const profilePayload = {
+      state: state || null,
+      country: country || null,
+      occupationRole: occupationRole || null,
+      gender: gender || null,
+      dateOfBirth: dateOfBirth || null,
+      bio: bio || null,
+    };
 
     // Atomically lock per-email signup sequence, supersede prior attempts, and mint the newest attemptVersion
-    const txResult = await db.transaction(async (tx) => {
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`signup:${email}`}))`);
-
-      const [recentCountRow] = await tx
-        .select({ value: count() })
-        .from(pendingSignups)
-        .where(and(eq(pendingSignups.email, email), gt(pendingSignups.createdAt, fifteenMinsAgo)));
-
-      if (Number(recentCountRow?.value || 0) >= 5) {
-        return {
-          status: 429 as const,
-          error: 'Too many OTP requests for this email. Please wait 15 minutes and try again.',
-        };
-      }
-
-      const [latestPending] = await tx
-        .select()
-        .from(pendingSignups)
-        .where(and(eq(pendingSignups.email, email), eq(pendingSignups.status, 'pending')))
-        .orderBy(desc(pendingSignups.attemptVersion))
-        .limit(1);
-
-      const detailsChanged = Boolean(
-        previousPendingToken ||
-          (latestPending &&
-            (latestPending.name !== name ||
-              (latestPending.clientAttemptId && latestPending.clientAttemptId !== clientAttemptId)))
-      );
-
-      if (
-        latestPending &&
-        !detailsChanged &&
-        Date.now() - new Date(latestPending.lastSentAt).getTime() < 15 * 1000
-      ) {
-        return {
-          status: 429 as const,
-          error: 'An OTP was just sent to this email. Please check your inbox or wait a moment.',
-        };
-      }
-
-      const now = new Date();
-      // Immediately supersede any active pending attempts for this email or explicit previousPendingToken
-      await tx
-        .update(pendingSignups)
-        .set({ status: 'superseded', updatedAt: now })
-        .where(
-          and(
-            eq(pendingSignups.status, 'pending'),
-            previousPendingToken
-              ? or(
-                  eq(pendingSignups.email, email),
-                  eq(pendingSignups.pendingToken, previousPendingToken)
-                )
-              : eq(pendingSignups.email, email)
-          )
-        );
-
-      const [maxVerRow] = await tx
-        .select({
-          maxVer: sql<number>`COALESCE(MAX(${pendingSignups.attemptVersion}), 0)::int`,
-        })
-        .from(pendingSignups)
-        .where(eq(pendingSignups.email, email));
-
-      const attemptVersion = Number(maxVerRow?.maxVer || 0) + 1;
-
-      const [createdPending] = await tx
-        .insert(pendingSignups)
-        .values({
-          pendingToken,
-          clientAttemptId,
-          attemptVersion,
-          email,
-          username: finalUsername,
-          name,
-          passwordHash,
-          role,
-          profilePayload: {
-            state: state || null,
-            country: country || null,
-            occupationRole: occupationRole || null,
-            gender: gender || null,
-            dateOfBirth: dateOfBirth || null,
-            bio: bio || null,
-          },
-          otpHash,
-          otpExpiresAt,
-          attemptsCount: 0,
-          resendCount: 0,
-          lastSentAt: now,
-          status: 'pending',
-          ipAddress: req.ip || null,
-        })
-        .returning();
-
-      return { status: 201 as const, createdPending };
+    const txResult = await initiateSignupOtpMongo({
+      pendingToken,
+      clientAttemptId,
+      previousPendingToken: previousPendingToken || undefined,
+      email,
+      username: finalUsername,
+      name,
+      passwordHash,
+      role,
+      profilePayload,
+      otpHash,
+      otpExpiresAt,
+      ipAddress: req.ip || null,
     });
 
     if (txResult.status !== 201) {
@@ -551,7 +422,7 @@ router.post('/signup/initiate', async (req, res) => {
     });
 
     if (!emailResult.sent) {
-      await db.delete(pendingSignups).where(eq(pendingSignups.id, createdPending.id));
+      await deletePendingSignupByIdMongo(createdPending.id);
       return res.status(503).json({
         error: formatEmailDeliveryFailureMessage(
           'Unable to send verification OTP email right now. Please check your email server configuration and try again.'
@@ -562,32 +433,13 @@ router.post('/signup/initiate', async (req, res) => {
     }
 
     // Re-check whether the user changed details or invalidated this attempt while SMTP delivery was in flight
-    const [[freshRow], [maxVerAfter]] = await Promise.all([
-      db
-        .select({ status: pendingSignups.status, attemptVersion: pendingSignups.attemptVersion })
-        .from(pendingSignups)
-        .where(eq(pendingSignups.id, createdPending.id))
-        .limit(1),
-      db
-        .select({
-          maxVer: sql<number>`COALESCE(MAX(${pendingSignups.attemptVersion}), 0)::int`,
-        })
-        .from(pendingSignups)
-        .where(eq(pendingSignups.email, email)),
-    ]);
-
-    const supersededMidFlight =
-      !freshRow ||
-      freshRow.status !== 'pending' ||
-      Number(maxVerAfter?.maxVer || 0) > createdPending.attemptVersion;
+    const supersededMidFlight = await checkAndMarkSupersededMidFlightMongo(
+      createdPending.id,
+      email,
+      createdPending.attemptVersion
+    );
 
     if (supersededMidFlight) {
-      if (freshRow && freshRow.status === 'pending') {
-        await db
-          .update(pendingSignups)
-          .set({ status: 'superseded', updatedAt: new Date() })
-          .where(eq(pendingSignups.id, createdPending.id));
-      }
       return res.status(409).json({
         superseded: true,
         error: 'Your signup details have changed. Please request a new OTP.',
@@ -608,6 +460,7 @@ router.post('/signup/initiate', async (req, res) => {
       message: 'We have sent a 4-digit OTP to your email address.',
     });
   } catch (error) {
+    if (handleMongoUnavailable(res, error)) return;
     console.error('Signup initiate error:', (error as Error).message);
     return res.status(500).json({ error: 'Unable to start verification. Please try again.' });
   }
@@ -621,11 +474,7 @@ router.get('/otp/status', async (req, res) => {
       return res.status(400).json({ error: 'Verification token is required.' });
     }
 
-    const [pending] = await db
-      .select()
-      .from(pendingSignups)
-      .where(eq(pendingSignups.pendingToken, pendingToken))
-      .limit(1);
+    const pending = await findPendingSignupByTokenMongo(pendingToken);
 
     if (!pending) {
       return res.status(404).json({ error: 'Verification session not found or expired.' });
@@ -672,6 +521,7 @@ router.get('/otp/status', async (req, res) => {
       maxResends: OTP_MAX_RESENDS,
     });
   } catch (error) {
+    if (handleMongoUnavailable(res, error)) return;
     console.error('OTP status error:', (error as Error).message);
     return res.status(500).json({ error: 'Unable to check verification status.' });
   }
@@ -690,11 +540,7 @@ router.post('/otp/verify', async (req, res) => {
       return res.status(400).json({ error: 'Please enter a valid 4-digit numeric OTP.' });
     }
 
-    const [pending] = await db
-      .select()
-      .from(pendingSignups)
-      .where(eq(pendingSignups.pendingToken, pendingToken))
-      .limit(1);
+    const pending = await findPendingSignupByTokenMongo(pendingToken);
 
     if (!pending) {
       return res.status(404).json({ error: 'Verification session not found or expired. Please sign up again.' });
@@ -725,10 +571,7 @@ router.post('/otp/verify', async (req, res) => {
 
     if (Date.now() > new Date(pending.otpExpiresAt).getTime() || pending.status === 'expired') {
       if (pending.status === 'pending') {
-        await db
-          .update(pendingSignups)
-          .set({ status: 'expired', updatedAt: new Date() })
-          .where(and(eq(pendingSignups.id, pending.id), eq(pendingSignups.status, 'pending')));
+        await markPendingSignupExpiredMongo(pending.id);
       }
       return res.status(400).json({
         error: 'OTP has expired after 2 minutes. Please click Resend OTP for a new code.',
@@ -739,19 +582,12 @@ router.post('/otp/verify', async (req, res) => {
 
     const otpMatches = verifyOtpHash(pending.pendingToken, otp, pending.otpHash);
     if (!otpMatches) {
-      const [updated] = await db
-        .update(pendingSignups)
-        .set({
-          attemptsCount: sql`${pendingSignups.attemptsCount} + 1`,
-          status: sql`CASE WHEN ${pendingSignups.attemptsCount} + 1 >= ${OTP_MAX_ATTEMPTS} THEN 'locked' ELSE 'pending' END`,
-          updatedAt: new Date(),
-        })
-        .where(and(eq(pendingSignups.id, pending.id), eq(pendingSignups.status, 'pending')))
-        .returning({ attemptsCount: pendingSignups.attemptsCount, status: pendingSignups.status });
+      const resUpdate = await recordFailedOtpAttemptMongo(pending.id, pending.attemptsCount);
+      const nextAttempts = resUpdate.attemptsCount;
+      const nextStatus = resUpdate.status;
 
-      const nextAttempts = updated?.attemptsCount ?? pending.attemptsCount + 1;
       const attemptsRemaining = Math.max(0, OTP_MAX_ATTEMPTS - nextAttempts);
-      const locked = nextAttempts >= OTP_MAX_ATTEMPTS || updated?.status === 'locked';
+      const locked = nextAttempts >= OTP_MAX_ATTEMPTS || nextStatus === 'locked';
 
       return res.status(locked ? 429 : 400).json({
         error: locked
@@ -763,137 +599,12 @@ router.post('/otp/verify', async (req, res) => {
     }
 
     // OTP verified — lock per-email signup sequence, ensure latest attempt, and atomically create user
-    const createdUserId = await db.transaction(async (tx) => {
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`signup:${pending.email}`}))`);
-      const now = new Date();
-
-      const [newerAttempt] = await tx
-        .select({ id: pendingSignups.id })
-        .from(pendingSignups)
-        .where(
-          and(
-            eq(pendingSignups.email, pending.email),
-            gt(pendingSignups.attemptVersion, pending.attemptVersion)
-          )
-        )
-        .limit(1);
-
-      if (newerAttempt) {
-        await tx
-          .update(pendingSignups)
-          .set({ status: 'superseded', updatedAt: now })
-          .where(eq(pendingSignups.id, pending.id));
-        throw Object.assign(
-          new Error('Your signup details have changed. This OTP is no longer valid — please request a new OTP.'),
-          { httpStatus: 409, superseded: true }
-        );
-      }
-
-      const [claimed] = await tx
-        .update(pendingSignups)
-        .set({ status: 'verified', verifiedAt: now, updatedAt: now })
-        .where(
-          and(
-            eq(pendingSignups.id, pending.id),
-            eq(pendingSignups.status, 'pending'),
-            gt(pendingSignups.otpExpiresAt, now)
-          )
-        )
-        .returning();
-
-      if (!claimed) {
-        throw Object.assign(new Error('Verification session already processed, superseded, or expired.'), {
-          httpStatus: 409,
-        });
-      }
-
-      const [existingEmailUser] = await tx
-        .select({ id: users.id })
-        .from(users)
-        .where(eq(users.email, claimed.email))
-        .limit(1);
-
-      if (existingEmailUser) {
-        throw Object.assign(new Error('An account with this email already exists. Please sign in.'), {
-          httpStatus: 409,
-        });
-      }
-
-      if (claimed.username && (await isUsernameTaken(claimed.username))) {
-        throw Object.assign(
-          new Error('This username was claimed by another user. Please sign up with a different username.'),
-          { httpStatus: 409 }
-        );
-      }
-
-      const uid = `local-${generateRandomToken(12)}`;
-      const publicUid = await generateUnique10DigitUid();
-      const payload = claimed.profilePayload || {};
-
-      const [created] = await tx
-        .insert(users)
-        .values({
-          uid,
-          publicUid,
-          username: claimed.username || null,
-          email: claimed.email,
-          name: claimed.name,
-          bio: payload.bio || null,
-          passwordHash: claimed.passwordHash,
-          role: claimed.role,
-          status: 'active',
-          emailVerified: true,
-        })
-        .returning();
-
-      const profileCompleted = Boolean(
-        claimed.username && (payload.state || payload.country || payload.occupationRole)
-      );
-      const combinedLocation = [payload.state, payload.country].filter(Boolean).join(', ');
-
-      await tx
-        .insert(userProfiles)
-        .values({
-          userId: created.id,
-          state: payload.state || null,
-          country: payload.country || null,
-          location: combinedLocation || null,
-          occupationRole: payload.occupationRole || null,
-          headline: payload.occupationRole || null,
-          gender: payload.gender || null,
-          dateOfBirth: payload.dateOfBirth || null,
-          profileCompleted,
-        })
-        .onConflictDoNothing();
-
-      if (claimed.role === 'creator' || claimed.role === 'admin') {
-        await tx
-          .insert(creatorProfiles)
-          .values({
-            userId: created.id,
-            displayName: claimed.name,
-            acceptedCreatorAgreement: true,
-            agreementAcceptedAt: now,
-          })
-          .onConflictDoNothing();
-        await tx
-          .insert(creatorWallets)
-          .values({ creatorId: created.id })
-          .onConflictDoNothing();
-      }
-
-      await tx.insert(notifications).values({
-        userId: created.id,
-        type: 'welcome',
-        title: 'Welcome to ScholarPress',
-        message: 'Email verified successfully. Your ScholarPress account is now active.',
-        link: '#/dashboard',
-      });
-
-      return created.id;
-    });
-
-    const [createdUser] = await db.select().from(users).where(eq(users.id, createdUserId)).limit(1);
+    const createdUser = await verifyOtpAndCreateUserMongo(
+      pending as Parameters<typeof verifyOtpAndCreateUserMongo>[0]
+    );
+    if (createdUser.role === 'creator' || createdUser.role === 'admin') {
+      await ensureCreatorWalletMongo(createdUser.id);
+    }
     const token = createSessionToken({
       uid: createdUser.uid,
       userId: createdUser.id,
@@ -916,9 +627,10 @@ router.post('/otp/verify', async (req, res) => {
         ...(errObj.superseded ? { superseded: true, invalidated: true } : {}),
       });
     }
-    if (errObj?.code === '23505') {
+    if (errObj?.code === '11000' || (error instanceof MongoConfigError && error.category === 'DUPLICATE_KEY')) {
       return res.status(409).json({ error: 'An account with this email already exists.' });
     }
+    if (handleMongoUnavailable(res, error)) return;
     console.error('OTP verify error:', (error as Error).message);
     return res.status(500).json({ error: 'Unable to verify OTP right now. Please try again.' });
   }
@@ -932,11 +644,7 @@ router.post('/otp/resend', async (req, res) => {
       return res.status(400).json({ error: 'Verification session token is required.' });
     }
 
-    const [pending] = await db
-      .select()
-      .from(pendingSignups)
-      .where(eq(pendingSignups.pendingToken, pendingToken))
-      .limit(1);
+    const pending = await findPendingSignupByTokenMongo(pendingToken);
 
     if (!pending) {
       return res.status(404).json({ error: 'Verification session not found. Please sign up again.' });
@@ -969,11 +677,7 @@ router.post('/otp/resend', async (req, res) => {
       });
     }
 
-    const [existingEmailUser] = await db
-      .select({ id: users.id })
-      .from(users)
-      .where(eq(users.email, pending.email))
-      .limit(1);
+    const existingEmailUser = await findUserByEmailMongo(pending.email);
     if (existingEmailUser) {
       return res.status(409).json({
         error: 'An account with this email already exists. Please sign in.',
@@ -1009,30 +713,13 @@ router.post('/otp/resend', async (req, res) => {
       });
     }
 
-    const [updated] = await db
-      .update(pendingSignups)
-      .set({
-        otpHash: newOtpHash,
-        otpExpiresAt: newExpiresAt,
-        attemptsCount: 0,
-        resendCount: pending.resendCount + 1,
-        lastSentAt: new Date(),
-        status: 'pending',
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(pendingSignups.id, pending.id),
-          or(
-            eq(pendingSignups.status, 'pending'),
-            eq(pendingSignups.status, 'expired'),
-            eq(pendingSignups.status, 'locked')
-          )
-        )
-      )
-      .returning({ id: pendingSignups.id });
+    const updatedOk = await resendOtpUpdateMongo({
+      id: pending.id,
+      otpHash: newOtpHash,
+      otpExpiresAt: newExpiresAt,
+    });
 
-    if (!updated) {
+    if (!updatedOk) {
       return res.status(409).json({
         superseded: true,
         invalidated: true,
@@ -1050,6 +737,7 @@ router.post('/otp/resend', async (req, res) => {
       message: 'A new 4-digit OTP has been sent to your email.',
     });
   } catch (error) {
+    if (handleMongoUnavailable(res, error)) return;
     console.error('OTP resend error:', (error as Error).message);
     return res.status(500).json({ error: 'Unable to resend OTP right now.' });
   }
@@ -1068,36 +756,16 @@ router.post('/login', async (req, res) => {
   try {
     const rawIdentifier = String(req.body?.identifier ?? req.body?.email ?? '').trim();
     const identifierLower = rawIdentifier.toLowerCase();
-    const usernameCandidate = identifierLower.replace(/^@+/, '');
-    const isNumericUid = /^\d{6,16}$/.test(rawIdentifier);
     const password = String(req.body?.password || '');
 
     if (!rawIdentifier || !password) {
       return res.status(400).json({ error: 'ID and password are required.' });
     }
 
-    const lookupCondition =
-      rawIdentifier.includes('@') && !rawIdentifier.startsWith('@')
-        ? sql`LOWER(${users.email}) = ${identifierLower}`
-        : isNumericUid
-        ? or(
-            eq(users.publicUid, rawIdentifier),
-            sql`LOWER(${users.username}) = ${usernameCandidate}`
-          )
-        : or(
-            sql`LOWER(${users.username}) = ${usernameCandidate}`,
-            sql`LOWER(${users.email}) = ${identifierLower}`
-          );
-
-    const [rawUser] = await db.select().from(users).where(lookupCondition).limit(1);
+    const rawUser = await findUserByLoginIdentifierMongo(rawIdentifier);
     if (!rawUser) {
       if (identifierLower.includes('@') && !identifierLower.startsWith('@')) {
-        const [delLog] = await db
-          .select()
-          .from(deletedAccountLogs)
-          .where(sql`LOWER(${deletedAccountLogs.deletedUserEmail}) = ${identifierLower}`)
-          .orderBy(desc(deletedAccountLogs.deletedAt))
-          .limit(1);
+        const delLog = await findLatestDeletedAccountLogByEmailMongo(identifierLower);
         if (delLog) {
           return res.status(403).json({
             accountDeleted: true,
@@ -1138,6 +806,7 @@ router.post('/login', async (req, res) => {
     const envelope = await buildUserEnvelope(user.id);
     return res.json({ token, user: envelope });
   } catch (error) {
+    if (handleMongoUnavailable(res, error)) return;
     console.error('Login error:', error);
     return res.status(500).json({ error: 'Unable to sign in right now.' });
   }
@@ -1147,10 +816,11 @@ router.post('/login', async (req, res) => {
 router.post('/firebase-sync', requireAuth, async (req: AuthRequest, res) => {
   try {
     const userId = req.user!.id;
-    await db.insert(userProfiles).values({ userId }).onConflictDoNothing();
+    await ensureUserProfileExistsMongo(userId);
     const envelope = await buildUserEnvelope(userId);
     return res.json({ user: envelope });
   } catch (error) {
+    if (handleMongoUnavailable(res, error)) return;
     console.error('Firebase sync error:', error);
     return res.status(500).json({ error: 'Unable to synchronize social account.' });
   }
@@ -1162,6 +832,7 @@ router.get('/me', requireAuth, async (req: AuthRequest, res) => {
     const envelope = await buildUserEnvelope(req.user!.id);
     return res.json({ user: envelope });
   } catch (error) {
+    if (handleMongoUnavailable(res, error)) return;
     console.error('Auth me error:', error);
     return res.status(500).json({ error: 'Unable to load account details.' });
   }
@@ -1183,11 +854,7 @@ router.post('/forgot-password', async (req, res) => {
       });
     }
 
-    const [user] = await db
-      .select()
-      .from(users)
-      .where(sql`LOWER(${users.email}) = ${email}`)
-      .limit(1);
+    const user = await findUserByEmailMongo(email);
 
     if (!user) {
       return res.status(404).json({
@@ -1203,17 +870,9 @@ router.post('/forgot-password', async (req, res) => {
 
     // Per-email abuse protection: max 6 reset requests in a rolling 15-minute window
     const fifteenMinsAgo = new Date(Date.now() - 15 * 60 * 1000);
-    const [recentCountRow] = await db
-      .select({ value: count() })
-      .from(passwordResetTokens)
-      .where(
-        and(
-          eq(passwordResetTokens.userId, user.id),
-          gt(passwordResetTokens.createdAt, fifteenMinsAgo)
-        )
-      );
+    const recentResetCount = await countRecentPasswordResetRequestsMongo(user.id, fifteenMinsAgo);
 
-    if (Number(recentCountRow?.value || 0) >= 6) {
+    if (recentResetCount >= 6) {
       return res.status(429).json({
         error: 'Too many password reset requests for this email. Please wait 15 minutes and try again.',
       });
@@ -1224,29 +883,11 @@ router.post('/forgot-password', async (req, res) => {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + PASSWORD_RESET_TTL_MS);
 
-    const createdRow = await db.transaction(async (tx) => {
-      // Invalidate any previously issued unused tokens for this account
-      await tx
-        .update(passwordResetTokens)
-        .set({ usedAt: now })
-        .where(
-          and(
-            eq(passwordResetTokens.userId, user.id),
-            isNull(passwordResetTokens.usedAt)
-          )
-        );
-
-      const [inserted] = await tx
-        .insert(passwordResetTokens)
-        .values({
-          userId: user.id,
-          tokenHash,
-          expiresAt,
-          ipAddress: req.ip || null,
-        })
-        .returning({ id: passwordResetTokens.id });
-
-      return inserted;
+    const createdRow = await createPasswordResetTokenMongo({
+      userId: user.id,
+      tokenHash,
+      expiresAt,
+      ipAddress: req.ip || null,
     });
 
     const originHint =
@@ -1264,7 +905,7 @@ router.post('/forgot-password', async (req, res) => {
 
     if (!emailResult.sent) {
       console.error('Forgot password email send failed:', emailResult.provider, emailResult.note);
-      await db.delete(passwordResetTokens).where(eq(passwordResetTokens.id, createdRow.id));
+      await deletePasswordResetTokenByIdMongo(createdRow.id);
       return res.status(503).json({
         error: formatEmailDeliveryFailureMessage(
           'Unable to send the password reset email right now. Please try again shortly.'
@@ -1280,6 +921,7 @@ router.post('/forgot-password', async (req, res) => {
         'Password reset link has been sent to your email. Please check your inbox and spam folder (valid for 15 minutes).',
     });
   } catch (error) {
+    if (handleMongoUnavailable(res, error)) return;
     console.error('Forgot password error:', error);
     return res.status(500).json({ error: 'Failed to process password reset request.' });
   }
@@ -1298,19 +940,7 @@ router.post('/reset-password/validate', async (req, res) => {
     }
 
     const tokenHash = hashPasswordResetToken(token);
-    const [row] = await db
-      .select({
-        id: passwordResetTokens.id,
-        userId: passwordResetTokens.userId,
-        expiresAt: passwordResetTokens.expiresAt,
-        usedAt: passwordResetTokens.usedAt,
-        userEmail: users.email,
-        userStatus: users.status,
-      })
-      .from(passwordResetTokens)
-      .innerJoin(users, eq(passwordResetTokens.userId, users.id))
-      .where(eq(passwordResetTokens.tokenHash, tokenHash))
-      .limit(1);
+    const row = await validatePasswordResetTokenMongo(tokenHash);
 
     if (!row) {
       return res.status(400).json({
@@ -1350,6 +980,7 @@ router.post('/reset-password/validate', async (req, res) => {
       expiresAt: new Date(row.expiresAt).toISOString(),
     });
   } catch (error) {
+    if (handleMongoUnavailable(res, error)) return;
     console.error('Validate reset token error:', error);
     return res.status(500).json({
       valid: false,
@@ -1369,7 +1000,7 @@ router.post('/change-password', requireAuth, async (req: AuthRequest, res) => {
       return res.status(400).json({ error: 'New password must be between 4 and 128 characters.' });
     }
 
-    const [user] = await db.select().from(users).where(eq(users.id, req.user!.id)).limit(1);
+    const user = await findUserByIdMongo(req.user!.id);
     if (!user) return res.status(404).json({ error: 'Account not found.' });
 
     if (user.passwordHash) {
@@ -1378,14 +1009,13 @@ router.post('/change-password', requireAuth, async (req: AuthRequest, res) => {
       }
     }
 
-    await db
-      .update(users)
-      .set({ passwordHash: await hashPasswordAsync(newPassword), updatedAt: new Date() })
-      .where(eq(users.id, user.id));
+    const nextHash = await hashPasswordAsync(newPassword);
+    await rotateUserPasswordMongo(user.id, nextHash);
     invalidateUserAuthCache(user.id, user.email);
 
     return res.json({ message: 'Password updated successfully.' });
   } catch (error) {
+    if (handleMongoUnavailable(res, error)) return;
     console.error('Change password error:', error);
     return res.status(500).json({ error: 'Unable to update password.' });
   }
@@ -1419,108 +1049,7 @@ router.post('/reset-password', async (req, res) => {
     const tokenHash = hashPasswordResetToken(token);
     const newPasswordHash = await hashPasswordAsync(newPassword);
 
-    const resetResult = await db.transaction(async (tx) => {
-      const now = new Date();
-      const [existing] = await tx
-        .select({
-          id: passwordResetTokens.id,
-          userId: passwordResetTokens.userId,
-          expiresAt: passwordResetTokens.expiresAt,
-          usedAt: passwordResetTokens.usedAt,
-        })
-        .from(passwordResetTokens)
-        .where(eq(passwordResetTokens.tokenHash, tokenHash))
-        .limit(1);
-
-      if (!existing) {
-        throw Object.assign(new Error('This password reset link is invalid.'), {
-          httpStatus: 400,
-          reason: 'invalid',
-        });
-      }
-      if (existing.usedAt) {
-        throw Object.assign(
-          new Error('This password reset link has already been used. Please request a new reset link.'),
-          { httpStatus: 400, reason: 'used' }
-        );
-      }
-      if (new Date(existing.expiresAt).getTime() <= now.getTime()) {
-        throw Object.assign(
-          new Error('This password reset link has expired. Please request a new reset link.'),
-          { httpStatus: 400, reason: 'expired' }
-        );
-      }
-
-      const [claimed] = await tx
-        .update(passwordResetTokens)
-        .set({ usedAt: now })
-        .where(
-          and(
-            eq(passwordResetTokens.id, existing.id),
-            isNull(passwordResetTokens.usedAt),
-            gt(passwordResetTokens.expiresAt, now)
-          )
-        )
-        .returning({ id: passwordResetTokens.id, userId: passwordResetTokens.userId });
-
-      if (!claimed) {
-        throw Object.assign(
-          new Error('This password reset link has already been used or expired.'),
-          { httpStatus: 400, reason: 'used' }
-        );
-      }
-
-      // Invalidate all outstanding password reset tokens for this account
-      await tx
-        .update(passwordResetTokens)
-        .set({ usedAt: now })
-        .where(
-          and(
-            eq(passwordResetTokens.userId, claimed.userId),
-            isNull(passwordResetTokens.usedAt)
-          )
-        );
-
-      // Invalidate any legacy unused password_reset rows as well
-      await tx
-        .update(authTokens)
-        .set({ usedAt: now })
-        .where(
-          and(
-            eq(authTokens.userId, claimed.userId),
-            eq(authTokens.type, 'password_reset'),
-            isNull(authTokens.usedAt)
-          )
-        );
-
-      const [updatedUser] = await tx
-        .update(users)
-        .set({
-          passwordHash: newPasswordHash,
-          emailVerified: true,
-          sessionVersion: sql`${users.sessionVersion} + 1`,
-          updatedAt: now,
-        })
-        .where(and(eq(users.id, claimed.userId), eq(users.status, 'active')))
-        .returning({ id: users.id, email: users.email });
-
-      if (!updatedUser) {
-        throw Object.assign(
-          new Error('Account not found or restricted. Cannot reset password.'),
-          { httpStatus: 400, reason: 'invalid' }
-        );
-      }
-
-      await tx.insert(notifications).values({
-        userId: updatedUser.id,
-        type: 'security',
-        title: 'Password reset completed',
-        message: 'Your ScholarPress account password was successfully reset.',
-        link: '#/dashboard/settings',
-      });
-
-      return updatedUser;
-    });
+    const resetResult = await consumePasswordResetTokenMongo(tokenHash, newPasswordHash);
 
     invalidateUserAuthCache(resetResult.id, resetResult.email);
 
@@ -1536,6 +1065,7 @@ router.post('/reset-password', async (req, res) => {
         error: errObj.message || 'Unable to reset password.',
       });
     }
+    if (handleMongoUnavailable(res, error)) return;
     console.error('Reset password error:', error);
     return res.status(500).json({ error: 'Failed to reset password.' });
   }
@@ -1549,36 +1079,14 @@ router.post('/verify-email', async (req, res) => {
       return res.status(400).json({ error: 'Verification token is required.' });
     }
 
-    const [record] = await db
-      .select()
-      .from(authTokens)
-      .where(
-        and(
-          eq(authTokens.token, token),
-          eq(authTokens.type, 'email_verify'),
-          isNull(authTokens.usedAt),
-          gt(authTokens.expiresAt, new Date())
-        )
-      )
-      .limit(1);
-
-    if (!record) {
+    const verified = await consumeEmailVerificationTokenMongo(token);
+    if (!verified) {
       return res.status(400).json({ error: 'Verification token is invalid or expired.' });
     }
-
-    await db
-      .update(users)
-      .set({ emailVerified: true, updatedAt: new Date() })
-      .where(eq(users.id, record.userId));
-    invalidateUserAuthCache(record.userId);
-
-    await db
-      .update(authTokens)
-      .set({ usedAt: new Date() })
-      .where(eq(authTokens.id, record.id));
-
+    invalidateUserAuthCache(verified.userId);
     return res.json({ message: 'Email address verified successfully.' });
   } catch (error) {
+    if (handleMongoUnavailable(res, error)) return;
     console.error('Verify email error:', error);
     return res.status(500).json({ error: 'Email verification failed.' });
   }
@@ -1588,11 +1096,11 @@ router.post('/verify-email', async (req, res) => {
 router.post('/resend-verification', requireAuth, async (req: AuthRequest, res) => {
   try {
     const verifyToken = generateRandomToken(20);
-    await db.insert(authTokens).values({
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    await createEmailVerificationTokenMongo({
       userId: req.user!.id,
       token: verifyToken,
-      type: 'email_verify',
-      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      expiresAt,
     });
     const allowDevPreview = process.env.NODE_ENV !== 'production' && !isMailerConfigured();
     return res.json({
@@ -1600,6 +1108,7 @@ router.post('/resend-verification', requireAuth, async (req: AuthRequest, res) =
       ...(allowDevPreview ? { verificationTokenPreview: verifyToken } : {}),
     });
   } catch (error) {
+    if (handleMongoUnavailable(res, error)) return;
     console.error('Resend verification error:', error);
     return res.status(500).json({ error: 'Unable to generate verification code.' });
   }
@@ -1624,56 +1133,32 @@ router.post('/become-creator', requireAuth, async (req: AuthRequest, res) => {
       return res.status(400).json({ error: 'Please provide a valid creator display name.' });
     }
 
-    const nextRole = req.user!.role === 'admin' ? 'admin' : 'creator';
-    await db
-      .update(users)
-      .set({ role: nextRole, updatedAt: new Date() })
-      .where(eq(users.id, req.user!.id));
-    invalidateUserAuthCache(req.user!.id, req.user!.email);
-
-    await db
-      .insert(creatorProfiles)
-      .values({
-        userId: req.user!.id,
-        displayName,
-        tagline,
-        expertise,
-        payoutMethod,
-        payoutDetails,
-        acceptedCreatorAgreement: true,
-        agreementAcceptedAt: new Date(),
-      })
-      .onConflictDoUpdate({
-        target: creatorProfiles.userId,
-        set: {
-          displayName,
-          tagline,
-          expertise,
-          payoutMethod,
-          payoutDetails,
-          acceptedCreatorAgreement: true,
-          agreementAcceptedAt: new Date(),
-          updatedAt: new Date(),
-        },
-      });
-
-    await db
-      .insert(creatorWallets)
-      .values({ creatorId: req.user!.id })
-      .onConflictDoNothing();
-
-    await db.insert(notifications).values({
+    await activateCreatorProfileMongo({
       userId: req.user!.id,
-      type: 'creator_activated',
-      title: 'Creator publishing enabled',
-      message: 'You can now upload notes, PDFs, articles, poems, stories, and video lectures.',
-      link: '#/creator',
+      displayName,
+      tagline,
+      expertise,
+      payoutMethod,
+      payoutDetails,
+      acceptedAgreement,
     });
-
+    await ensureCreatorWalletMongo(req.user!.id);
+    invalidateUserAuthCache(req.user!.id, req.user!.email);
     invalidateCatalogCache();
     const envelope = await buildUserEnvelope(req.user!.id);
     return res.json({ user: envelope, message: 'Creator account activated.' });
   } catch (error) {
+    const errObj = error as { httpStatus?: number; message?: string; code?: string };
+    if (errObj?.httpStatus) {
+      return res.status(errObj.httpStatus).json({ error: errObj.message });
+    }
+    if (
+      errObj?.code === '11000' ||
+      (error instanceof MongoConfigError && error.category === 'DUPLICATE_KEY')
+    ) {
+      return res.status(409).json({ error: 'Creator profile already exists for this account.' });
+    }
+    if (handleMongoUnavailable(res, error)) return;
     console.error('Become creator error:', error);
     return res.status(500).json({ error: 'Unable to activate creator profile.' });
   }
@@ -1688,33 +1173,10 @@ router.post('/bootstrap-admin', requireAuth, async (req: AuthRequest, res) => {
       });
     }
 
-    await db
-      .update(users)
-      .set({ role: 'admin', status: 'active', updatedAt: new Date() })
-      .where(eq(users.id, req.user!.id));
-
-    await db
-      .insert(creatorProfiles)
-      .values({
-        userId: req.user!.id,
-        displayName: req.user!.name,
-        acceptedCreatorAgreement: true,
-        agreementAcceptedAt: new Date(),
-        verified: true,
-      })
-      .onConflictDoNothing();
-
-    await db
-      .insert(creatorWallets)
-      .values({ creatorId: req.user!.id })
-      .onConflictDoNothing();
-
-    await db.insert(auditLogs).values({
-      actorId: req.user!.id,
-      action: 'admin_bootstrap',
-      entityType: 'user',
-      entityId: String(req.user!.id),
-      details: { email: req.user!.email },
+    await bootstrapAdminAccountMongo({
+      userId: req.user!.id,
+      name: req.user!.name,
+      email: req.user!.email,
       ipAddress: req.ip || null,
     });
 
@@ -1723,6 +1185,11 @@ router.post('/bootstrap-admin', requireAuth, async (req: AuthRequest, res) => {
     const envelope = await buildUserEnvelope(req.user!.id);
     return res.json({ user: envelope, message: 'Administrator access configured.' });
   } catch (error) {
+    const errObj = error as { httpStatus?: number; message?: string };
+    if (errObj?.httpStatus) {
+      return res.status(errObj.httpStatus).json({ error: errObj.message });
+    }
+    if (handleMongoUnavailable(res, error)) return;
     console.error('Admin bootstrap error:', error);
     return res.status(500).json({ error: 'Unable to initialize administrator access.' });
   }
@@ -1751,12 +1218,7 @@ router.put('/profile', requireAuth, async (req: AuthRequest, res) => {
       return res.status(400).json({ error: 'Name must be at least 2 characters.' });
     }
 
-    const userUpdates: Record<string, unknown> = {
-      name,
-      bio,
-      updatedAt: new Date(),
-    };
-
+    let validatedUsername: string | undefined;
     if (req.body?.username !== undefined) {
       const rawUsername = String(req.body.username || '').trim();
       if (rawUsername) {
@@ -1764,26 +1226,16 @@ router.put('/profile', requireAuth, async (req: AuthRequest, res) => {
         if (!uCheck.valid) {
           return res.status(400).json({ error: uCheck.error });
         }
-        const taken = await isUsernameTaken(uCheck.normalized, req.user!.id);
-        if (taken) {
-          return res.status(409).json({
-            error: 'This Unique ID is already taken by another user. Each Unique ID can belong to only one user.',
-          });
-        }
-        userUpdates.username = uCheck.normalized;
+        validatedUsername = uCheck.normalized;
       }
     }
 
-    await db
-      .update(users)
-      .set(userUpdates)
-      .where(eq(users.id, req.user!.id));
-    invalidateUserAuthCache(req.user!.id, req.user!.email);
-
-    await db
-      .insert(userProfiles)
-      .values({
-        userId: req.user!.id,
+    await updateUserAndProfilesMongo({
+      userId: req.user!.id,
+      name,
+      bio,
+      username: validatedUsername,
+      profile: {
         headline: headline || occupationRole || null,
         institution: institution || null,
         location: location || null,
@@ -1796,44 +1248,36 @@ router.put('/profile', requireAuth, async (req: AuthRequest, res) => {
         languagePreference,
         websiteUrl,
         ...(hasPersonalizationPref ? { personalizationEnabled } : {}),
-      })
-      .onConflictDoUpdate({
-        target: userProfiles.userId,
-        set: {
-          headline: headline || occupationRole || null,
-          institution: institution || null,
-          location: location || null,
-          state: state || null,
-          country: country || null,
-          occupationRole: occupationRole || null,
-          gender: gender || null,
-          dateOfBirth: dateOfBirth || null,
-          profileCompleted: true,
-          languagePreference,
-          websiteUrl,
-          ...(hasPersonalizationPref ? { personalizationEnabled } : {}),
-          updatedAt: new Date(),
-        },
-      });
+      },
+      creatorProfile:
+        req.body?.creatorProfile && (req.user!.role === 'creator' || req.user!.role === 'admin')
+          ? {
+              displayName: String(req.body.creatorProfile.displayName || name).trim(),
+              tagline: String(req.body.creatorProfile.tagline || '').trim().slice(0, 180),
+              expertise: String(req.body.creatorProfile.expertise || '').trim().slice(0, 220),
+            }
+          : null,
+    });
+
+    invalidateUserAuthCache(req.user!.id, req.user!.email);
     invalidateUserSignalsCache(req.user!.id);
-
-    if (req.body?.creatorProfile && (req.user!.role === 'creator' || req.user!.role === 'admin')) {
-      const cp = req.body.creatorProfile;
-      await db
-        .update(creatorProfiles)
-        .set({
-          displayName: String(cp.displayName || name).trim(),
-          tagline: String(cp.tagline || '').trim().slice(0, 180),
-          expertise: String(cp.expertise || '').trim().slice(0, 220),
-          updatedAt: new Date(),
-        })
-        .where(eq(creatorProfiles.userId, req.user!.id));
-    }
-
     invalidateCatalogCache();
     const envelope = await buildUserEnvelope(req.user!.id);
     return res.json({ user: envelope, message: 'Profile saved successfully.' });
   } catch (error) {
+    const errObj = error as { httpStatus?: number; message?: string; code?: string };
+    if (errObj?.httpStatus) {
+      return res.status(errObj.httpStatus).json({ error: errObj.message });
+    }
+    if (
+      errObj?.code === '11000' ||
+      (error instanceof MongoConfigError && error.category === 'DUPLICATE_KEY')
+    ) {
+      return res.status(409).json({
+        error: 'This Unique ID is already taken by another user. Each Unique ID can belong to only one user.',
+      });
+    }
+    if (handleMongoUnavailable(res, error)) return;
     console.error('Update profile error:', error);
     return res.status(500).json({ error: 'Unable to update profile.' });
   }
@@ -1995,11 +1439,7 @@ router.post('/avatar/complete', requireAuth, async (req: AuthRequest, res) => {
       });
     }
 
-    const [currentUser] = await db
-      .select({ id: users.id, avatarUrl: users.avatarUrl })
-      .from(users)
-      .where(eq(users.id, req.user!.id))
-      .limit(1);
+    const currentUser = await getUserAvatarMetaMongo(req.user!.id);
 
     if (!currentUser) {
       await deleteObjectFromStorage(pending.objectKey).catch(() => {});
@@ -2009,13 +1449,7 @@ router.post('/avatar/complete', requireAuth, async (req: AuthRequest, res) => {
     const previousAvatar = currentUser.avatarUrl;
     const nextStoredAvatar = `${CUSTOM_S3_AVATAR_PREFIX}${pending.objectKey}`;
 
-    await db
-      .update(users)
-      .set({
-        avatarUrl: nextStoredAvatar,
-        updatedAt: new Date(),
-      })
-      .where(eq(users.id, req.user!.id));
+    await updateUserAvatarReferenceMongo(req.user!.id, nextStoredAvatar);
 
     // Reference-aware cleanup of previous custom S3 avatar to prevent orphaned objects
     const oldS3Key = extractCustomS3AvatarKey(previousAvatar);
@@ -2049,6 +1483,7 @@ router.post('/avatar/complete', requireAuth, async (req: AuthRequest, res) => {
     if (pending && isOwnedSafeAvatarKey(req.user!.id, pending.objectKey)) {
       await deleteObjectFromStorage(pending.objectKey).catch(() => {});
     }
+    if (handleMongoUnavailable(res, error)) return;
     console.error('Complete avatar upload error:', error);
     return res.status(500).json({ error: 'Unable to save profile photo.' });
   }
@@ -2104,11 +1539,7 @@ async function handleDeleteOwnAvatar(req: AuthRequest, res: Response) {
       });
     }
 
-    const [currentUser] = await db
-      .select({ id: users.id, avatarUrl: users.avatarUrl })
-      .from(users)
-      .where(eq(users.id, req.user!.id))
-      .limit(1);
+    const currentUser = await getUserAvatarMetaMongo(req.user!.id);
 
     if (!currentUser) {
       return res.status(404).json({ error: 'User account not found.' });
@@ -2145,13 +1576,7 @@ async function handleDeleteOwnAvatar(req: AuthRequest, res: Response) {
 
     await cleanupAvatarDiskCache(req.user!.id, rawAvatar);
 
-    await db
-      .update(users)
-      .set({
-        avatarUrl: null,
-        updatedAt: new Date(),
-      })
-      .where(eq(users.id, req.user!.id));
+    await updateUserAvatarReferenceMongo(req.user!.id, null);
 
     invalidateUserAuthCache(req.user!.id, req.user!.email);
     invalidateCatalogCache();
@@ -2163,6 +1588,7 @@ async function handleDeleteOwnAvatar(req: AuthRequest, res: Response) {
       message: 'Profile photo removed.',
     });
   } catch (error) {
+    if (handleMongoUnavailable(res, error)) return;
     console.error('Remove profile photo error:', error);
     return res.status(500).json({ error: 'Unable to remove profile photo.' });
   }
@@ -2170,8 +1596,6 @@ async function handleDeleteOwnAvatar(req: AuthRequest, res: Response) {
 
 router.delete('/avatar', requireAuth, handleDeleteOwnAvatar);
 router.delete('/avatar/:userId', requireAuth, handleDeleteOwnAvatar);
-
-const heartbeatContentCache = new LruCache<number, boolean>(1000, 60_000);
 
 // POST /api/auth/activity/heartbeat (Digital activity tracking — NEVER tracks Primary Super Admin)
 router.post('/activity/heartbeat', requireAuth, async (req: AuthRequest, res) => {
@@ -2191,104 +1615,27 @@ router.post('/activity/heartbeat', requireAuth, async (req: AuthRequest, res) =>
     const isNewPage = Boolean(req.body?.isNewPage);
     const rawSessionId = req.body?.sessionId ? Number(req.body.sessionId) : null;
 
-    let validContentId: number | null = null;
-    if (req.body?.contentId) {
-      const cid = Number(req.body.contentId);
-      if (Number.isInteger(cid) && cid > 0) {
-        const cachedExists = heartbeatContentCache.get(cid);
-        if (cachedExists === true) {
-          validContentId = cid;
-        } else if (cachedExists === undefined) {
-          const [exists] = await db
-            .select({ id: contents.id })
-            .from(contents)
-            .where(eq(contents.id, cid))
-            .limit(1);
-          const found = Boolean(exists);
-          heartbeatContentCache.set(cid, found);
-          if (found) validContentId = exists.id;
-        }
-      }
-    }
-
-    const now = new Date();
-    const cal = getIstCalendarDate(now);
-
-    // 1. Upsert daily visit calendar record (Day / Month / Year)
-    await db
-      .insert(userDailyVisits)
-      .values({
-        userId,
-        visitDate: cal.visitDate,
-        visitYear: cal.visitYear,
-        visitMonth: cal.visitMonth,
-        visitDay: cal.visitDay,
-        pageViews: 1,
-        totalSeconds: deltaSeconds,
-        firstSeenAt: now,
-        lastSeenAt: now,
-      })
-      .onConflictDoUpdate({
-        target: [userDailyVisits.userId, userDailyVisits.visitDate],
-        set: {
-          pageViews: sql`${userDailyVisits.pageViews} + ${isNewPage ? 1 : 0}`,
-          totalSeconds: sql`${userDailyVisits.totalSeconds} + ${deltaSeconds}`,
-          lastSeenAt: now,
-        },
-      });
-
-    // 2. Update active session or start a new session entry
-    let activeSessionId: number | null = null;
-    if (rawSessionId && Number.isInteger(rawSessionId) && !isNewPage) {
-      const [existingSession] = await db
-        .select()
-        .from(userActivitySessions)
-        .where(
-          and(
-            eq(userActivitySessions.id, rawSessionId),
-            eq(userActivitySessions.userId, userId),
-            eq(userActivitySessions.pagePath, rawPagePath)
-          )
-        )
-        .orderBy(desc(userActivitySessions.lastSeenAt))
-        .limit(1);
-
-      const withinFiveMins =
-        existingSession && now.getTime() - new Date(existingSession.lastSeenAt).getTime() <= 5 * 60 * 1000;
-
-      if (existingSession && withinFiveMins) {
-        await db
-          .update(userActivitySessions)
-          .set({
-            durationSeconds: sql`${userActivitySessions.durationSeconds} + ${deltaSeconds}`,
-            pageTitle: rawPageTitle || existingSession.pageTitle,
-            contentId: validContentId ?? existingSession.contentId,
-            lastSeenAt: now,
-          })
-          .where(eq(userActivitySessions.id, existingSession.id));
-        activeSessionId = existingSession.id;
-      }
-    }
-
-    if (!activeSessionId) {
-      const [created] = await db
-        .insert(userActivitySessions)
-        .values({
-          userId,
-          contentId: validContentId,
-          pagePath: rawPagePath,
-          pageTitle: rawPageTitle,
-          durationSeconds: deltaSeconds,
-          visitDate: cal.visitDate,
-          startedAt: now,
-          lastSeenAt: now,
-        })
-        .returning({ id: userActivitySessions.id });
-      activeSessionId = created.id;
-    }
-
-    return res.json({ ok: true, tracked: true, sessionId: activeSessionId });
+    const cid = req.body?.contentId ? Number(req.body.contentId) : null;
+    const validCid = cid && Number.isInteger(cid) && cid > 0 ? cid : null;
+    const result = await recordUserActivityHeartbeatMongo({
+      userId,
+      isSuperAdmin: isSuperAdminEmail(req.user!.email),
+      pagePath: rawPagePath,
+      pageTitle: rawPageTitle,
+      deltaSeconds,
+      isNewPage,
+      sessionId: rawSessionId && Number.isInteger(rawSessionId) ? rawSessionId : null,
+      contentId: validCid,
+    });
+    return res.json(result);
   } catch (error) {
+    if (isMongoMonitoringUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'Activity monitoring service is temporarily unavailable. Please retry.',
+        code: 'DB_BACKEND_UNAVAILABLE',
+        retryable: true,
+      });
+    }
     console.error('Activity heartbeat error:', error);
     return res.status(500).json({ error: 'Unable to record activity.' });
   }

@@ -6,3 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+!.env.staging.example
+*.dump
+*.pgdump
+*.bak
+*.snapshot.json
+backups/

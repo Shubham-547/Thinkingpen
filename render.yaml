@@ -9,22 +9,27 @@ services:
     plan: free
     buildCommand: npm install --include=dev --legacy-peer-deps && npm run build
     # Pre-bundled dist/server.mjs avoids ~90-120MB of tsx runtime memory overhead.
-    # Schema sync runs once during deploy via preDeployCommand on paid tiers, or fallback here on free tier.
-    startCommand: npx drizzle-kit push --config=src/db/drizzle.config.ts --force && npm run start:prod
+    startCommand: npm run start:prod
+    # Liveness probe stays lightweight on /api/health so transient DB blips don't cause restart storms.
+    # Use /api/health?check=db for MongoDB readiness verification and external uptime checks.
     healthCheckPath: /api/health
     envVars:
       - key: NODE_VERSION
         value: "22"
       - key: NODE_ENV
         value: production
+      - key: MONITORING_ENV
+        value: production
       - key: NODE_OPTIONS
         value: "--max-old-space-size=384"
-      - key: PG_POOL_MAX
+      - key: DB_BACKEND
+        value: mongodb
+      - key: MONGODB_URI
+        sync: false
+      - key: MONGODB_DB_NAME
+        value: scholarpress
+      - key: MONGODB_MAX_POOL_SIZE
         value: "10"
-      - key: DATABASE_URL
-        fromDatabase:
-          name: scholarpress-db
-          property: connectionString
       - key: SESSION_SECRET
         generateValue: true
       - key: ADMIN_EMAIL
@@ -33,10 +38,3 @@ services:
         value: https://scholarpress.onrender.com
       # NOTE: Render Free web services block outbound SMTP ports 25, 465, and 587.
       # Configure BREVO_API_KEY (or RESEND_API_KEY) in Render Environment to deliver OTP emails over HTTPS (port 443).
-
-databases:
-  - name: scholarpress-db
-    # NOTE: Render free Postgres has 1GB disk and expires after 90 days; upgrade to Basic-256mb+ for production.
-    plan: free
-    databaseName: scholarpress
-    user: scholarpress_user

@@ -6,9 +6,6 @@ import compression from 'compression';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import dotenv from 'dotenv';
-import { and, asc, count, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
-import { db, pingDatabase } from './src/db/index.ts';
-import { categories, contentTags, contents, creatorProfiles, subjects, users } from './src/db/schema.ts';
 import authRoutes, { purgeExpiredPasswordResetTokens, purgeExpiredPendingSignups } from './src/routes/auth.ts';
 import catalogRoutes, { warmHomeCache } from './src/routes/catalog.ts';
 import communityRoutes from './src/routes/community.ts';
@@ -17,19 +14,31 @@ import paymentRoutes from './src/routes/payments.ts';
 import adminRoutes from './src/routes/admin.ts';
 import { monitoringAdminRouter, monitoringVitalsRouter } from './src/routes/monitoring.ts';
 import { discoveryRouter, searchRouter } from './src/routes/search.ts';
-import { ensureBaselineCatalog } from './src/db/bootstrap.ts';
 import { getOrCompute } from './src/lib/cache.ts';
 import { backfillMissingEmbeddings } from './src/lib/embeddings.ts';
-import { flushPendingViews } from './src/lib/jobs.ts';
+import { flushPendingViews, stopViewFlushTimer } from './src/lib/jobs.ts';
 import { resolvePublicAvatarUrl, resolvePublicCoverUrl } from './src/lib/media.ts';
 import {
   createMonitoringMiddleware,
   flushMonitoringBuffers,
   startMonitoringCollector,
 } from './src/lib/monitoring.ts';
-import { getTrustedAppBaseUrl } from './src/lib/security.ts';
+import { assertProductionSessionSecret, getTrustedAppBaseUrl } from './src/lib/security.ts';
+import { assertMongoOnlyBackendConfig } from './src/db/mongo/mode.ts';
+import { bootstrapFreshMongoDatabase } from './src/db/mongo/bootstrap.ts';
+import { checkMongoHealth } from './src/db/mongo/health.ts';
+import { initializeMongoForStartup, shutdownDatabaseResources } from './src/db/mongo/startup.ts';
+import { buildPublicHealthReport } from './src/db/mongo/repositories/monitoring.ts';
+import {
+  getCreatorDetailMongo,
+  listCatalogContentsMongo,
+  listCategoriesWithCountsMongo,
+  listCreatorsDirectoryMongo,
+} from './src/db/mongo/repositories/catalog.ts';
+import { getPublicContentDetailMetaMongo } from './src/db/mongo/repositories/content.ts';
 
 dotenv.config();
+assertMongoOnlyBackendConfig();
 
 interface RouteSeoMeta {
   title: string;
@@ -695,39 +704,29 @@ async function resolveRouteSeoMeta(reqPath: string, baseUrl: string): Promise<Ro
     const presetCfg = EXPLORE_SSR_HEADINGS[normPath] || EXPLORE_SSR_HEADINGS['/explore'];
     const items = await getOrCompute<ExploreSsrCard[]>(`catalog:ssr_explore_v1:${normPath}`, 90_000, async () => {
       try {
-        const conds = [
-          eq(contents.status, 'approved'),
-          isNull(contents.deletedAt),
-          eq(contents.visibility, 'public'),
-        ];
-        if (presetCfg.types && presetCfg.types.length > 0) {
-          conds.push(inArray(contents.contentType, presetCfg.types));
-        }
-        const rows = await db
-          .select({
-            id: contents.id,
-            title: contents.title,
-            slug: contents.slug,
-            shortDescription: contents.shortDescription,
-            coverImageUrl: contents.coverImageUrl,
-            contentType: contents.contentType,
-            language: contents.language,
-            isFree: contents.isFree,
-            priceInr: contents.priceInr,
-            creatorId: contents.creatorId,
-            creatorName: sql<string>`COALESCE(NULLIF(TRIM(${contents.authorName}), ''), ${creatorProfiles.displayName}, ${users.name})`,
-            categoryName: categories.name,
-          })
-          .from(contents)
-          .innerJoin(users, eq(contents.creatorId, users.id))
-          .leftJoin(creatorProfiles, eq(creatorProfiles.userId, users.id))
-          .leftJoin(categories, eq(contents.categoryId, categories.id))
-          .where(and(...conds))
-          .orderBy(desc(contents.isFeatured), desc(contents.publishedAt), desc(contents.id))
-          .limit(12);
-        return rows.map((r) => ({
-          ...r,
+        const allTypes = presetCfg.types && presetCfg.types.length > 0 ? presetCfg.types : null;
+        const result = await listCatalogContentsMongo({
+          limit: allTypes ? 30 : 12,
+          sort: 'popular',
+          isAuthenticated: false,
+          includeTotal: false,
+        });
+        const filtered = allTypes
+          ? result.items.filter((r) => allTypes.includes(r.contentType)).slice(0, 12)
+          : result.items.slice(0, 12);
+        return filtered.map((r) => ({
+          id: r.id,
+          title: r.title,
+          slug: r.slug,
+          shortDescription: r.shortDescription,
           coverImageUrl: resolvePublicCoverUrl(r.id, r.coverImageUrl),
+          contentType: r.contentType,
+          language: r.language,
+          isFree: r.isFree,
+          priceInr: r.priceInr,
+          creatorId: r.creatorId,
+          creatorName: (r.authorName || '').trim() || r.creatorName,
+          categoryName: r.categoryName,
         }));
       } catch {
         return [];
@@ -787,24 +786,15 @@ async function resolveRouteSeoMeta(reqPath: string, baseUrl: string): Promise<Ro
       }>;
     }>('catalog:ssr_categories_v1', 120_000, async () => {
       try {
-        const [cats, subjs, counts] = await Promise.all([
-          db.select().from(categories).orderBy(asc(categories.displayOrder), asc(categories.name)),
-          db.select({ id: subjects.id, categoryId: subjects.categoryId, name: subjects.name, slug: subjects.slug }).from(subjects).orderBy(asc(subjects.id)),
-          db
-            .select({ categoryId: contents.categoryId, total: count() })
-            .from(contents)
-            .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt), eq(contents.visibility, 'public')))
-            .groupBy(contents.categoryId),
-        ]);
-        const countMap = new Map(counts.filter((c) => c.categoryId).map((c) => [c.categoryId as number, Number(c.total)]));
+        const { categories: cats } = await listCategoriesWithCountsMongo();
         return {
           categories: cats.map((c) => ({
             id: c.id,
             name: c.name,
             slug: c.slug,
             description: c.description,
-            contentCount: countMap.get(c.id) || 0,
-            subjects: subjs.filter((s) => s.categoryId === c.id).map((s) => ({ name: s.name, slug: s.slug })),
+            contentCount: c.contentCount,
+            subjects: c.subjects.map((s) => ({ name: s.name, slug: s.slug })),
           })),
         };
       } catch {
@@ -896,35 +886,14 @@ async function resolveRouteSeoMeta(reqPath: string, baseUrl: string): Promise<Ro
       }>
     >('catalog:ssr_creators_v1', 120_000, async () => {
       try {
-        const [rows, counts] = await Promise.all([
-          db
-            .select({
-              id: users.id,
-              name: users.name,
-              bio: users.bio,
-              displayName: creatorProfiles.displayName,
-              tagline: creatorProfiles.tagline,
-              expertise: creatorProfiles.expertise,
-            })
-            .from(creatorProfiles)
-            .innerJoin(users, eq(creatorProfiles.userId, users.id))
-            .where(and(eq(users.status, 'active'), inArray(users.role, ['creator', 'admin'])))
-            .orderBy(desc(creatorProfiles.followerCount), desc(creatorProfiles.totalSales))
-            .limit(48),
-          db
-            .select({ creatorId: contents.creatorId, total: count() })
-            .from(contents)
-            .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt), eq(contents.visibility, 'public')))
-            .groupBy(contents.creatorId),
-        ]);
-        const countMap = new Map(counts.map((c) => [c.creatorId, Number(c.total)]));
-        return rows.map((r) => ({
+        const rows = await listCreatorsDirectoryMongo();
+        return rows.slice(0, 48).map((r) => ({
           id: r.id,
           displayName: r.displayName || r.name,
           tagline: r.tagline,
           expertise: r.expertise,
           bio: r.bio,
-          publishedCount: countMap.get(r.id) || 0,
+          publishedCount: r.publishedCount,
         }));
       } catch {
         return [];
@@ -1081,85 +1050,43 @@ async function resolveRouteSeoMeta(reqPath: string, baseUrl: string): Promise<Ro
         };
       }>(`catalog:ssr_content_v1:${slug}`, 120_000, async () => {
         try {
-          const [row] = await db
-            .select({
-              id: contents.id,
-              title: contents.title,
-              slug: contents.slug,
-              shortDescription: contents.shortDescription,
-              coverImageUrl: contents.coverImageUrl,
-              contentType: contents.contentType,
-              language: contents.language,
-              classLevel: contents.classLevel,
-              authorName: contents.authorName,
-              publisherName: contents.publisherName,
-              visibility: contents.visibility,
-              isFree: contents.isFree,
-              priceInr: contents.priceInr,
-              avgRating: contents.avgRating,
-              reviewsCount: contents.reviewsCount,
-              readingTimeMins: contents.readingTimeMins,
-              durationSeconds: contents.durationSeconds,
-              publishedAt: contents.publishedAt,
-              updatedAt: contents.updatedAt,
-              creatorId: contents.creatorId,
-              userName: users.name,
-              displayName: creatorProfiles.displayName,
-              categoryName: categories.name,
-              categorySlug: categories.slug,
-              subjectName: subjects.name,
-            })
-            .from(contents)
-            .innerJoin(users, eq(contents.creatorId, users.id))
-            .leftJoin(creatorProfiles, eq(creatorProfiles.userId, users.id))
-            .leftJoin(categories, eq(contents.categoryId, categories.id))
-            .leftJoin(subjects, eq(contents.subjectId, subjects.id))
-            .where(
-              and(
-                eq(contents.slug, slug),
-                eq(contents.status, 'approved'),
-                isNull(contents.deletedAt),
-                ne(contents.visibility, 'private')
-              )
-            )
-            .limit(1);
-
-          if (!row) return { kind: 'missing' };
-          if (row.visibility === 'members') return { kind: 'members' };
-
-          const tagRows = await db
-            .select({ tag: contentTags.tag })
-            .from(contentTags)
-            .where(eq(contentTags.contentId, row.id))
-            .limit(20);
-
-          const resolvedAuthor = (row.authorName || '').trim() || (row.displayName || '').trim() || row.userName;
+          const meta = await getPublicContentDetailMetaMongo(slug);
+          if (!meta) return { kind: 'missing' };
+          const c = meta.content;
+          if (c.status !== 'approved' || c.deletedAt || c.visibility === 'private') {
+            return { kind: 'missing' };
+          }
+          if (c.visibility === 'members') return { kind: 'members' };
+          const resolvedAuthor =
+            (c.authorName || '').trim() ||
+            (meta.creatorProfile.displayName || '').trim() ||
+            meta.creatorName;
           return {
             kind: 'found',
             data: {
-              id: row.id,
-              title: row.title,
-              slug: row.slug,
-              shortDescription: row.shortDescription,
-              coverImageUrl: resolvePublicCoverUrl(row.id, row.coverImageUrl),
-              contentType: row.contentType,
-              language: row.language,
-              classLevel: row.classLevel,
+              id: c.id,
+              title: c.title,
+              slug: c.slug,
+              shortDescription: c.shortDescription,
+              coverImageUrl: resolvePublicCoverUrl(c.id, c.coverImageUrl),
+              contentType: c.contentType,
+              language: c.language,
+              classLevel: c.classLevel,
               authorName: resolvedAuthor,
-              publisherName: row.publisherName,
-              isFree: row.isFree,
-              priceInr: String(row.priceInr || '0'),
-              avgRating: String(row.avgRating || '0'),
-              reviewsCount: Number(row.reviewsCount || 0),
-              readingTimeMins: Number(row.readingTimeMins || 5),
-              durationSeconds: row.durationSeconds ? Number(row.durationSeconds) : null,
-              publishedAt: row.publishedAt ? new Date(row.publishedAt).toISOString() : null,
-              updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : null,
-              creatorId: row.creatorId,
-              categoryName: row.categoryName,
-              categorySlug: row.categorySlug,
-              subjectName: row.subjectName,
-              tags: tagRows.map((t) => t.tag),
+              publisherName: c.publisherName,
+              isFree: c.isFree,
+              priceInr: String(c.priceInr || '0'),
+              avgRating: String(c.avgRating || '0'),
+              reviewsCount: c.reviewsCount,
+              readingTimeMins: c.readingTimeMins,
+              durationSeconds: c.durationSeconds,
+              publishedAt: c.publishedAt ? new Date(c.publishedAt).toISOString() : null,
+              updatedAt: c.updatedAt ? new Date(c.updatedAt).toISOString() : null,
+              creatorId: c.creatorId,
+              categoryName: meta.categoryName,
+              categorySlug: meta.categorySlug,
+              subjectName: meta.subjectName,
+              tags: meta.tags.slice(0, 20).map((t) => t.tag),
             },
           };
         } catch {
@@ -1400,54 +1327,19 @@ async function resolveRouteSeoMeta(reqPath: string, baseUrl: string): Promise<Ro
         }>;
       }>(`catalog:ssr_creator_profile_v1:${idNum}`, 120_000, async () => {
         try {
-          const [[row], workRows] = await Promise.all([
-            db
-              .select({
-                id: users.id,
-                name: users.name,
-                bio: users.bio,
-                avatarUrl: users.avatarUrl,
-                displayName: creatorProfiles.displayName,
-                tagline: creatorProfiles.tagline,
-                expertise: creatorProfiles.expertise,
-              })
-              .from(users)
-              .leftJoin(creatorProfiles, eq(creatorProfiles.userId, users.id))
-              .where(and(eq(users.id, idNum), eq(users.status, 'active'), inArray(users.role, ['creator', 'admin'])))
-              .limit(1),
-            db
-              .select({
-                title: contents.title,
-                slug: contents.slug,
-                shortDescription: contents.shortDescription,
-                contentType: contents.contentType,
-                isFree: contents.isFree,
-                priceInr: contents.priceInr,
-              })
-              .from(contents)
-              .where(
-                and(
-                  eq(contents.creatorId, idNum),
-                  eq(contents.status, 'approved'),
-                  isNull(contents.deletedAt),
-                  eq(contents.visibility, 'public')
-                )
-              )
-              .orderBy(desc(contents.publishedAt), desc(contents.id))
-              .limit(24),
-          ]);
-          if (!row) return { found: false, works: [] };
+          const detail = await getCreatorDetailMongo(idNum, false);
+          if (!detail) return { found: false, works: [] };
           return {
             found: true,
             creator: {
-              id: row.id,
-              name: (row.displayName || '').trim() || row.name,
-              bio: row.bio,
-              tagline: row.tagline,
-              expertise: row.expertise,
-              avatarUrl: resolvePublicAvatarUrl(row.id, row.avatarUrl),
+              id: detail.creator.id,
+              name: (detail.creator.displayName || '').trim() || detail.creator.name,
+              bio: detail.creator.bio,
+              tagline: detail.creator.tagline,
+              expertise: detail.creator.expertise,
+              avatarUrl: resolvePublicAvatarUrl(detail.creator.id, detail.creator.avatarUrl),
             },
-            works: workRows.map((w) => ({
+            works: detail.works.slice(0, 24).map((w) => ({
               title: w.title,
               slug: w.slug,
               shortDescription: w.shortDescription,
@@ -2179,23 +2071,21 @@ async function startServer() {
     const requestId = (req as express.Request & { requestId?: string }).requestId || '';
     const checkDb = req.query.check === 'db';
     if (!checkDb) {
-      return res.json({
-        ok: true,
-        service: 'scholarpress-api',
-        status: 'healthy',
-        uptimeSec: Math.round(process.uptime()),
+      const report = buildPublicHealthReport({
+        checkDb: false,
+        uptimeSec: process.uptime(),
         requestId,
       });
+      return res.status(report.httpStatus).json(report.body);
     }
-    const dbProbe = await pingDatabase(1500);
-    return res.status(dbProbe.ok ? 200 : 503).json({
-      ok: dbProbe.ok,
-      service: 'scholarpress-api',
-      status: dbProbe.ok ? 'healthy' : 'degraded',
-      uptimeSec: Math.round(process.uptime()),
-      db: dbProbe,
+    const mongoProbe = await checkMongoHealth({ timeoutMs: 1500, connectIfNeeded: false });
+    const report = buildPublicHealthReport({
+      checkDb: true,
+      uptimeSec: process.uptime(),
       requestId,
+      mongoProbe,
     });
+    return res.status(report.httpStatus).json(report.body);
   });
 
   app.get('/robots.txt', (req, res) => {
@@ -2256,28 +2146,17 @@ async function startServer() {
         ];
 
         try {
-          const [publishedRows, creatorRows] = await Promise.all([
-            db
-              .select({ slug: contents.slug, updatedAt: contents.updatedAt })
-              .from(contents)
-              .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt), eq(contents.visibility, 'public')))
-              .orderBy(desc(contents.updatedAt))
-              .limit(500),
-            db
-              .select({ id: users.id, updatedAt: users.updatedAt })
-              .from(users)
-              .where(and(eq(users.status, 'active'), inArray(users.role, ['creator', 'admin'])))
-              .orderBy(desc(users.updatedAt))
-              .limit(200),
+          const [feedRes, creatorRows] = await Promise.all([
+            listCatalogContentsMongo({ limit: 30, sort: 'latest', isAuthenticated: false, includeTotal: false }),
+            listCreatorsDirectoryMongo(),
           ]);
-
-          for (const item of publishedRows) {
+          for (const item of feedRes.items) {
             if (!item.slug) continue;
             staticEntries.push({
               loc: `${baseUrl}/content/${encodeURIComponent(item.slug)}`,
               changefreq: 'weekly',
               priority: '0.8',
-              lastmod: (item.updatedAt ? new Date(item.updatedAt) : new Date()).toISOString().slice(0, 10),
+              lastmod: (item.publishedAt ? new Date(item.publishedAt) : new Date(item.createdAt)).toISOString().slice(0, 10),
             });
           }
           for (const cr of creatorRows) {
@@ -2285,7 +2164,7 @@ async function startServer() {
               loc: `${baseUrl}/creator-profile/${cr.id}`,
               changefreq: 'weekly',
               priority: '0.6',
-              lastmod: (cr.updatedAt ? new Date(cr.updatedAt) : new Date()).toISOString().slice(0, 10),
+              lastmod: today,
             });
           }
         } catch (err) {
@@ -2323,30 +2202,26 @@ async function startServer() {
       const originHint = `${req.protocol}://${req.get('host') || ''}`;
       const baseUrl = getTrustedAppBaseUrl(originHint);
       const body = await getOrCompute(`catalog:llms_txt:${baseUrl}`, 1_800_000, async () => {
-        const [catRows, topWorks] = await Promise.all([
-          db
-            .select({ name: categories.name, slug: categories.slug, description: categories.description })
-            .from(categories)
-            .orderBy(asc(categories.displayOrder), asc(categories.name))
-            .limit(30),
-          db
-            .select({
-              id: contents.id,
-              title: contents.title,
-              slug: contents.slug,
-              shortDescription: contents.shortDescription,
-              contentType: contents.contentType,
-              language: contents.language,
-              isFree: contents.isFree,
-              priceInr: contents.priceInr,
-              categoryName: categories.name,
-            })
-            .from(contents)
-            .leftJoin(categories, eq(contents.categoryId, categories.id))
-            .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt), eq(contents.visibility, 'public')))
-            .orderBy(desc(contents.isFeatured), desc(contents.viewsCount), desc(contents.id))
-            .limit(15),
+        const [catRes, workRes] = await Promise.all([
+          listCategoriesWithCountsMongo(),
+          listCatalogContentsMongo({ limit: 15, sort: 'popular', isAuthenticated: false, includeTotal: false }),
         ]);
+        const catRows = catRes.categories.slice(0, 30).map((c) => ({
+          name: c.name,
+          slug: c.slug,
+          description: c.description,
+        }));
+        const topWorks = workRes.items.map((w) => ({
+          id: w.id,
+          title: w.title,
+          slug: w.slug,
+          shortDescription: w.shortDescription,
+          contentType: w.contentType,
+          language: w.language,
+          isFree: w.isFree,
+          priceInr: w.priceInr,
+          categoryName: w.categoryName,
+        }));
 
         const cleanLine = (v: string | null | undefined, max = 160) =>
           String(v || '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -2405,48 +2280,38 @@ async function startServer() {
       const originHint = `${req.protocol}://${req.get('host') || ''}`;
       const baseUrl = getTrustedAppBaseUrl(originHint);
       const payload = await getOrCompute(`catalog:ai_catalog_v1:${baseUrl}`, 300_000, async () => {
-        const [catRows, pubRows] = await Promise.all([
-          db
-            .select({
-              id: categories.id,
-              name: categories.name,
-              slug: categories.slug,
-              description: categories.description,
-            })
-            .from(categories)
-            .orderBy(asc(categories.displayOrder), asc(categories.name))
-            .limit(40),
-          db
-            .select({
-              id: contents.id,
-              title: contents.title,
-              slug: contents.slug,
-              authorName: contents.authorName,
-              publisherName: contents.publisherName,
-              shortDescription: contents.shortDescription,
-              coverImageUrl: contents.coverImageUrl,
-              contentType: contents.contentType,
-              language: contents.language,
-              classLevel: contents.classLevel,
-              isFree: contents.isFree,
-              priceInr: contents.priceInr,
-              avgRating: contents.avgRating,
-              reviewsCount: contents.reviewsCount,
-              viewsCount: contents.viewsCount,
-              publishedAt: contents.publishedAt,
-              categoryName: categories.name,
-              categorySlug: categories.slug,
-              subjectName: subjects.name,
-              creatorName: sql<string>`COALESCE(NULLIF(TRIM(${contents.authorName}), ''), ${users.name})`,
-            })
-            .from(contents)
-            .innerJoin(users, eq(contents.creatorId, users.id))
-            .leftJoin(categories, eq(contents.categoryId, categories.id))
-            .leftJoin(subjects, eq(contents.subjectId, subjects.id))
-            .where(and(eq(contents.status, 'approved'), isNull(contents.deletedAt), eq(contents.visibility, 'public')))
-            .orderBy(desc(contents.isFeatured), desc(contents.viewsCount), desc(contents.id))
-            .limit(50),
+        const [catRes, workRes] = await Promise.all([
+          listCategoriesWithCountsMongo(),
+          listCatalogContentsMongo({ limit: 30, sort: 'popular', isAuthenticated: false, includeTotal: false }),
         ]);
+        const catRows = catRes.categories.slice(0, 40).map((c) => ({
+          id: c.id,
+          name: c.name,
+          slug: c.slug,
+          description: c.description,
+        }));
+        const pubRows = workRes.items.map((w) => ({
+          id: w.id,
+          title: w.title,
+          slug: w.slug,
+          authorName: w.authorName,
+          publisherName: w.publisherName,
+          shortDescription: w.shortDescription,
+          coverImageUrl: w.coverImageUrl,
+          contentType: w.contentType,
+          language: w.language,
+          classLevel: w.classLevel,
+          isFree: w.isFree,
+          priceInr: w.priceInr,
+          avgRating: w.avgRating,
+          reviewsCount: w.reviewsCount,
+          viewsCount: w.viewsCount,
+          publishedAt: w.publishedAt,
+          categoryName: w.categoryName,
+          categorySlug: w.categorySlug,
+          subjectName: w.subjectName,
+          creatorName: (w.authorName || '').trim() || w.creatorName,
+        }));
 
         return {
           schemaVersion: '1.0',
@@ -2716,7 +2581,46 @@ async function startServer() {
     });
   }
 
-  // Open the HTTP port immediately so Render health checks and cold-start traffic never time out with 502
+  // Fail fast in production if SESSION_SECRET is missing, short (<32 bytes), or a placeholder.
+  assertProductionSessionSecret();
+
+  // Initialize MongoDB strictly before accepting traffic; fails startup clearly if unavailable.
+  const mongoStartup = await initializeMongoForStartup();
+  const skipStagingMongoBootstrap =
+    String(process.env.SKIP_MONGO_BOOTSTRAP_ON_STARTUP || '').trim().toLowerCase() === 'true' &&
+    String(process.env.MONGODB_DB_NAME || '').trim() === 'scholarpress_staging' &&
+    String(process.env.NODE_ENV || '').trim().toLowerCase() !== 'production';
+
+  console.log(
+    `MongoDB backend initialized for module(s): ${mongoStartup.mongoModules.join(', ')}`
+  );
+  if (skipStagingMongoBootstrap) {
+    console.log(
+      'Staging-only SKIP_MONGO_BOOTSTRAP_ON_STARTUP=true active: skipping automatic MongoDB bootstrap on scholarpress_staging.'
+    );
+  } else {
+    const monitoringEnv: 'preview' | 'production' =
+      String(process.env.MONITORING_ENV || '').trim().toLowerCase() === 'production'
+        ? 'production'
+        : 'preview';
+    const bootstrapRes = await bootstrapFreshMongoDatabase({
+      dryRun: false,
+      monitoringEnv,
+    });
+    console.log(
+      `MongoDB bootstrap complete (db=${process.env.MONGODB_DB_NAME || 'unknown'}, env=${monitoringEnv}): ` +
+        `collectionsCreated=${bootstrapRes.collectionsCreated.length}, ` +
+        `validatorsApplied=${bootstrapRes.validatorsApplied.length}, ` +
+        `indexesEnsured=${bootstrapRes.indexesEnsured.length}, ` +
+        `countersInitialized=${bootstrapRes.countersInitialized}, ` +
+        `settingsSeeded=${bootstrapRes.settingsSeeded}, ` +
+        `categoriesCreated=${bootstrapRes.categoriesCreated}, ` +
+        `subjectsCreated=${bootstrapRes.subjectsCreated}, ` +
+        `alertRulesCreated=${bootstrapRes.alertRulesCreated}`
+    );
+  }
+
+  // Open the HTTP port immediately after active backend initialization so health checks reflect readiness
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`ScholarPress server listening on http://0.0.0.0:${PORT}`);
   });
@@ -2737,49 +2641,57 @@ async function startServer() {
   });
 
   // Start environment-scoped infrastructure telemetry collector (snapshots, rollups, cleanup)
-  startMonitoringCollector();
+  if (!skipStagingMongoBootstrap) {
+    startMonitoringCollector();
+  }
 
-  // Warm homepage cache & run idempotent catalog bootstrap concurrently so cold requests resolve quickly
+  // Warm homepage cache after MongoDB bootstrap completes so cold requests resolve quickly
   warmHomeCache().catch(() => {});
-  ensureBaselineCatalog()
-    .then(() => warmHomeCache().catch(() => {}))
-    .catch((err) => {
-      console.warn('Background catalog bootstrap warning:', err);
-    });
 
-  const startupMaintenanceTimer = setTimeout(() => {
-    backfillMissingEmbeddings().catch((err) => {
-      console.warn('Initial embedding backfill warning:', err);
-    });
-    purgeExpiredDeletedContents().catch((err) => {
-      console.warn('Initial 15-day soft-delete purge warning:', err);
-    });
-    purgeExpiredPendingSignups().catch((err) => {
-      console.warn('Initial pending signup purge warning:', err);
-    });
-    purgeExpiredPasswordResetTokens().catch((err) => {
-      console.warn('Initial password reset token purge warning:', err);
-    });
-  }, 3000);
-  startupMaintenanceTimer.unref?.();
+  const startupMaintenanceTimer = skipStagingMongoBootstrap
+    ? null
+    : setTimeout(() => {
+        backfillMissingEmbeddings().catch((err) => {
+          console.warn('Initial embedding backfill warning:', err);
+        });
+        purgeExpiredDeletedContents().catch((err) => {
+          console.warn('Initial 15-day soft-delete purge warning:', err);
+        });
+        purgeExpiredPendingSignups().catch((err) => {
+          console.warn('Initial pending signup purge warning:', err);
+        });
+        purgeExpiredPasswordResetTokens().catch((err) => {
+          console.warn('Initial password reset token purge warning:', err);
+        });
+      }, 3000);
+  startupMaintenanceTimer?.unref?.();
 
-  const purgeTimer = setInterval(() => {
-    purgeExpiredDeletedContents().catch((err) => {
-      console.warn('Scheduled 15-day soft-delete purge warning:', err);
-    });
-    purgeExpiredPendingSignups().catch((err) => {
-      console.warn('Scheduled pending signup purge warning:', err);
-    });
-    purgeExpiredPasswordResetTokens().catch((err) => {
-      console.warn('Scheduled password reset token purge warning:', err);
-    });
-  }, 60 * 60 * 1000);
-  purgeTimer.unref?.();
+  const purgeTimer = skipStagingMongoBootstrap
+    ? null
+    : setInterval(() => {
+        purgeExpiredDeletedContents().catch((err) => {
+          console.warn('Scheduled 15-day soft-delete purge warning:', err);
+        });
+        purgeExpiredPendingSignups().catch((err) => {
+          console.warn('Scheduled pending signup purge warning:', err);
+        });
+        purgeExpiredPasswordResetTokens().catch((err) => {
+          console.warn('Scheduled password reset token purge warning:', err);
+        });
+      }, 60 * 60 * 1000);
+  purgeTimer?.unref?.();
 
-  // Graceful shutdown: flush buffered view increments & monitoring telemetry before container terminates
+  // Graceful shutdown: stop timers, flush buffered telemetry, and close active database pools safely
+  let shuttingDown = false;
   const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    if (startupMaintenanceTimer) clearTimeout(startupMaintenanceTimer);
+    if (purgeTimer) clearInterval(purgeTimer);
+    stopViewFlushTimer();
     console.log(`Received ${signal}, flushing batched views & monitoring buffers and shutting down...`);
     await Promise.allSettled([flushPendingViews(), flushMonitoringBuffers()]);
+    await shutdownDatabaseResources();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 5000).unref();
   };

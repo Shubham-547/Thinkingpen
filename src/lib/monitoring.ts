@@ -4,30 +4,23 @@ import path from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import v8 from 'node:v8';
 import type { NextFunction, Request, Response } from 'express';
-import { and, desc, eq, gte, sql } from 'drizzle-orm';
-import { db, pool } from '../db/index.ts';
-import {
-  adminSettings,
-  contentFiles,
-  contents,
-  monitoringAlertEvents,
-  monitoringAlertRules,
-  monitoringLogs,
-  monitoringSystemSnapshots,
-  monitoringTelemetryRollups,
-  monitoringUserDailyUsage,
-  payments,
-  userActivitySessions,
-  users,
-} from '../db/schema.ts';
-import { getCacheStats, getOrCompute, invalidateCache } from './cache.ts';
-import { getIstCalendarDate } from './identity.ts';
 import { getJobQueueStats } from './jobs.ts';
 import { getMailStatus } from './mailer.ts';
 import { getObjectStorageConfig, headObjectInStorage } from './media.ts';
 import { getPaymentGatewayConfig } from './payments.ts';
 import { getStorageRoot } from './security.ts';
-import { isSuperAdminEmail, type AuthRequest } from '../middleware/auth.ts';
+import { getIstCalendarDate } from './identity.ts';
+import { SUPER_ADMIN_EMAIL, isSuperAdminEmail, type AuthRequest } from '../middleware/auth.ts';
+import { checkMongoHealth } from '../db/mongo/health.ts';
+import {
+  evaluateAlertRulesMongo,
+  getSnapshotTelemetryContextMongo,
+  recordMonitoringLogMongo,
+  recordSystemSnapshotMongo,
+  runMonitoringRetentionCleanupMongo,
+  upsertTelemetryRollupMongo,
+  upsertUserDailyUsageMongo,
+} from '../db/mongo/repositories/monitoring.ts';
 
 export type MonitoringEnvName = 'preview' | 'production';
 export type MetricSourceBadge = 'Measured' | 'Estimated' | 'Provider Reported' | 'Not Available';
@@ -137,10 +130,10 @@ export function getMonitoringEnvState(): MonitoringEnvState {
 const SECRET_PATTERNS: Array<[RegExp, string]> = [
   [/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]'],
   [/\bsp1\.[A-Za-z0-9_.-]+/g, 'sp1.[REDACTED]'],
-  [/postgres(?:ql)?:\/\/[^\s'"]+/gi, 'postgres://[REDACTED]'],
+  [/mongodb(?:\+srv)?:\/\/[^\s'"]+/gi, 'mongodb://[REDACTED]'],
   [/X-Amz-Signature=[a-fA-F0-9]+/gi, 'X-Amz-Signature=[REDACTED]'],
   [/X-Amz-Credential=[^&\s]+/gi, 'X-Amz-Credential=[REDACTED]'],
-  [/(password|secret|token|api[_-]?key|access[_-]?key)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]'],
+  [/(password|secret|token|bearer|api[_-]?key|access[_-]?key)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]'],
 ];
 
 export function redactDiagnosticText(input: string, maxLen = 400): string {
@@ -277,9 +270,7 @@ export interface RepoProductionConfig {
   nodeVersion: string | null;
   nodeOptions: string | null;
   nodeHeapLimitMb: number | null;
-  pgPoolMax: number | null;
-  postgresPlan: string | null;
-  postgresStorageLimitLabel: string | null;
+  mongoMaxPoolSize: number | null;
   productionDomain: string | null;
   providerApiConfigured: boolean;
   providerApiMessage: string;
@@ -307,17 +298,14 @@ export function getRepoProductionConfig(): RepoProductionConfig {
   const webPlan = webPlanMatch ? webPlanMatch[1].trim() : null;
   const nodeVersionMatch = rawYaml.match(/key:\s*NODE_VERSION\s*\n\s*value:\s*"?([^"\r\n]+)"?/);
   const nodeOptsMatch = rawYaml.match(/key:\s*NODE_OPTIONS\s*\n\s*value:\s*"?([^"\r\n]+)"?/);
-  const poolMatch = rawYaml.match(/key:\s*PG_POOL_MAX\s*\n\s*value:\s*"?(\d+)"?/);
+  const poolMatch = rawYaml.match(/key:\s*MONGODB_MAX_POOL_SIZE\s*\n\s*value:\s*"?(\d+)"?/);
   const appBaseMatch = rawYaml.match(/key:\s*APP_BASE_URL\s*\n\s*value:\s*"?([^"\r\n]+)"?/);
-  const dbSectionMatch = rawYaml.match(/databases:[\s\S]*?plan:\s*([^\r\n#]+)/);
-  const postgresPlan = dbSectionMatch ? dbSectionMatch[1].trim() : null;
 
   const nodeOptions = nodeOptsMatch ? nodeOptsMatch[1].trim() : null;
   const heapMbMatch = nodeOptions?.match(/--max-old-space-size=(\d+)/);
   const nodeHeapLimitMb = heapMbMatch ? Number(heapMbMatch[1]) : null;
 
   const isFreeWeb = webPlan?.toLowerCase() === 'free';
-  const isFreeDb = postgresPlan?.toLowerCase() === 'free';
 
   cachedRepoConfig = {
     sourceLabel: 'Repository-Declared (render.yaml)',
@@ -330,9 +318,7 @@ export function getRepoProductionConfig(): RepoProductionConfig {
     nodeVersion: nodeVersionMatch ? nodeVersionMatch[1].trim() : null,
     nodeOptions,
     nodeHeapLimitMb,
-    pgPoolMax: poolMatch ? Number(poolMatch[1]) : null,
-    postgresPlan,
-    postgresStorageLimitLabel: isFreeDb ? '1 GB (Render Free PostgreSQL spec)' : null,
+    mongoMaxPoolSize: poolMatch ? Number(poolMatch[1]) : null,
     productionDomain: appBaseMatch ? appBaseMatch[1].trim() : null,
     providerApiConfigured: Boolean((process.env.RENDER_API_KEY || '').trim()),
     providerApiMessage:
@@ -1062,660 +1048,70 @@ export function createMonitoringMiddleware() {
   };
 }
 
-// ===== DATABASE, TIGRIS & SUBSYSTEM PROBES =====
+// ===== DATABASE DIAGNOSTICS PROBE (MONGODB-ONLY) =====
 export async function probeDatabaseDiagnostics() {
-  const poolMetrics = {
-    totalCount: pool.totalCount,
-    idleCount: pool.idleCount,
-    waitingCount: pool.waitingCount,
-    maxConnections: Number((pool as unknown as { options?: { max?: number } }).options?.max || process.env.PG_POOL_MAX || 12),
-  };
-
-  try {
-    const t0 = Date.now();
-    await db.execute(sql`SELECT 1`);
-    const pingLatencyMs = Date.now() - t0;
-
-    let versionStr: string | null = null;
-    let dbName: string | null = null;
-    let dbSizeBytes: number | null = null;
-    let activeConnections: number | null = null;
-    let idleConnections: number | null = null;
-    let waitingConnections: number | null = null;
-    let maxConnections: number | null = null;
-    let cacheHitRatioPct: number | null = null;
-    let xactCommit = 0;
-    let xactRollback = 0;
-    let deadlocks = 0;
-    let tables: Array<{
-      tableName: string;
-      liveRows: number;
-      deadRows: number;
-      totalBytes: number;
-      tableBytes: number;
-      indexBytes: number;
-      seqScan: number;
-      idxScan: number;
-    }> = [];
-
-    try {
-      const infoRes = await db.execute(sql`
-        SELECT
-          version() AS pg_version,
-          current_database() AS db_name,
-          pg_database_size(current_database())::bigint AS db_size_bytes,
-          current_setting('max_connections')::int AS max_conns
-      `);
-      const row = (infoRes.rows?.[0] || {}) as Record<string, unknown>;
-      versionStr = typeof row.pg_version === 'string' ? row.pg_version.split(' on ')[0] : null;
-      dbName = typeof row.db_name === 'string' ? row.db_name : null;
-      dbSizeBytes = row.db_size_bytes != null ? Number(row.db_size_bytes) : null;
-      maxConnections = row.max_conns != null ? Number(row.max_conns) : null;
-    } catch {}
-
-    try {
-      const actRes = await db.execute(sql`
-        SELECT
-          COUNT(*) FILTER (WHERE state = 'active')::int AS active_conns,
-          COUNT(*) FILTER (WHERE state = 'idle')::int AS idle_conns,
-          COUNT(*) FILTER (WHERE wait_event_type IS NOT NULL AND state = 'active')::int AS waiting_conns
-        FROM pg_stat_activity
-        WHERE datname = current_database()
-      `);
-      const row = (actRes.rows?.[0] || {}) as Record<string, unknown>;
-      activeConnections = row.active_conns != null ? Number(row.active_conns) : null;
-      idleConnections = row.idle_conns != null ? Number(row.idle_conns) : null;
-      waitingConnections = row.waiting_conns != null ? Number(row.waiting_conns) : null;
-    } catch {}
-
-    try {
-      const dbStatRes = await db.execute(sql`
-        SELECT
-          blks_hit::bigint,
-          blks_read::bigint,
-          xact_commit::bigint,
-          xact_rollback::bigint,
-          deadlocks::bigint
-        FROM pg_stat_database
-        WHERE datname = current_database()
-      `);
-      const row = (dbStatRes.rows?.[0] || {}) as Record<string, unknown>;
-      const hit = Number(row.blks_hit || 0);
-      const read = Number(row.blks_read || 0);
-      if (hit + read > 0) {
-        cacheHitRatioPct = Math.round((hit / (hit + read)) * 10000) / 100;
-      }
-      xactCommit = Number(row.xact_commit || 0);
-      xactRollback = Number(row.xact_rollback || 0);
-      deadlocks = Number(row.deadlocks || 0);
-    } catch {}
-
-    try {
-      const tblRes = await db.execute(sql`
-        SELECT
-          relname AS table_name,
-          COALESCE(n_live_tup, 0)::bigint AS live_rows,
-          COALESCE(n_dead_tup, 0)::bigint AS dead_rows,
-          pg_total_relation_size(relid)::bigint AS total_bytes,
-          pg_relation_size(relid)::bigint AS table_bytes,
-          pg_indexes_size(relid)::bigint AS index_bytes,
-          COALESCE(seq_scan, 0)::bigint AS seq_scan,
-          COALESCE(idx_scan, 0)::bigint AS idx_scan
-        FROM pg_stat_user_tables
-        ORDER BY pg_total_relation_size(relid) DESC
-        LIMIT 60
-      `);
-      tables = (tblRes.rows || []).map((r: Record<string, unknown>) => ({
-        tableName: String(r.table_name || ''),
-        liveRows: Number(r.live_rows || 0),
-        deadRows: Number(r.dead_rows || 0),
-        totalBytes: Number(r.total_bytes || 0),
-        tableBytes: Number(r.table_bytes || 0),
-        indexBytes: Number(r.index_bytes || 0),
-        seqScan: Number(r.seq_scan || 0),
-        idxScan: Number(r.idx_scan || 0),
-      }));
-    } catch {}
-
-    const quotaMb = Number(process.env.MONITORING_DB_QUOTA_MB || 0);
-    const quotaBytes = Number.isFinite(quotaMb) && quotaMb > 0 ? quotaMb * 1024 * 1024 : null;
-
-    return {
-      status: 'Operational' as const,
-      pingLatencyMs,
-      engine: 'PostgreSQL',
-      version: versionStr,
-      databaseName: dbName,
-      dbSizeBytes,
-      quotaBytes,
-      quotaNotice:
-        quotaBytes !== null
-          ? `Configured explicit limit: ${quotaMb} MB (MONITORING_DB_QUOTA_MB)`
-          : 'Storage limit not available from provider.',
-      pool: poolMetrics,
-      connections: {
-        active: activeConnections,
-        idle: idleConnections,
-        waiting: waitingConnections,
-        maxConnections,
-      },
-      stats: {
-        cacheHitRatioPct,
-        xactCommit,
-        xactRollback,
-        deadlocks,
-      },
-      pgStatStatementsNote:
-        'Per-SQL statement digest telemetry (pg_stat_statements) is not assumed or queried unless explicitly enabled; Express API route timing is captured per endpoint instead.',
-      tables,
-    };
-  } catch (err) {
-    return {
-      status: 'Down' as const,
-      error: redactDiagnosticText(err instanceof Error ? err.message : 'Database connection check failed'),
-      pingLatencyMs: null,
-      engine: 'PostgreSQL',
-      version: null,
-      databaseName: null,
-      dbSizeBytes: null,
-      quotaBytes: null,
-      quotaNotice: 'Storage limit not available from provider.',
-      pool: poolMetrics,
-      connections: { active: null, idle: null, waiting: null, maxConnections: null },
-      stats: { cacheHitRatioPct: null, xactCommit: 0, xactRollback: 0, deadlocks: 0 },
-      pgStatStatementsNote: 'Database unreachable.',
-      tables: [],
-    };
-  }
-}
-
-export async function probeTigrisStorageDiagnostics() {
-  const cfg = getObjectStorageConfig();
-  let headLatencyMs: number | null = null;
-  let headStatus = 0;
-  let connectivityStatus: 'Operational' | 'Degraded' | 'Not Configured' = 'Not Configured';
-  let connectivityNote = 'Object storage environment variables are not configured; using local disk fallback.';
-
-  if (cfg) {
-    const t0 = Date.now();
-    const head = await headObjectInStorage('__monitoring_health_probe__');
-    headLatencyMs = Date.now() - t0;
-    headStatus = head.status;
-    // HTTP 404 or 200 on signed HEAD confirms SigV4 credentials + TLS + Tigris bucket endpoint reachability
-    if (head.status === 404 || head.status === 200) {
-      connectivityStatus = 'Operational';
-      connectivityNote = `Signed HEAD probe to ${cfg.bucket} returned HTTP ${head.status} in ${headLatencyMs}ms (no test object created).`;
-    } else if (head.status === 403) {
-      connectivityStatus = 'Degraded';
-      connectivityNote = `Signed HEAD probe returned HTTP 403. Verify bucket read/head permissions.`;
-    } else {
-      connectivityStatus = 'Degraded';
-      connectivityNote = `Tigris HEAD probe returned HTTP ${head.status || 'timeout'}.`;
-    }
-  }
-
-  let s3TrackedFiles = 0;
-  let s3TrackedBytes = 0;
-  let localTrackedFiles = 0;
-  let localTrackedBytes = 0;
-  let s3AvatarRefsCount = 0;
-  let byFileType: Array<{ fileType: string; fileCount: number; totalBytes: number }> = [];
-  let perUserLeaderboard: Array<{
-    userId: number;
-    publicUid: string | null;
-    name: string;
-    username: string | null;
-    fileCount: number;
-    totalBytes: number;
-  }> = [];
-
-  try {
-    const aggRes = await db.execute(sql`
-      SELECT
-        COUNT(*) FILTER (WHERE storage_provider = 's3')::int AS s3_files,
-        COALESCE(SUM(size_bytes) FILTER (WHERE storage_provider = 's3'), 0)::bigint AS s3_bytes,
-        COUNT(*) FILTER (WHERE storage_provider <> 's3' OR storage_provider IS NULL)::int AS local_files,
-        COALESCE(SUM(size_bytes) FILTER (WHERE storage_provider <> 's3' OR storage_provider IS NULL), 0)::bigint AS local_bytes
-      FROM content_files
-    `);
-    const r = (aggRes.rows?.[0] || {}) as Record<string, unknown>;
-    s3TrackedFiles = Number(r.s3_files || 0);
-    s3TrackedBytes = Number(r.s3_bytes || 0);
-    localTrackedFiles = Number(r.local_files || 0);
-    localTrackedBytes = Number(r.local_bytes || 0);
-
-    const avRes = await db.execute(sql`
-      SELECT COUNT(*)::int AS cnt FROM users WHERE avatar_url LIKE 's3:%'
-    `);
-    s3AvatarRefsCount = Number((avRes.rows?.[0] as Record<string, unknown>)?.cnt || 0);
-
-    const typeRes = await db.execute(sql`
-      SELECT
-        COALESCE(file_type, 'other') AS file_type,
-        COUNT(*)::int AS file_count,
-        COALESCE(SUM(size_bytes), 0)::bigint AS total_bytes
-      FROM content_files
-      WHERE storage_provider = 's3'
-      GROUP BY COALESCE(file_type, 'other')
-      ORDER BY total_bytes DESC
-    `);
-    byFileType = (typeRes.rows || []).map((t: Record<string, unknown>) => ({
-      fileType: String(t.file_type || 'other'),
-      fileCount: Number(t.file_count || 0),
-      totalBytes: Number(t.total_bytes || 0),
-    }));
-
-    const leaderRes = await db.execute(sql`
-      SELECT
-        u.id AS user_id,
-        u.public_uid,
-        u.name,
-        u.username,
-        COUNT(cf.id)::int AS file_count,
-        COALESCE(SUM(cf.size_bytes), 0)::bigint AS total_bytes
-      FROM content_files cf
-      JOIN contents c ON c.id = cf.content_id
-      JOIN users u ON u.id = c.creator_id
-      WHERE cf.storage_provider = 's3'
-      GROUP BY u.id, u.public_uid, u.name, u.username
-      ORDER BY total_bytes DESC
-      LIMIT 15
-    `);
-    perUserLeaderboard = (leaderRes.rows || []).map((u: Record<string, unknown>) => ({
-      userId: Number(u.user_id),
-      publicUid: u.public_uid ? String(u.public_uid) : null,
-      name: String(u.name || 'Creator'),
-      username: u.username ? String(u.username) : null,
-      fileCount: Number(u.file_count || 0),
-      totalBytes: Number(u.total_bytes || 0),
-    }));
-  } catch {}
-
-  const quotaMb = Number(process.env.MONITORING_TIGRIS_QUOTA_MB || 0);
+  const report = await checkMongoHealth({ connectIfNeeded: false });
+  const quotaMb = Number(process.env.MONITORING_DB_QUOTA_MB || 0);
   const quotaBytes = Number.isFinite(quotaMb) && quotaMb > 0 ? quotaMb * 1024 * 1024 : null;
-
+  const maxPool = Math.max(1, Number(process.env.MONGODB_MAX_POOL_SIZE || 10));
   return {
-    provider: 'Tigris (S3-Compatible Object Storage)',
-    configured: Boolean(cfg),
-    bucket: cfg?.bucket || null,
-    endpoint: cfg?.endpoint || null,
-    region: cfg?.region || null,
-    connectivityStatus,
-    connectivityNote,
-    headStatus,
-    headLatencyMs,
-    listBucketAvailable: false,
-    listBucketNotice:
-      'Raw bucket enumeration (ListObjectsV2) is unavailable because the current IAM credentials lack s3:ListBucket permission (HTTP 403). Sizes below reflect PostgreSQL-tracked objects only, not orphan or unlisted bucket objects.',
+    status: report.reachable ? ('Operational' as const) : ('Down' as const),
+    ...(report.reachable
+      ? {}
+      : { error: redactDiagnosticText(report.message || 'MongoDB connection check failed') }),
+    pingLatencyMs: report.latencyMs,
+    engine: 'MongoDB',
+    version: null,
+    databaseName: report.databaseName,
+    dbSizeBytes: null,
     quotaBytes,
     quotaNotice:
       quotaBytes !== null
-        ? `Configured explicit limit: ${quotaMb} MB (MONITORING_TIGRIS_QUOTA_MB)`
-        : 'Provider quota information unavailable.',
-    metadataInventory: {
-      s3TrackedFiles,
-      s3TrackedBytes,
-      s3AvatarRefsCount,
-      localTrackedFiles,
-      localTrackedBytes,
-      byFileType,
-      perUserLeaderboard,
+        ? `Configured explicit limit: ${quotaMb} MB (MONITORING_DB_QUOTA_MB)`
+        : 'Storage limit not available from provider.',
+    pool: {
+      totalCount: 0,
+      idleCount: 0,
+      waitingCount: 0,
+      maxConnections: maxPool,
     },
+    connections: {
+      active: null,
+      idle: null,
+      waiting: null,
+      maxConnections: maxPool,
+    },
+    stats: {
+      cacheHitRatioPct: null,
+      xactCommit: 0,
+      xactRollback: 0,
+      deadlocks: 0,
+    },
+    pgStatStatementsNote: 'MongoDB monitoring mode active.',
+    tables: [],
   };
 }
 
-export async function getServicesHealthMatrix() {
-  const envState = getMonitoringEnvState();
-  const cacheKey = `monitoring:services:${envState.environment || 'unset'}`;
-
-  return getOrCompute(cacheKey, 30_000, async () => {
-    const checkedAt = new Date().toISOString();
-    const resources = sampleProcessAndHostResources();
-    const dbProbe = await probeDatabaseDiagnostics();
-    const cfg = getObjectStorageConfig();
-    const mail = getMailStatus();
-    const pay = getPaymentGatewayConfig();
-    const jobs = getJobQueueStats();
-    const cache = getCacheStats();
-    const live = getLiveMinuteMetrics();
-
-    let tigrisStatus: 'Operational' | 'Degraded' | 'Down' | 'Not Configured' = 'Not Configured';
-    let tigrisDetail = 'S3_BUCKET / credentials not set; using local disk fallback.';
-    let tigrisLatencyMs: number | null = null;
-    if (cfg) {
-      const t0 = Date.now();
-      const head = await headObjectInStorage('__monitoring_health_probe__');
-      tigrisLatencyMs = Date.now() - t0;
-      if (head.status === 404 || head.status === 200) {
-        tigrisStatus = 'Operational';
-        tigrisDetail = `Bucket "${cfg.bucket}" reachable via SigV4 HEAD (HTTP ${head.status}).`;
-      } else {
-        tigrisStatus = 'Degraded';
-        tigrisDetail = `Bucket "${cfg.bucket}" HEAD returned HTTP ${head.status || 'timeout'}.`;
-      }
-    }
-
-    let diskStatus: 'Operational' | 'Degraded' | 'Down' = 'Operational';
-    let diskDetail = 'Local fallback directory readable/writable.';
-    try {
-      const root = getStorageRoot();
-      if (!fs.existsSync(root)) fs.mkdirSync(root, { recursive: true });
-      fs.accessSync(root, fs.constants.R_OK | fs.constants.W_OK);
-    } catch (e) {
-      diskStatus = 'Down';
-      diskDetail = redactDiagnosticText(e instanceof Error ? e.message : 'Storage path inaccessible');
-    }
-
-    const sessionSecretOk = (process.env.SESSION_SECRET || '').trim().length >= 16;
-    const authStatus = sessionSecretOk ? 'Operational' : 'Degraded';
-    const authDetail = sessionSecretOk
-      ? 'Firebase Admin SDK & HMAC session verification active.'
-      : 'SESSION_SECRET is shorter than 16 chars; ephemeral dev/fallback key active.';
-
-    const mailStatus = mail.configured
-      ? mail.lastDeliveryErrorCode
-        ? 'Degraded'
-        : 'Operational'
-      : 'Not Configured';
-    const mailDetail = mail.configured
-      ? `Active providers: ${
-          [mail.providers.brevo && 'Brevo', mail.providers.resend && 'Resend', mail.providers.smtp && 'SMTP']
-            .filter(Boolean)
-            .join(', ') || 'Configured'
-        }${mail.lastDeliveryErrorCode ? ` · Last error: ${mail.lastDeliveryErrorCode}` : ''}`
-      : 'No BREVO_API_KEY, RESEND_API_KEY, or SMTP credentials configured.';
-
-    const geminiConfigured = Boolean((process.env.GEMINI_API_KEY || '').trim());
-
-    const services = [
-      {
-        key: 'express-api',
-        name: 'Express API Server',
-        status: live.apiErrorCount > 25 ? 'Degraded' : 'Operational',
-        latencyMs: live.apiAvgMs,
-        summary: `PID ${resources.nodeProcess.pid} · Uptime ${resources.nodeProcess.uptimeSeconds}s · ${live.apiReqPerMin} req/min`,
-      },
-      {
-        key: 'postgresql',
-        name: 'PostgreSQL Database',
-        status: dbProbe.status,
-        latencyMs: dbProbe.pingLatencyMs,
-        summary:
-          dbProbe.status === 'Operational'
-            ? `Pool ${dbProbe.pool.totalCount}/${dbProbe.pool.maxConnections} (${dbProbe.pool.idleCount} idle)`
-            : dbProbe.error || 'Connection error',
-      },
-      {
-        key: 'tigris',
-        name: 'Tigris Object Storage',
-        status: tigrisStatus,
-        latencyMs: tigrisLatencyMs,
-        summary: tigrisDetail,
-      },
-      {
-        key: 'local-disk',
-        name: 'Local Fallback Storage',
-        status: diskStatus,
-        latencyMs: null,
-        summary: diskDetail,
-      },
-      {
-        key: 'auth-session',
-        name: 'Authentication & Session Engine',
-        status: authStatus,
-        latencyMs: null,
-        summary: authDetail,
-      },
-      {
-        key: 'mailer',
-        name: 'Mailer / OTP Delivery',
-        status: mailStatus,
-        latencyMs: null,
-        summary: mailDetail,
-      },
-      {
-        key: 'payments',
-        name: 'Razorpay Payment Gateway',
-        status: pay.configured ? 'Operational' : 'Not Configured',
-        latencyMs: null,
-        summary: pay.configured
-          ? `Mode: ${pay.mode} · Webhook ${pay.webhookConfigured ? 'configured' : 'unset'}`
-          : 'Running in Sandbox/Test mode (RAZORPAY_KEY_ID/SECRET unset).',
-      },
-      {
-        key: 'job-queue',
-        name: 'Background Job Queue',
-        status: jobs.queuedJobs > 150 ? 'Degraded' : 'Operational',
-        latencyMs: null,
-        summary: `Active: ${jobs.activeJobs} · Queued: ${jobs.queuedJobs} · Buffered views: ${jobs.pendingViewTargets}`,
-      },
-      {
-        key: 'search-embeddings',
-        name: 'Search & Embeddings Engine',
-        status: 'Operational',
-        latencyMs: null,
-        summary: geminiConfigured
-          ? 'Gemini Embedding API configured with local BM25 + fuzzy fallback.'
-          : 'Zero-cost local educational semantic + BM25 + fuzzy search active.',
-      },
-      {
-        key: 'memory-cache',
-        name: 'In-Memory Cache Engine',
-        status: 'Operational',
-        latencyMs: null,
-        summary: `${cache.entries}/${cache.maxEntries} entries · ${cache.inflightCount} coalesced flights`,
-      },
-      {
-        key: 'telemetry-pipeline',
-        name: 'Telemetry & Monitoring Pipeline',
-        status: !envState.valid ? 'Degraded' : logBacklogThrottleActive ? 'Degraded' : 'Operational',
-        latencyMs: null,
-        summary: !envState.valid
-          ? envState.warning || 'MONITORING_ENV misconfigured'
-          : `Env: ${envState.environment} · Buffered rollups: ${rollupBuffer.size} · User deltas: ${userDeltaBuffer.size}`,
-      },
-    ];
-
-    const downCount = services.filter((s) => s.status === 'Down').length;
-    const degradedCount = services.filter((s) => s.status === 'Degraded').length;
-    const overallStatus =
-      downCount > 0 ? 'Outage Detected' : degradedCount > 0 ? 'Degraded' : 'Healthy';
-
-    return {
-      checkedAt,
-      overallStatus,
-      services,
-    };
-  });
-}
-
-// ===== ALERT RULES SEEDING & EVALUATION =====
-const DEFAULT_ALERT_RULES = [
-  {
-    ruleKey: 'process_cpu_high',
-    title: 'High Node.js Process CPU Usage',
-    service: 'node-process',
-    metricKey: 'process_cpu_pct',
-    operator: 'gt',
-    warningThreshold: '75.00',
-    criticalThreshold: '90.00',
-    unit: '%',
-    enabled: true,
-  },
-  {
-    ruleKey: 'heap_utilization_high',
-    title: 'Node.js Heap Utilization Approaching Limit',
-    service: 'node-process',
-    metricKey: 'heap_utilization_pct',
-    operator: 'gt',
-    warningThreshold: '75.00',
-    criticalThreshold: '90.00',
-    unit: '%',
-    enabled: true,
-  },
-  {
-    ruleKey: 'event_loop_lag_high',
-    title: 'High Event Loop P95 Lag',
-    service: 'node-process',
-    metricKey: 'event_loop_p95_ms',
-    operator: 'gt',
-    warningThreshold: '50.00',
-    criticalThreshold: '150.00',
-    unit: 'ms',
-    enabled: true,
-  },
-  {
-    ruleKey: 'api_p95_latency_high',
-    title: 'High API Estimated Histogram P95 Latency',
-    service: 'express-api',
-    metricKey: 'api_p95_ms',
-    operator: 'gt',
-    warningThreshold: '800.00',
-    criticalThreshold: '2000.00',
-    unit: 'ms',
-    enabled: true,
-  },
-  {
-    ruleKey: 'api_error_rate_high',
-    title: 'Elevated API 5xx Error Count (1m)',
-    service: 'express-api',
-    metricKey: 'api_error_count_1m',
-    operator: 'gt',
-    warningThreshold: '5.00',
-    criticalThreshold: '20.00',
-    unit: 'errors/m',
-    enabled: true,
-  },
-  {
-    ruleKey: 'db_pool_utilization_high',
-    title: 'PostgreSQL Connection Pool Saturation',
-    service: 'postgresql',
-    metricKey: 'db_pool_utilization_pct',
-    operator: 'gt',
-    warningThreshold: '75.00',
-    criticalThreshold: '90.00',
-    unit: '%',
-    enabled: true,
-  },
-  {
-    ruleKey: 'tigris_latency_high',
-    title: 'Slow Tigris Object Storage HEAD Latency',
-    service: 'tigris',
-    metricKey: 'tigris_latency_ms',
-    operator: 'gt',
-    warningThreshold: '1000.00',
-    criticalThreshold: '2500.00',
-    unit: 'ms',
-    enabled: true,
-  },
-];
-
-let seededEnvCache: MonitoringEnvName | null = null;
-
-export async function ensureAlertRulesSeeded(env: MonitoringEnvName): Promise<void> {
-  if (seededEnvCache === env) return;
-  try {
-    await db
-      .insert(monitoringAlertRules)
-      .values(
-        DEFAULT_ALERT_RULES.map((r) => ({
-          environment: env,
-          ...r,
-        }))
-      )
-      .onConflictDoNothing();
-    seededEnvCache = env;
-  } catch (err) {
-    recordMonitoringLog({
-      severity: 'warn',
-      service: 'alerts',
-      category: 'seed',
-      message: `Unable to seed alert rules: ${err instanceof Error ? err.message : 'unknown error'}`,
-    });
-  }
-}
-
+// ===== ALERT RULES EVALUATION (MONGODB-ONLY) =====
 async function evaluateAlertRules(
   env: MonitoringEnvName,
-  metricsMap: Record<string, number | null>
+  metricsMap: Record<string, number | null>,
+  options?: {
+    evaluateMongoFn?: typeof evaluateAlertRulesMongo;
+  }
 ): Promise<void> {
   try {
-    await ensureAlertRulesSeeded(env);
-    const rules = await db
-      .select()
-      .from(monitoringAlertRules)
-      .where(eq(monitoringAlertRules.environment, env));
-
-    const openEvents = await db
-      .select()
-      .from(monitoringAlertEvents)
-      .where(
-        and(
-          eq(monitoringAlertEvents.environment, env),
-          sql`${monitoringAlertEvents.status} IN ('open', 'acknowledged')`
-        )
-      );
-
-    for (const rule of rules) {
-      if (!rule.enabled) continue;
-      const metricVal = metricsMap[rule.metricKey];
-      if (metricVal === null || metricVal === undefined || !Number.isFinite(metricVal)) continue;
-
-      const warnThresh = Number(rule.warningThreshold);
-      const critThresh = Number(rule.criticalThreshold);
-
-      let breachedSeverity: 'critical' | 'warning' | null = null;
-      let breachedThreshold = warnThresh;
-      if (metricVal >= critThresh) {
-        breachedSeverity = 'critical';
-        breachedThreshold = critThresh;
-      } else if (metricVal >= warnThresh) {
-        breachedSeverity = 'warning';
-        breachedThreshold = warnThresh;
-      }
-
-      const activeEvent = openEvents.find((ev) => ev.ruleKey === rule.ruleKey);
-      if (breachedSeverity) {
-        if (!activeEvent) {
-          await db.insert(monitoringAlertEvents).values({
-            environment: env,
-            ruleKey: rule.ruleKey,
-            severity: breachedSeverity,
-            status: 'open',
-            service: rule.service,
-            title: rule.title,
-            message: `${rule.title}: ${metricVal}${rule.unit} exceeded ${breachedSeverity} threshold (${breachedThreshold}${rule.unit}).`,
-            metricValue: String(metricVal.toFixed(2)),
-            thresholdValue: String(breachedThreshold.toFixed(2)),
-          });
-          recordMonitoringLog({
-            severity: breachedSeverity === 'critical' ? 'critical' : 'warn',
-            service: rule.service,
-            category: 'alert_triggered',
-            code: rule.ruleKey.toUpperCase(),
-            message: `${rule.title} triggered at ${metricVal}${rule.unit} (threshold ${breachedThreshold}${rule.unit}).`,
-            meta: { ruleKey: rule.ruleKey, value: metricVal, threshold: breachedThreshold },
-          });
-        } else if (activeEvent.severity === 'warning' && breachedSeverity === 'critical') {
-          await db
-            .update(monitoringAlertEvents)
-            .set({
-              severity: 'critical',
-              metricValue: String(metricVal.toFixed(2)),
-              thresholdValue: String(breachedThreshold.toFixed(2)),
-              message: `${rule.title} escalated to CRITICAL: ${metricVal}${rule.unit} (threshold ${breachedThreshold}${rule.unit}).`,
-            })
-            .where(eq(monitoringAlertEvents.id, activeEvent.id));
-        }
-      } else if (activeEvent && activeEvent.status === 'open') {
-        await db
-          .update(monitoringAlertEvents)
-          .set({
-            status: 'resolved',
-            resolvedAt: new Date(),
-          })
-          .where(eq(monitoringAlertEvents.id, activeEvent.id));
-      }
+    const fn = options?.evaluateMongoFn ?? evaluateAlertRulesMongo;
+    const outcome = await fn(env, metricsMap);
+    for (const trig of outcome.triggered) {
+      recordMonitoringLog({
+        severity: trig.severity === 'critical' ? 'critical' : 'warn',
+        service: trig.service,
+        category: 'alert_triggered',
+        code: trig.ruleKey.toUpperCase(),
+        message: `${trig.title} triggered at ${trig.value}${trig.unit} (threshold ${trig.threshold}${trig.unit}).`,
+        meta: { ruleKey: trig.ruleKey, value: trig.value, threshold: trig.threshold },
+      });
     }
   } catch (err) {
     recordMonitoringLog({
@@ -1732,7 +1128,9 @@ let flushingRollups = false;
 let flushingUserDeltas = false;
 let flushingLogs = false;
 
-export async function flushRollupBuffers(): Promise<number> {
+export async function flushRollupBuffers(options?: {
+  upsertMongoRollup?: typeof upsertTelemetryRollupMongo;
+}): Promise<number> {
   if (flushingRollups || rollupBuffer.size === 0) return 0;
   const envState = getMonitoringEnvState();
   if (!envState.valid || !envState.environment) return 0;
@@ -1740,79 +1138,42 @@ export async function flushRollupBuffers(): Promise<number> {
 
   const entries = Array.from(rollupBuffer.entries());
   rollupBuffer.clear();
-
+  const upsertFn = options?.upsertMongoRollup ?? upsertTelemetryRollupMongo;
+  let flushedCount = 0;
   try {
     for (const [, acc] of entries) {
-      await db
-        .insert(monitoringTelemetryRollups)
-        .values({
-          environment: acc.environment,
-          bucketHour: acc.bucketHour,
-          kind: acc.kind,
-          routeKey: acc.routeKey,
-          method: acc.method,
-          hitCount: acc.hitCount,
-          error4xx: acc.error4xx,
-          error5xx: acc.error5xx,
-          timeoutCount: acc.timeoutCount,
-          latencySumMs: acc.latencySumMs,
-          latencyMaxMs: acc.latencyMaxMs,
-          latencyBuckets: acc.latencyBuckets,
-          bytesIn: acc.bytesIn,
-          bytesOut: acc.bytesOut,
-          vitalsTtfbSamples: acc.vitalsTtfbSamples,
-          vitalsTtfbSumMs: acc.vitalsTtfbSumMs,
-          vitalsFcpSamples: acc.vitalsFcpSamples,
-          vitalsFcpSumMs: acc.vitalsFcpSumMs,
-          vitalsLcpSamples: acc.vitalsLcpSamples,
-          vitalsLcpSumMs: acc.vitalsLcpSumMs,
-          vitalsInpSamples: acc.vitalsInpSamples,
-          vitalsInpSumMs: acc.vitalsInpSumMs,
-          vitalsLoadSamples: acc.vitalsLoadSamples,
-          vitalsLoadSumMs: acc.vitalsLoadSumMs,
-        })
-        .onConflictDoUpdate({
-          target: [
-            monitoringTelemetryRollups.environment,
-            monitoringTelemetryRollups.bucketHour,
-            monitoringTelemetryRollups.kind,
-            monitoringTelemetryRollups.routeKey,
-            monitoringTelemetryRollups.method,
-          ],
-          set: {
-            hitCount: sql`${monitoringTelemetryRollups.hitCount} + ${acc.hitCount}`,
-            error4xx: sql`${monitoringTelemetryRollups.error4xx} + ${acc.error4xx}`,
-            error5xx: sql`${monitoringTelemetryRollups.error5xx} + ${acc.error5xx}`,
-            timeoutCount: sql`${monitoringTelemetryRollups.timeoutCount} + ${acc.timeoutCount}`,
-            latencySumMs: sql`${monitoringTelemetryRollups.latencySumMs} + ${acc.latencySumMs}`,
-            latencyMaxMs: sql`GREATEST(${monitoringTelemetryRollups.latencyMaxMs}, ${acc.latencyMaxMs})`,
-            latencyBuckets: sql`(
-              SELECT jsonb_agg(
-                COALESCE((${monitoringTelemetryRollups.latencyBuckets}->>idx)::int, 0) +
-                COALESCE((${JSON.stringify(acc.latencyBuckets)}::jsonb->>idx)::int, 0)
-                ORDER BY idx
-              )
-              FROM generate_series(0, 11) AS idx
-            )`,
-            bytesIn: sql`${monitoringTelemetryRollups.bytesIn} + ${acc.bytesIn}`,
-            bytesOut: sql`${monitoringTelemetryRollups.bytesOut} + ${acc.bytesOut}`,
-            vitalsTtfbSamples: sql`${monitoringTelemetryRollups.vitalsTtfbSamples} + ${acc.vitalsTtfbSamples}`,
-            vitalsTtfbSumMs: sql`${monitoringTelemetryRollups.vitalsTtfbSumMs} + ${acc.vitalsTtfbSumMs}`,
-            vitalsFcpSamples: sql`${monitoringTelemetryRollups.vitalsFcpSamples} + ${acc.vitalsFcpSamples}`,
-            vitalsFcpSumMs: sql`${monitoringTelemetryRollups.vitalsFcpSumMs} + ${acc.vitalsFcpSumMs}`,
-            vitalsLcpSamples: sql`${monitoringTelemetryRollups.vitalsLcpSamples} + ${acc.vitalsLcpSamples}`,
-            vitalsLcpSumMs: sql`${monitoringTelemetryRollups.vitalsLcpSumMs} + ${acc.vitalsLcpSumMs}`,
-            vitalsInpSamples: sql`${monitoringTelemetryRollups.vitalsInpSamples} + ${acc.vitalsInpSamples}`,
-            vitalsInpSumMs: sql`${monitoringTelemetryRollups.vitalsInpSumMs} + ${acc.vitalsInpSumMs}`,
-            vitalsLoadSamples: sql`${monitoringTelemetryRollups.vitalsLoadSamples} + ${acc.vitalsLoadSamples}`,
-            vitalsLoadSumMs: sql`${monitoringTelemetryRollups.vitalsLoadSumMs} + ${acc.vitalsLoadSumMs}`,
-          },
-        });
+      await upsertFn({
+        environment: acc.environment,
+        bucketHour: acc.bucketHour,
+        kind: acc.kind,
+        routeKey: acc.routeKey,
+        method: acc.method,
+        hitCount: acc.hitCount,
+        error4xx: acc.error4xx,
+        error5xx: acc.error5xx,
+        timeoutCount: acc.timeoutCount,
+        latencySumMs: acc.latencySumMs,
+        latencyMaxMs: acc.latencyMaxMs,
+        latencyBuckets: acc.latencyBuckets,
+        bytesIn: acc.bytesIn,
+        bytesOut: acc.bytesOut,
+        vitalsTtfbSamples: acc.vitalsTtfbSamples,
+        vitalsTtfbSumMs: acc.vitalsTtfbSumMs,
+        vitalsFcpSamples: acc.vitalsFcpSamples,
+        vitalsFcpSumMs: acc.vitalsFcpSumMs,
+        vitalsLcpSamples: acc.vitalsLcpSamples,
+        vitalsLcpSumMs: acc.vitalsLcpSumMs,
+        vitalsInpSamples: acc.vitalsInpSamples,
+        vitalsInpSumMs: acc.vitalsInpSumMs,
+        vitalsLoadSamples: acc.vitalsLoadSamples,
+        vitalsLoadSumMs: acc.vitalsLoadSumMs,
+      });
+      flushedCount += 1;
     }
-    return entries.length;
+    return flushedCount;
   } catch (err) {
-    // Merge back safely into buffer if DB fails, respecting cap
-    for (const [k, acc] of entries) {
+    // Re-queue ONLY unflushed entries so already-flushed rollups are never double-counted
+    for (const [k, acc] of entries.slice(flushedCount)) {
       const curr = rollupBuffer.get(k);
       if (curr) {
         curr.hitCount += acc.hitCount;
@@ -1832,15 +1193,17 @@ export async function flushRollupBuffers(): Promise<number> {
       severity: 'warn',
       service: 'telemetry',
       category: 'flush',
-      message: `Rollup flush deferred: ${err instanceof Error ? err.message : 'db error'}`,
+      message: `MongoDB rollup flush deferred: ${err instanceof Error ? err.message : 'db error'}`,
     });
-    return 0;
+    return flushedCount;
   } finally {
     flushingRollups = false;
   }
 }
 
-export async function flushUserDailyBuffers(): Promise<number> {
+export async function flushUserDailyBuffers(options?: {
+  upsertMongoUserDaily?: typeof upsertUserDailyUsageMongo;
+}): Promise<number> {
   if (flushingUserDeltas || (userDeltaBuffer.size === 0 && pendingUserRetryQueue.length === 0)) return 0;
   const envState = getMonitoringEnvState();
   if (!envState.valid || !envState.environment) return 0;
@@ -1878,42 +1241,23 @@ export async function flushUserDailyBuffers(): Promise<number> {
 
   const items = Array.from(combined.values());
   let flushedCount = 0;
-
+  const upsertFn = options?.upsertMongoUserDaily ?? upsertUserDailyUsageMongo;
   try {
     for (const item of items) {
-      await db
-        .insert(monitoringUserDailyUsage)
-        .values({
-          environment: item.environment,
-          userId: item.userId,
-          usageDate: item.usageDate,
-          apiRequests: item.apiRequests,
-          errorRequests: item.errorRequests,
-          bytesIn: item.bytesIn,
-          bytesOut: item.bytesOut,
-          handlerDurationMs: item.handlerDurationMs,
-          updatedAt: new Date(),
-        })
-        .onConflictDoUpdate({
-          target: [
-            monitoringUserDailyUsage.environment,
-            monitoringUserDailyUsage.userId,
-            monitoringUserDailyUsage.usageDate,
-          ],
-          set: {
-            apiRequests: sql`${monitoringUserDailyUsage.apiRequests} + ${item.apiRequests}`,
-            errorRequests: sql`${monitoringUserDailyUsage.errorRequests} + ${item.errorRequests}`,
-            bytesIn: sql`${monitoringUserDailyUsage.bytesIn} + ${item.bytesIn}`,
-            bytesOut: sql`${monitoringUserDailyUsage.bytesOut} + ${item.bytesOut}`,
-            handlerDurationMs: sql`${monitoringUserDailyUsage.handlerDurationMs} + ${item.handlerDurationMs}`,
-            updatedAt: new Date(),
-          },
-        });
+      await upsertFn({
+        environment: item.environment,
+        userId: item.userId,
+        usageDate: item.usageDate,
+        apiRequests: item.apiRequests,
+        errorRequests: item.errorRequests,
+        bytesIn: item.bytesIn,
+        bytesOut: item.bytesOut,
+        handlerDurationMs: item.handlerDurationMs,
+      });
       flushedCount += 1;
     }
     return flushedCount;
   } catch (err) {
-    // Return un-flushed deltas to bounded pending retry queue
     const remaining = items.slice(flushedCount);
     for (const r of remaining) {
       if (pendingUserRetryQueue.length < MAX_PENDING_USER_RETRY) {
@@ -1924,7 +1268,7 @@ export async function flushUserDailyBuffers(): Promise<number> {
       severity: 'warn',
       service: 'telemetry',
       category: 'flush',
-      message: `User daily usage flush deferred (${remaining.length} deltas queued): ${
+      message: `MongoDB user daily usage flush deferred (${remaining.length} deltas queued): ${
         err instanceof Error ? err.message : 'db error'
       }`,
     });
@@ -1934,7 +1278,9 @@ export async function flushUserDailyBuffers(): Promise<number> {
   }
 }
 
-export async function flushPendingLogs(): Promise<number> {
+export async function flushPendingLogs(options?: {
+  insertMongoLog?: typeof recordMonitoringLogMongo;
+}): Promise<number> {
   if (flushingLogs || pendingLogQueue.length === 0) return 0;
   const envState = getMonitoringEnvState();
   if (!envState.valid || !envState.environment) return 0;
@@ -1942,20 +1288,42 @@ export async function flushPendingLogs(): Promise<number> {
 
   const batch = pendingLogQueue;
   pendingLogQueue = [];
+  const insertMongoLog = options?.insertMongoLog ?? recordMonitoringLogMongo;
+  let flushedCount = 0;
   try {
-    await db.insert(monitoringLogs).values(batch);
-    return batch.length;
-  } catch {
-    if (pendingLogQueue.length + batch.length <= MAX_PENDING_LOGS) {
-      pendingLogQueue.unshift(...batch);
+    for (let i = 0; i < batch.length; i += 1) {
+      const entry = batch[i];
+      try {
+        await insertMongoLog({
+          environment: entry.environment,
+          severity: entry.severity,
+          service: entry.service,
+          category: entry.category,
+          code: entry.code,
+          message: entry.message,
+          metaJson: entry.metaJson,
+          now: entry.createdAt,
+        });
+        flushedCount += 1;
+      } catch {
+        const remaining = batch.slice(i);
+        if (pendingLogQueue.length + remaining.length <= MAX_PENDING_LOGS) {
+          pendingLogQueue.unshift(...remaining);
+        }
+        break;
+      }
     }
-    return 0;
+    return flushedCount;
   } finally {
     flushingLogs = false;
   }
 }
 
-async function captureAndPersistSnapshot(): Promise<void> {
+export async function captureAndPersistSnapshot(options?: {
+  getMongoContextFn?: typeof getSnapshotTelemetryContextMongo;
+  recordMongoSnapshotFn?: typeof recordSystemSnapshotMongo;
+  evaluateMongoRulesFn?: typeof evaluateAlertRulesMongo;
+}): Promise<void> {
   const envState = getMonitoringEnvState();
   if (!envState.valid || !envState.environment) return;
   const env = envState.environment;
@@ -1967,43 +1335,12 @@ async function captureAndPersistSnapshot(): Promise<void> {
     const resData = sampleProcessAndHostResources();
     const live = getLiveMinuteMetrics();
 
-    let activeUsersCount = 0;
-    try {
-      const fiveMinsAgo = new Date(Date.now() - 5 * 60 * 1000);
-      const [act] = await db
-        .select({ cnt: sql<number>`COUNT(DISTINCT ${userActivitySessions.userId})::int` })
-        .from(userActivitySessions)
-        .innerJoin(users, eq(userActivitySessions.userId, users.id))
-        .where(
-          and(
-            gte(userActivitySessions.lastSeenAt, fiveMinsAgo),
-            sql`lower(${users.email}) <> 'personal.shubham1872@gmail.com'`
-          )
-        );
-      activeUsersCount = Number(act?.cnt || 0);
-    } catch {}
+    const ctxFn = options?.getMongoContextFn ?? getSnapshotTelemetryContextMongo;
+    const recFn = options?.recordMongoSnapshotFn ?? recordSystemSnapshotMongo;
+    const ctx = await ctxFn({ superAdminEmails: [SUPER_ADMIN_EMAIL] });
 
-    let dbSizeBytes: number | null = null;
-    let dbActiveConns: number | null = null;
-    try {
-      const dbMeta = await db.execute(sql`
-        SELECT
-          pg_database_size(current_database())::bigint AS sz,
-          (SELECT COUNT(*)::int FROM pg_stat_activity WHERE datname = current_database() AND state = 'active') AS act
-      `);
-      const row = (dbMeta.rows?.[0] || {}) as Record<string, unknown>;
-      dbSizeBytes = row.sz != null ? Number(row.sz) : null;
-      dbActiveConns = row.act != null ? Number(row.act) : null;
-    } catch {}
-
-    let tigrisTrackedBytes: number | null = null;
     let tigrisLatencyMs: number | null = null;
     try {
-      const [tAgg] = await db
-        .select({ total: sql<number>`COALESCE(SUM(${contentFiles.sizeBytes}), 0)::bigint` })
-        .from(contentFiles)
-        .where(eq(contentFiles.storageProvider, 's3'));
-      tigrisTrackedBytes = Number(tAgg?.total || 0);
       if (getObjectStorageConfig()) {
         const t0 = Date.now();
         const head = await headObjectInStorage('__monitoring_health_probe__');
@@ -2013,48 +1350,47 @@ async function captureAndPersistSnapshot(): Promise<void> {
       }
     } catch {}
 
-    await db.insert(monitoringSystemSnapshots).values({
+    await recFn({
       environment: env,
       recordedAt: new Date(),
-      processCpuPct: String(resData.nodeProcess.processCpuPct.toFixed(2)),
+      processCpuPct: Math.round(resData.nodeProcess.processCpuPct * 100) / 100,
       processRssBytes: resData.nodeProcess.rssBytes,
       processHeapUsedBytes: resData.nodeProcess.heapUsedBytes,
       processHeapTotalBytes: resData.nodeProcess.heapTotalBytes,
       processHeapLimitBytes: resData.nodeProcess.heapLimitBytes,
       eventLoopP95Ms:
         resData.nodeProcess.eventLoopP95Ms !== null
-          ? String(resData.nodeProcess.eventLoopP95Ms.toFixed(2))
+          ? Math.round(resData.nodeProcess.eventLoopP95Ms * 100) / 100
           : null,
       containerMemUsedBytes: resData.hostContainer.containerMemUsedBytes,
       containerMemLimitBytes: resData.hostContainer.containerMemLimitBytes,
-      activeUsersCount,
+      activeUsersCount: ctx.activeUsersCount,
       apiReqPerMin: live.apiReqPerMin,
-      apiAvgMs: live.apiAvgMs !== null ? String(live.apiAvgMs.toFixed(2)) : null,
-      apiP95Ms: live.apiP95Ms !== null ? String(live.apiP95Ms.toFixed(2)) : null,
+      apiAvgMs: live.apiAvgMs !== null ? Math.round(live.apiAvgMs * 100) / 100 : null,
+      apiP95Ms: live.apiP95Ms !== null ? Math.round(live.apiP95Ms * 100) / 100 : null,
       apiErrorCount: live.apiErrorCount,
       apiBytesIn: live.apiBytesIn,
       apiBytesOut: live.apiBytesOut,
       originStaticBytesOut: live.originStaticBytesOut,
-      dbSizeBytes,
-      dbActiveConns,
-      tigrisTrackedBytes,
+      dbSizeBytes: ctx.dbSizeBytes,
+      dbActiveConns: ctx.dbActiveConns,
+      tigrisTrackedBytes: ctx.tigrisTrackedBytes,
       tigrisLatencyMs,
     });
 
-    const maxConns = Number(
-      (pool as unknown as { options?: { max?: number } }).options?.max || process.env.PG_POOL_MAX || 12
+    await evaluateAlertRules(
+      env,
+      {
+        process_cpu_pct: resData.nodeProcess.processCpuPct,
+        heap_utilization_pct: resData.nodeProcess.heapUtilizationPct,
+        event_loop_p95_ms: resData.nodeProcess.eventLoopP95Ms,
+        api_p95_ms: live.apiP95Ms,
+        api_error_count_1m: live.apiErrorCount,
+        db_pool_utilization_pct: null,
+        tigris_latency_ms: tigrisLatencyMs,
+      },
+      { evaluateMongoFn: options?.evaluateMongoRulesFn }
     );
-    const poolUtilPct = maxConns > 0 ? Math.round((pool.totalCount / maxConns) * 1000) / 10 : null;
-
-    await evaluateAlertRules(env, {
-      process_cpu_pct: resData.nodeProcess.processCpuPct,
-      heap_utilization_pct: resData.nodeProcess.heapUtilizationPct,
-      event_loop_p95_ms: resData.nodeProcess.eventLoopP95Ms,
-      api_p95_ms: live.apiP95Ms,
-      api_error_count_1m: live.apiErrorCount,
-      db_pool_utilization_pct: poolUtilPct,
-      tigris_latency_ms: tigrisLatencyMs,
-    });
   } catch (err) {
     recordMonitoringLog({
       severity: 'warn',
@@ -2065,28 +1401,13 @@ async function captureAndPersistSnapshot(): Promise<void> {
   }
 }
 
-// ===== BOUNDED RETENTION CLEANUP (500 ROWS/BATCH, MAX 10 BATCHES, 1,200ms BUDGET, 3s TX TIMEOUT) =====
+// ===== BOUNDED RETENTION CLEANUP (MONGODB-ONLY) =====
 let cleanupRunning = false;
 let catchUpTimer: ReturnType<typeof setTimeout> | null = null;
 
-async function runBoundedDelete(deleteSqlFactory: () => ReturnType<typeof sql>): Promise<number> {
-  let deletedTotal = 0;
-  const startMs = Date.now();
-  for (let batch = 0; batch < 10; batch += 1) {
-    if (Date.now() - startMs > 1200) break;
-    const count = await db.transaction(async (tx) => {
-      await tx.execute(sql`SET LOCAL statement_timeout = 3000`);
-      const res = await tx.execute(deleteSqlFactory());
-      return Number((res as unknown as { rowCount?: number }).rowCount || 0);
-    });
-    deletedTotal += count;
-    if (count < 500) break;
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  return deletedTotal;
-}
-
-export async function runMonitoringRetentionCleanup(): Promise<{
+export async function runMonitoringRetentionCleanup(options?: {
+  runMongoRetentionFn?: typeof runMonitoringRetentionCleanupMongo;
+}): Promise<{
   skipped: boolean;
   deleted: Record<string, number>;
   backlogDetected: boolean;
@@ -2097,140 +1418,85 @@ export async function runMonitoringRetentionCleanup(): Promise<{
   }
   cleanupRunning = true;
   const env = envState.environment;
-  const deleted: Record<string, number> = {
-    snapshots: 0,
-    rollups: 0,
-    userDaily: 0,
-    alerts: 0,
-    logs: 0,
-  };
-  let backlogDetected = false;
 
   try {
-    const cycleStart = Date.now();
-
-    deleted.snapshots = await runBoundedDelete(() => sql`
-      DELETE FROM monitoring_system_snapshots
-      WHERE id IN (
-        SELECT id FROM monitoring_system_snapshots
-        WHERE environment = ${env} AND recorded_at < NOW() - INTERVAL '7 days'
-        ORDER BY recorded_at ASC
-        LIMIT 500
-      )
-    `);
-
-    if (Date.now() - cycleStart < 1200) {
-      deleted.rollups = await runBoundedDelete(() => sql`
-        DELETE FROM monitoring_telemetry_rollups
-        WHERE id IN (
-          SELECT id FROM monitoring_telemetry_rollups
-          WHERE environment = ${env} AND bucket_hour < NOW() - INTERVAL '30 days'
-          ORDER BY bucket_hour ASC
-          LIMIT 500
-        )
-      `);
-    }
-
-    if (Date.now() - cycleStart < 1200) {
-      const { visitDate: cutoffDate } = getIstCalendarDate(
-        new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
-      );
-      deleted.userDaily = await runBoundedDelete(() => sql`
-        DELETE FROM monitoring_user_daily_usage
-        WHERE id IN (
-          SELECT id FROM monitoring_user_daily_usage
-          WHERE environment = ${env} AND usage_date < ${cutoffDate}::date
-          ORDER BY usage_date ASC
-          LIMIT 500
-        )
-      `);
-    }
-
-    if (Date.now() - cycleStart < 1200) {
-      deleted.alerts = await runBoundedDelete(() => sql`
-        DELETE FROM monitoring_alert_events
-        WHERE id IN (
-          SELECT id FROM monitoring_alert_events
-          WHERE environment = ${env} AND status = 'resolved' AND resolved_at < NOW() - INTERVAL '30 days'
-          ORDER BY resolved_at ASC
-          LIMIT 500
-        )
-      `);
-    }
-
-    if (Date.now() - cycleStart < 1200) {
-      deleted.logs = await runBoundedDelete(() => sql`
-        DELETE FROM monitoring_logs
-        WHERE id IN (
-          SELECT id FROM monitoring_logs
-          WHERE environment = ${env}
-            AND (
-              created_at < NOW() - INTERVAL '14 days'
-              OR id NOT IN (
-                SELECT id FROM monitoring_logs
-                WHERE environment = ${env}
-                ORDER BY created_at DESC, id DESC
-                LIMIT 5000
-              )
-            )
-          LIMIT 500
-        )
-      `);
-    }
-
-    // Backlog detection across expired rows + total logs
-    const backlogRes = await db.execute(sql`
-      SELECT
-        (SELECT COUNT(*)::int FROM monitoring_system_snapshots WHERE environment = ${env} AND recorded_at < NOW() - INTERVAL '7 days') AS exp_snaps,
-        (SELECT COUNT(*)::int FROM monitoring_logs WHERE environment = ${env}) AS total_logs
-    `);
-    const br = (backlogRes.rows?.[0] || {}) as Record<string, unknown>;
-    const expSnaps = Number(br.exp_snaps || 0);
-    const totalLogs = Number(br.total_logs || 0);
-
-    if (totalLogs > 10_000) {
+    const fn = options?.runMongoRetentionFn ?? runMonitoringRetentionCleanupMongo;
+    const cutoffDate = getIstCalendarDate(
+      new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+    ).visitDate;
+    const res = await fn(env, { istCutoffDate30d: cutoffDate });
+    if (res.shouldThrottleInfoLogs) {
       logBacklogThrottleActive = true;
       recordMonitoringLog({
         severity: 'warn',
         service: 'telemetry',
         category: 'retention',
         code: 'LOG_BACKLOG_THROTTLE',
-        message: `monitoring_logs reached ${totalLogs} rows (>10,000); non-critical info DB logging throttled while catch-up cleanup runs.`,
-        meta: { backlog: totalLogs },
+        message: `monitoring_logs reached ${res.totalLogs} rows (>10,000); non-critical info DB logging throttled while catch-up cleanup runs.`,
+        meta: { backlog: res.totalLogs },
       });
     } else {
       logBacklogThrottleActive = false;
     }
-
-    if (expSnaps > 2500 || totalLogs > 7500) {
-      backlogDetected = true;
-      if (!catchUpTimer) {
-        catchUpTimer = setTimeout(() => {
-          catchUpTimer = null;
-          runMonitoringRetentionCleanup().catch(() => {});
-        }, 60_000);
-        catchUpTimer.unref?.();
-      }
+    if (res.backlogDetected && !catchUpTimer) {
+      catchUpTimer = setTimeout(() => {
+        catchUpTimer = null;
+        runMonitoringRetentionCleanup(options).catch(() => {});
+      }, 60_000);
+      catchUpTimer.unref?.();
     }
-
-    return { skipped: false, deleted, backlogDetected };
+    return { skipped: false, deleted: res.deleted, backlogDetected: res.backlogDetected };
   } catch (err) {
     recordMonitoringLog({
       severity: 'warn',
       service: 'telemetry',
       category: 'retention',
-      message: `Retention cleanup warning: ${err instanceof Error ? err.message : 'db error'}`,
+      message: `MongoDB retention cleanup warning: ${err instanceof Error ? err.message : 'db error'}`,
     });
-    return { skipped: false, deleted, backlogDetected };
+    return {
+      skipped: false,
+      deleted: { snapshots: 0, rollups: 0, userDaily: 0, alerts: 0, logs: 0 },
+      backlogDetected: false,
+    };
   } finally {
     cleanupRunning = false;
   }
 }
 
 // ===== COLLECTOR TIMERS & GRACEFUL FLUSH =====
+let initTimer: ReturnType<typeof setTimeout> | null = null;
 let snapshotTimer: ReturnType<typeof setInterval> | null = null;
 let userFlushTimer: ReturnType<typeof setInterval> | null = null;
 let retentionTimer: ReturnType<typeof setInterval> | null = null;
+let collectorStarted = false;
+
+export function isMonitoringCollectorActive(): boolean {
+  return Boolean(initTimer || snapshotTimer || userFlushTimer || retentionTimer || catchUpTimer);
+}
+
+export function stopMonitoringCollector(): void {
+  if (initTimer) {
+    clearTimeout(initTimer);
+    initTimer = null;
+  }
+  if (snapshotTimer) {
+    clearInterval(snapshotTimer);
+    snapshotTimer = null;
+  }
+  if (userFlushTimer) {
+    clearInterval(userFlushTimer);
+    userFlushTimer = null;
+  }
+  if (retentionTimer) {
+    clearInterval(retentionTimer);
+    retentionTimer = null;
+  }
+  if (catchUpTimer) {
+    clearTimeout(catchUpTimer);
+    catchUpTimer = null;
+  }
+  collectorStarted = false;
+}
 
 export function startMonitoringCollector(): void {
   const envState = getMonitoringEnvState();
@@ -2247,18 +1513,24 @@ export function startMonitoringCollector(): void {
   }
 
   const env = envState.environment;
-  ensureAlertRulesSeeded(env).catch(() => {});
+  if (collectorStarted && snapshotTimer) {
+    return;
+  }
+  stopMonitoringCollector();
+  collectorStarted = true;
+
   recordMonitoringLog({
     severity: 'info',
     service: 'telemetry',
     category: 'lifecycle',
-    code: 'COLLECTOR_STARTED',
-    message: `Monitoring collector initialized for environment="${env}" (${envState.label}).`,
+    code: 'COLLECTOR_STARTED_MONGO',
+    message: `Monitoring collector initialized on mongodb for environment="${env}" (${envState.label}).`,
     meta: { env },
   });
 
-  // Initial snapshot after 4s warm-up
-  const initTimer = setTimeout(() => {
+  // Initial snapshot after 4s warm-up (tracked so shutdown clears it cleanly)
+  initTimer = setTimeout(() => {
+    initTimer = null;
     captureAndPersistSnapshot().catch(() => {});
   }, 4_000);
   initTimer.unref?.();
@@ -2286,19 +1558,12 @@ export function startMonitoringCollector(): void {
 }
 
 export async function flushMonitoringBuffers(): Promise<void> {
-  if (snapshotTimer) {
-    clearInterval(snapshotTimer);
-    snapshotTimer = null;
-  }
-  if (userFlushTimer) {
-    clearInterval(userFlushTimer);
-    userFlushTimer = null;
-  }
-  if (retentionTimer) {
-    clearInterval(retentionTimer);
-    retentionTimer = null;
-  }
-  await Promise.allSettled([flushRollupBuffers(), flushUserDailyBuffers(), flushPendingLogs()]);
+  stopMonitoringCollector();
+  await Promise.allSettled([
+    flushRollupBuffers(),
+    flushUserDailyBuffers(),
+    flushPendingLogs(),
+  ]);
 }
 
 // ===== QUERY & PROJECTION HELPERS FOR /api/admin/monitoring/* =====
@@ -2324,1083 +1589,4 @@ export function rangeToSinceDate(range: MonitoringRange): Date {
     case '30d':
       return new Date(now - 30 * 24 * 60 * 60 * 1000);
   }
-}
-
-export async function getCollectionMetadata(envState: MonitoringEnvState) {
-  if (!envState.valid || !envState.environment) {
-    return {
-      environment: envState,
-      collectionStartedAt: serverBootAt.toISOString(),
-      hoursCollected: 0,
-      has24hBaseline: false,
-      lastUpdatedAt: new Date().toISOString(),
-    };
-  }
-  const env = envState.environment;
-  let earliestIso = serverBootAt.toISOString();
-  try {
-    const res = await db.execute(sql`
-      SELECT LEAST(
-        COALESCE((SELECT MIN(recorded_at) FROM monitoring_system_snapshots WHERE environment = ${env}), NOW()),
-        COALESCE((SELECT MIN(bucket_hour) FROM monitoring_telemetry_rollups WHERE environment = ${env}), NOW()),
-        COALESCE((SELECT MIN(created_at) FROM monitoring_logs WHERE environment = ${env}), NOW())
-      ) AS started_at
-    `);
-    const raw = (res.rows?.[0] as Record<string, unknown>)?.started_at;
-    if (raw) {
-      const d = new Date(String(raw));
-      if (!Number.isNaN(d.getTime())) earliestIso = d.toISOString();
-    }
-  } catch {}
-  const hoursCollected = Math.max(
-    0,
-    Math.round(((Date.now() - new Date(earliestIso).getTime()) / (60 * 60 * 1000)) * 10) / 10
-  );
-  return {
-    environment: envState,
-    collectionStartedAt: earliestIso,
-    hoursCollected,
-    has24hBaseline: hoursCollected >= 24,
-    lastUpdatedAt: new Date().toISOString(),
-  };
-}
-
-export async function getOverviewDashboardData(range: MonitoringRange) {
-  const envState = getMonitoringEnvState();
-  const meta = await getCollectionMetadata(envState);
-  const resources = sampleProcessAndHostResources();
-  const live = getLiveMinuteMetrics();
-  const dbProbe = await probeDatabaseDiagnostics();
-  const tigrisProbe = await probeTigrisStorageDiagnostics();
-  const servicesMatrix = await getServicesHealthMatrix();
-  const repoProductionConfig = getRepoProductionConfig();
-
-  let activeUsersNow = 0;
-  let totalRegisteredUsers = 0;
-  let openAlertsCount = 0;
-  try {
-    const fiveMinsAgo = new Date(Date.now() - 5 * 60 * 1000);
-    const [act] = await db
-      .select({ cnt: sql<number>`COUNT(DISTINCT ${userActivitySessions.userId})::int` })
-      .from(userActivitySessions)
-      .innerJoin(users, eq(userActivitySessions.userId, users.id))
-      .where(
-        and(
-          gte(userActivitySessions.lastSeenAt, fiveMinsAgo),
-          sql`lower(${users.email}) <> 'personal.shubham1872@gmail.com'`
-        )
-      );
-    activeUsersNow = Number(act?.cnt || 0);
-    const [uCnt] = await db
-      .select({ cnt: sql<number>`COUNT(*)::int` })
-      .from(users)
-      .where(sql`lower(${users.email}) <> 'personal.shubham1872@gmail.com'`);
-    totalRegisteredUsers = Number(uCnt?.cnt || 0);
-  } catch {}
-
-  let history: Array<{
-    recordedAt: string;
-    processCpuPct: number | null;
-    processRssBytes: number | null;
-    processHeapUsedBytes: number | null;
-    activeUsersCount: number;
-    apiReqPerMin: number;
-    apiAvgMs: number | null;
-    apiP95Ms: number | null;
-    apiErrorCount: number;
-    dbSizeBytes: number | null;
-    tigrisTrackedBytes: number | null;
-  }> = [];
-
-  if (envState.valid && envState.environment) {
-    const env = envState.environment;
-    const since = rangeToSinceDate(range === '30d' ? '7d' : range);
-    try {
-      const snaps = await db
-        .select()
-        .from(monitoringSystemSnapshots)
-        .where(
-          and(
-            eq(monitoringSystemSnapshots.environment, env),
-            gte(monitoringSystemSnapshots.recordedAt, since)
-          )
-        )
-        .orderBy(monitoringSystemSnapshots.recordedAt)
-        .limit(300);
-
-      history = snaps.map((s) => ({
-        recordedAt: s.recordedAt.toISOString(),
-        processCpuPct: s.processCpuPct !== null ? Number(s.processCpuPct) : null,
-        processRssBytes: s.processRssBytes,
-        processHeapUsedBytes: s.processHeapUsedBytes,
-        activeUsersCount: s.activeUsersCount,
-        apiReqPerMin: s.apiReqPerMin,
-        apiAvgMs: s.apiAvgMs !== null ? Number(s.apiAvgMs) : null,
-        apiP95Ms: s.apiP95Ms !== null ? Number(s.apiP95Ms) : null,
-        apiErrorCount: s.apiErrorCount,
-        dbSizeBytes: s.dbSizeBytes,
-        tigrisTrackedBytes: s.tigrisTrackedBytes,
-      }));
-
-      const [al] = await db
-        .select({ cnt: sql<number>`COUNT(*)::int` })
-        .from(monitoringAlertEvents)
-        .where(
-          and(
-            eq(monitoringAlertEvents.environment, env),
-            sql`${monitoringAlertEvents.status} IN ('open', 'acknowledged')`
-          )
-        );
-      openAlertsCount = Number(al?.cnt || 0);
-    } catch {}
-  }
-
-  return {
-    ...meta,
-    range,
-    kpis: {
-      cpuUsagePct: resources.nodeProcess.processCpuPct,
-      ramUsedBytes: resources.nodeProcess.rssBytes,
-      ramHeapUsedBytes: resources.nodeProcess.heapUsedBytes,
-      ramHeapLimitBytes: resources.nodeProcess.heapLimitBytes,
-      containerMemUsedBytes: resources.hostContainer.containerMemUsedBytes,
-      containerMemLimitBytes: resources.hostContainer.containerMemLimitBytes,
-      activeUsersNow,
-      totalRegisteredUsers,
-      dbSizeBytes: dbProbe.dbSizeBytes,
-      dbQuotaBytes: dbProbe.quotaBytes,
-      dbActiveConns: dbProbe.connections.active,
-      tigrisTrackedBytes: tigrisProbe.metadataInventory.s3TrackedBytes,
-      tigrisTrackedFiles: tigrisProbe.metadataInventory.s3TrackedFiles,
-      tigrisLatencyMs: tigrisProbe.headLatencyMs,
-      serverHealth: servicesMatrix.overallStatus,
-      openAlertsCount,
-      apiReqPerMin: live.apiReqPerMin,
-      apiP95Ms: live.apiP95Ms,
-    },
-    history,
-    servicesSummary: servicesMatrix.services,
-    repoProductionConfig,
-  };
-}
-
-export async function getResourcesDashboardData(range: MonitoringRange) {
-  const envState = getMonitoringEnvState();
-  const meta = await getCollectionMetadata(envState);
-  const current = sampleProcessAndHostResources();
-  const repoProductionConfig = getRepoProductionConfig();
-
-  let history: Array<{
-    recordedAt: string;
-    processCpuPct: number | null;
-    processRssBytes: number | null;
-    processHeapUsedBytes: number | null;
-    processHeapLimitBytes: number | null;
-    eventLoopP95Ms: number | null;
-    containerMemUsedBytes: number | null;
-    containerMemLimitBytes: number | null;
-  }> = [];
-
-  if (envState.valid && envState.environment) {
-    const since = rangeToSinceDate(range === '30d' ? '7d' : range);
-    try {
-      const snaps = await db
-        .select()
-        .from(monitoringSystemSnapshots)
-        .where(
-          and(
-            eq(monitoringSystemSnapshots.environment, envState.environment),
-            gte(monitoringSystemSnapshots.recordedAt, since)
-          )
-        )
-        .orderBy(monitoringSystemSnapshots.recordedAt)
-        .limit(300);
-
-      history = snaps.map((s) => ({
-        recordedAt: s.recordedAt.toISOString(),
-        processCpuPct: s.processCpuPct !== null ? Number(s.processCpuPct) : null,
-        processRssBytes: s.processRssBytes,
-        processHeapUsedBytes: s.processHeapUsedBytes,
-        processHeapLimitBytes: s.processHeapLimitBytes,
-        eventLoopP95Ms: s.eventLoopP95Ms !== null ? Number(s.eventLoopP95Ms) : null,
-        containerMemUsedBytes: s.containerMemUsedBytes,
-        containerMemLimitBytes: s.containerMemLimitBytes,
-      }));
-    } catch {}
-  }
-
-  return {
-    ...meta,
-    range,
-    current,
-    history,
-    repoProductionConfig,
-  };
-}
-
-export async function getUserResourceAttributionData(params: {
-  range: MonitoringRange;
-  search: string;
-  statusFilter: string;
-  sortBy: string;
-  sortDir: 'asc' | 'desc';
-  page: number;
-  pageSize: number;
-}) {
-  const envState = getMonitoringEnvState();
-  const meta = await getCollectionMetadata(envState);
-  const resources = sampleProcessAndHostResources();
-
-  const daysLookback = params.range === '30d' ? 30 : params.range === '7d' ? 7 : 1;
-  const { visitDate: sinceDate } = getIstCalendarDate(
-    new Date(Date.now() - (daysLookback - 1) * 24 * 60 * 60 * 1000)
-  );
-  const { visitDate: todayDate } = getIstCalendarDate();
-
-  // Merge in-memory deltas for today/recent window with persisted monitoring_user_daily_usage
-  const memDeltasByUser = new Map<
-    number,
-    { apiRequests: number; errorRequests: number; bytesIn: number; bytesOut: number; handlerDurationMs: number }
-  >();
-  if (envState.valid && envState.environment) {
-    const addDelta = (d: UserDailyDelta) => {
-      if (d.environment !== envState.environment || d.usageDate < sinceDate) return;
-      const cur = memDeltasByUser.get(d.userId) || {
-        apiRequests: 0,
-        errorRequests: 0,
-        bytesIn: 0,
-        bytesOut: 0,
-        handlerDurationMs: 0,
-      };
-      cur.apiRequests += d.apiRequests;
-      cur.errorRequests += d.errorRequests;
-      cur.bytesIn += d.bytesIn;
-      cur.bytesOut += d.bytesOut;
-      cur.handlerDurationMs += d.handlerDurationMs;
-      memDeltasByUser.set(d.userId, cur);
-    };
-    for (const d of pendingUserRetryQueue) addDelta(d);
-    for (const d of userDeltaBuffer.values()) addDelta(d);
-  }
-
-  // Query users (explicitly excluding Primary Super Admin) + latest session + content read/upload counts + persisted usage
-  const userRows = await db
-    .select({
-      id: users.id,
-      publicUid: users.publicUid,
-      username: users.username,
-      name: users.name,
-      email: users.email,
-      role: users.role,
-      accountStatus: users.status,
-    })
-    .from(users)
-    .where(sql`lower(${users.email}) <> 'personal.shubham1872@gmail.com'`);
-
-  const latestSessions = new Map<
-    number,
-    { durationSeconds: number; lastSeenAt: Date; pagePath: string | null }
-  >();
-  try {
-    const sessRes = await db.execute(sql`
-      SELECT DISTINCT ON (user_id)
-        user_id, duration_seconds, last_seen_at, page_path
-      FROM user_activity_sessions
-      ORDER BY user_id, last_seen_at DESC
-    `);
-    for (const r of (sessRes.rows || []) as Array<Record<string, unknown>>) {
-      latestSessions.set(Number(r.user_id), {
-        durationSeconds: Number(r.duration_seconds || 0),
-        lastSeenAt: new Date(String(r.last_seen_at)),
-        pagePath: r.page_path ? String(r.page_path) : null,
-      });
-    }
-  } catch {}
-
-  const persistedUsage = new Map<
-    number,
-    { apiRequests: number; errorRequests: number; bytesIn: number; bytesOut: number; handlerDurationMs: number }
-  >();
-  if (envState.valid && envState.environment) {
-    try {
-      const uRows = await db
-        .select({
-          userId: monitoringUserDailyUsage.userId,
-          apiRequests: sql<number>`COALESCE(SUM(${monitoringUserDailyUsage.apiRequests}), 0)::int`,
-          errorRequests: sql<number>`COALESCE(SUM(${monitoringUserDailyUsage.errorRequests}), 0)::int`,
-          bytesIn: sql<number>`COALESCE(SUM(${monitoringUserDailyUsage.bytesIn}), 0)::bigint`,
-          bytesOut: sql<number>`COALESCE(SUM(${monitoringUserDailyUsage.bytesOut}), 0)::bigint`,
-          handlerDurationMs: sql<number>`COALESCE(SUM(${monitoringUserDailyUsage.handlerDurationMs}), 0)::bigint`,
-        })
-        .from(monitoringUserDailyUsage)
-        .where(
-          and(
-            eq(monitoringUserDailyUsage.environment, envState.environment),
-            gte(monitoringUserDailyUsage.usageDate, sinceDate)
-          )
-        )
-        .groupBy(monitoringUserDailyUsage.userId);
-      for (const ur of uRows) {
-        persistedUsage.set(ur.userId, {
-          apiRequests: Number(ur.apiRequests || 0),
-          errorRequests: Number(ur.errorRequests || 0),
-          bytesIn: Number(ur.bytesIn || 0),
-          bytesOut: Number(ur.bytesOut || 0),
-          handlerDurationMs: Number(ur.handlerDurationMs || 0),
-        });
-      }
-    } catch {}
-  }
-
-  // Reading seconds & uploads/storage per user
-  const readingSecondsByUser = new Map<number, number>();
-  const uploadBytesByUser = new Map<number, { files: number; bytes: number }>();
-  const downloadBytesByUser = new Map<number, number>();
-  try {
-    const rRes = await db.execute(sql`
-      SELECT user_id, COALESCE(SUM(active_seconds), 0)::bigint AS secs
-      FROM content_view_sessions
-      WHERE user_id IS NOT NULL AND started_at >= ${rangeToSinceDate(params.range)}
-      GROUP BY user_id
-    `);
-    for (const r of (rRes.rows || []) as Array<Record<string, unknown>>) {
-      readingSecondsByUser.set(Number(r.user_id), Number(r.secs || 0));
-    }
-
-    const upRes = await db.execute(sql`
-      SELECT c.creator_id AS user_id, COUNT(cf.id)::int AS files, COALESCE(SUM(cf.size_bytes), 0)::bigint AS bytes
-      FROM content_files cf
-      JOIN contents c ON c.id = cf.content_id
-      GROUP BY c.creator_id
-    `);
-    for (const r of (upRes.rows || []) as Array<Record<string, unknown>>) {
-      uploadBytesByUser.set(Number(r.user_id), {
-        files: Number(r.files || 0),
-        bytes: Number(r.bytes || 0),
-      });
-    }
-
-    const dlRes = await db.execute(sql`
-      SELECT p.user_id, COALESCE(SUM(cf.size_bytes), 0)::bigint AS est_bytes
-      FROM purchases p
-      JOIN content_files cf ON cf.content_id = p.content_id
-      WHERE p.status = 'active'
-      GROUP BY p.user_id
-    `);
-    for (const r of (dlRes.rows || []) as Array<Record<string, unknown>>) {
-      downloadBytesByUser.set(Number(r.user_id), Number(r.est_bytes || 0));
-    }
-  } catch {}
-
-  const nowMs = Date.now();
-  let totalHandlerMsAll = 0;
-  let totalActiveSessionsCount = 0;
-
-  const enriched = userRows.map((u) => {
-    const sess = latestSessions.get(u.id);
-    let liveStatus: 'Active' | 'Idle' | 'Inactive' | 'Disconnected' = 'Disconnected';
-    if (sess) {
-      const ageMs = nowMs - sess.lastSeenAt.getTime();
-      if (ageMs <= 2 * 60_000) {
-        liveStatus = 'Active';
-        totalActiveSessionsCount += 1;
-      } else if (ageMs <= 10 * 60_000) {
-        liveStatus = 'Idle';
-      } else if (ageMs <= 60 * 60_000) {
-        liveStatus = 'Inactive';
-      }
-    }
-
-    const p = persistedUsage.get(u.id);
-    const m = memDeltasByUser.get(u.id);
-    const apiRequests = (p?.apiRequests || 0) + (m?.apiRequests || 0);
-    const errorRequests = (p?.errorRequests || 0) + (m?.errorRequests || 0);
-    const bytesIn = (p?.bytesIn || 0) + (m?.bytesIn || 0);
-    const bytesOut = (p?.bytesOut || 0) + (m?.bytesOut || 0);
-    const handlerDurationMs = (p?.handlerDurationMs || 0) + (m?.handlerDurationMs || 0);
-    totalHandlerMsAll += handlerDurationMs;
-
-    const up = uploadBytesByUser.get(u.id) || { files: 0, bytes: 0 };
-    const readingSeconds = readingSecondsByUser.get(u.id) || 0;
-    const purchasedMediaBytes = downloadBytesByUser.get(u.id) || 0;
-
-    return {
-      userId: u.id,
-      publicUid: u.publicUid,
-      username: u.username,
-      name: u.name,
-      role: u.role,
-      liveStatus,
-      sessionDurationSeconds: sess?.durationSeconds || 0,
-      lastSeenAt: sess ? sess.lastSeenAt.toISOString() : null,
-      currentPath: sess?.pagePath || null,
-      apiRequests,
-      errorRequests,
-      bytesIn,
-      bytesOut,
-      handlerDurationMs,
-      readingSeconds,
-      uploadedFilesCount: up.files,
-      uploadedBytes: up.bytes,
-      purchasedMediaBytes,
-      estimatedCpuPctShare: 0,
-      estimatedRamBytesShare: 0,
-    };
-  });
-
-  // Compute transparent Estimated CPU % and RAM Share across observed handler time & active sessions
-  for (const row of enriched) {
-    const durShare = totalHandlerMsAll > 0 ? row.handlerDurationMs / totalHandlerMsAll : 0;
-    const activeWeight =
-      row.liveStatus === 'Active' && totalActiveSessionsCount > 0 ? 1 / totalActiveSessionsCount : 0;
-    const combinedWeight = durShare > 0 ? durShare * 0.7 + activeWeight * 0.3 : activeWeight;
-    row.estimatedCpuPctShare =
-      Math.round(resources.nodeProcess.processCpuPct * combinedWeight * 100) / 100;
-    row.estimatedRamBytesShare = Math.round(resources.nodeProcess.heapUsedBytes * combinedWeight);
-  }
-
-  // Summary counts before filtering
-  const summary = {
-    totalTrackedUsers: enriched.length,
-    activeCount: enriched.filter((r) => r.liveStatus === 'Active').length,
-    idleCount: enriched.filter((r) => r.liveStatus === 'Idle').length,
-    inactiveCount: enriched.filter((r) => r.liveStatus === 'Inactive').length,
-    disconnectedCount: enriched.filter((r) => r.liveStatus === 'Disconnected').length,
-    todayDateIst: todayDate,
-    inMemoryBufferedUsers: userDeltaBuffer.size,
-    retryQueueSize: pendingUserRetryQueue.length,
-    processCpuPct: resources.nodeProcess.processCpuPct,
-    processHeapUsedBytes: resources.nodeProcess.heapUsedBytes,
-    attributionMethodology:
-      'CPU and RAM shares are Estimated by weighting the shared Node.js process CPU% and V8 heapUsed across each user’s measured API handler duration (70%) and active session presence (30%). Request counts, bytes, handler duration, reading seconds, and uploads are Measured.',
-  };
-
-  // Search & Status filter
-  const q = params.search.trim().replace(/^@+/, '').toLowerCase();
-  const filtered = enriched.filter((r) => {
-    if (params.statusFilter !== 'all' && r.liveStatus.toLowerCase() !== params.statusFilter.toLowerCase()) {
-      return false;
-    }
-    if (!q) return true;
-    return (
-      r.name.toLowerCase().includes(q) ||
-      (r.publicUid && r.publicUid.toLowerCase().includes(q)) ||
-      (r.username && r.username.toLowerCase().includes(q))
-    );
-  });
-
-  // Sort
-  const dir = params.sortDir === 'asc' ? 1 : -1;
-  filtered.sort((a, b) => {
-    switch (params.sortBy) {
-      case 'requests':
-        return (a.apiRequests - b.apiRequests) * dir;
-      case 'bandwidth':
-        return (a.bytesIn + a.bytesOut - (b.bytesIn + b.bytesOut)) * dir;
-      case 'handlerMs':
-        return (a.handlerDurationMs - b.handlerDurationMs) * dir;
-      case 'reading':
-        return (a.readingSeconds - b.readingSeconds) * dir;
-      case 'uploads':
-        return (a.uploadedBytes - b.uploadedBytes) * dir;
-      case 'session':
-        return (a.sessionDurationSeconds - b.sessionDurationSeconds) * dir;
-      case 'cpu':
-        return (a.estimatedCpuPctShare - b.estimatedCpuPctShare) * dir;
-      default: {
-        const order = { Active: 0, Idle: 1, Inactive: 2, Disconnected: 3 };
-        const diff = (order[a.liveStatus] - order[b.liveStatus]) * (params.sortDir === 'asc' ? 1 : -1);
-        return diff !== 0 ? diff : b.apiRequests - a.apiRequests;
-      }
-    }
-  });
-
-  const totalItems = filtered.length;
-  const totalPages = Math.max(1, Math.ceil(totalItems / params.pageSize));
-  const safePage = Math.max(1, Math.min(totalPages, params.page));
-  const startIdx = (safePage - 1) * params.pageSize;
-  const items = filtered.slice(startIdx, startIdx + params.pageSize);
-
-  return {
-    ...meta,
-    range: params.range,
-    summary,
-    pagination: {
-      page: safePage,
-      pageSize: params.pageSize,
-      totalItems,
-      totalPages,
-    },
-    users: items,
-  };
-}
-
-function mergeMemoryRollupsIntoRows(
-  rows: Map<string, RollupAccumulator>,
-  env: MonitoringEnvName | null,
-  since: Date,
-  allowedKinds: Set<TelemetryKind>
-) {
-  if (!env) return;
-  for (const acc of rollupBuffer.values()) {
-    if (acc.environment !== env || !allowedKinds.has(acc.kind) || acc.bucketHour < since) continue;
-    const key = `${acc.kind}|${acc.routeKey}|${acc.method}`;
-    const existing = rows.get(key);
-    if (existing) {
-      existing.hitCount += acc.hitCount;
-      existing.error4xx += acc.error4xx;
-      existing.error5xx += acc.error5xx;
-      existing.timeoutCount += acc.timeoutCount;
-      existing.latencySumMs += acc.latencySumMs;
-      existing.latencyMaxMs = Math.max(existing.latencyMaxMs, acc.latencyMaxMs);
-      mergeHistogramBuckets(existing.latencyBuckets, acc.latencyBuckets);
-      existing.bytesIn += acc.bytesIn;
-      existing.bytesOut += acc.bytesOut;
-      existing.vitalsTtfbSamples += acc.vitalsTtfbSamples;
-      existing.vitalsTtfbSumMs += acc.vitalsTtfbSumMs;
-      existing.vitalsFcpSamples += acc.vitalsFcpSamples;
-      existing.vitalsFcpSumMs += acc.vitalsFcpSumMs;
-      existing.vitalsLcpSamples += acc.vitalsLcpSamples;
-      existing.vitalsLcpSumMs += acc.vitalsLcpSumMs;
-      existing.vitalsInpSamples += acc.vitalsInpSamples;
-      existing.vitalsInpSumMs += acc.vitalsInpSumMs;
-      existing.vitalsLoadSamples += acc.vitalsLoadSamples;
-      existing.vitalsLoadSumMs += acc.vitalsLoadSumMs;
-    } else {
-      rows.set(key, {
-        ...acc,
-        latencyBuckets: [...acc.latencyBuckets],
-      });
-    }
-  }
-}
-
-export async function getPerformanceDashboardData(range: MonitoringRange) {
-  const envState = getMonitoringEnvState();
-  const meta = await getCollectionMetadata(envState);
-  const since = rangeToSinceDate(range);
-
-  const grouped = new Map<string, RollupAccumulator>();
-  const hourlyTrendMap = new Map<
-    string,
-    {
-      bucketHour: string;
-      apiHits: number;
-      apiErrors: number;
-      apiLatencySumMs: number;
-      apiBuckets: number[];
-    }
-  >();
-
-  if (envState.valid && envState.environment) {
-    const env = envState.environment;
-    try {
-      const dbRows = await db
-        .select()
-        .from(monitoringTelemetryRollups)
-        .where(
-          and(
-            eq(monitoringTelemetryRollups.environment, env),
-            gte(monitoringTelemetryRollups.bucketHour, getFloorHour(since)),
-            sql`${monitoringTelemetryRollups.kind} IN ('api', 'page_hard', 'page_spa')`
-          )
-        );
-
-      for (const r of dbRows) {
-        const kind = r.kind as TelemetryKind;
-        const key = `${kind}|${r.routeKey}|${r.method}`;
-        const existing = grouped.get(key);
-        const rBuckets = Array.isArray(r.latencyBuckets) ? r.latencyBuckets : createEmptyHistogram();
-        if (existing) {
-          existing.hitCount += r.hitCount;
-          existing.error4xx += r.error4xx;
-          existing.error5xx += r.error5xx;
-          existing.timeoutCount += r.timeoutCount;
-          existing.latencySumMs += Number(r.latencySumMs);
-          existing.latencyMaxMs = Math.max(existing.latencyMaxMs, r.latencyMaxMs);
-          mergeHistogramBuckets(existing.latencyBuckets, rBuckets);
-          existing.bytesIn += Number(r.bytesIn);
-          existing.bytesOut += Number(r.bytesOut);
-          existing.vitalsTtfbSamples += r.vitalsTtfbSamples;
-          existing.vitalsTtfbSumMs += Number(r.vitalsTtfbSumMs);
-          existing.vitalsFcpSamples += r.vitalsFcpSamples;
-          existing.vitalsFcpSumMs += Number(r.vitalsFcpSumMs);
-          existing.vitalsLcpSamples += r.vitalsLcpSamples;
-          existing.vitalsLcpSumMs += Number(r.vitalsLcpSumMs);
-          existing.vitalsInpSamples += r.vitalsInpSamples;
-          existing.vitalsInpSumMs += Number(r.vitalsInpSumMs);
-          existing.vitalsLoadSamples += r.vitalsLoadSamples;
-          existing.vitalsLoadSumMs += Number(r.vitalsLoadSumMs);
-        } else {
-          grouped.set(key, {
-            environment: env,
-            bucketHour: r.bucketHour,
-            kind,
-            routeKey: r.routeKey,
-            method: r.method,
-            hitCount: r.hitCount,
-            error4xx: r.error4xx,
-            error5xx: r.error5xx,
-            timeoutCount: r.timeoutCount,
-            latencySumMs: Number(r.latencySumMs),
-            latencyMaxMs: r.latencyMaxMs,
-            latencyBuckets: [...rBuckets],
-            bytesIn: Number(r.bytesIn),
-            bytesOut: Number(r.bytesOut),
-            vitalsTtfbSamples: r.vitalsTtfbSamples,
-            vitalsTtfbSumMs: Number(r.vitalsTtfbSumMs),
-            vitalsFcpSamples: r.vitalsFcpSamples,
-            vitalsFcpSumMs: Number(r.vitalsFcpSumMs),
-            vitalsLcpSamples: r.vitalsLcpSamples,
-            vitalsLcpSumMs: Number(r.vitalsLcpSumMs),
-            vitalsInpSamples: r.vitalsInpSamples,
-            vitalsInpSumMs: Number(r.vitalsInpSumMs),
-            vitalsLoadSamples: r.vitalsLoadSamples,
-            vitalsLoadSumMs: Number(r.vitalsLoadSumMs),
-          });
-        }
-
-        if (kind === 'api') {
-          const hk = r.bucketHour.toISOString();
-          const t = hourlyTrendMap.get(hk) || {
-            bucketHour: hk,
-            apiHits: 0,
-            apiErrors: 0,
-            apiLatencySumMs: 0,
-            apiBuckets: createEmptyHistogram(),
-          };
-          t.apiHits += r.hitCount;
-          t.apiErrors += r.error4xx + r.error5xx;
-          t.apiLatencySumMs += Number(r.latencySumMs);
-          mergeHistogramBuckets(t.apiBuckets, rBuckets);
-          hourlyTrendMap.set(hk, t);
-        }
-      }
-    } catch {}
-
-    mergeMemoryRollupsIntoRows(
-      grouped,
-      env,
-      getFloorHour(since),
-      new Set(['api', 'page_hard', 'page_spa'])
-    );
-  }
-
-  const apiEndpoints = [];
-  const pageMetricsMap = new Map<
-    string,
-    {
-      routeKey: string;
-      hardHits: number;
-      spaHits: number;
-      ttfbSamples: number;
-      ttfbSumMs: number;
-      fcpSamples: number;
-      fcpSumMs: number;
-      lcpSamples: number;
-      lcpSumMs: number;
-      inpSamples: number;
-      inpSumMs: number;
-      loadSamples: number;
-      loadSumMs: number;
-      spaRenderSamples: number;
-      spaRenderSumMs: number;
-    }
-  >();
-
-  let totalApiHits = 0;
-  let totalApi4xx = 0;
-  let totalApi5xx = 0;
-  let totalApiTimeouts = 0;
-  let totalApiLatSum = 0;
-  const globalApiBuckets = createEmptyHistogram();
-
-  for (const row of grouped.values()) {
-    if (row.kind === 'api') {
-      totalApiHits += row.hitCount;
-      totalApi4xx += row.error4xx;
-      totalApi5xx += row.error5xx;
-      totalApiTimeouts += row.timeoutCount;
-      totalApiLatSum += row.latencySumMs;
-      mergeHistogramBuckets(globalApiBuckets, row.latencyBuckets);
-
-      const errTotal = row.error4xx + row.error5xx;
-      apiEndpoints.push({
-        routeKey: row.routeKey,
-        method: row.method,
-        hitCount: row.hitCount,
-        avgMs: row.hitCount > 0 ? Math.round((row.latencySumMs / row.hitCount) * 10) / 10 : null,
-        estimatedHistogramP95Ms: interpolateHistogramP95(row.latencyBuckets),
-        maxMs: row.latencyMaxMs,
-        errorRatePct: row.hitCount > 0 ? Math.round((errTotal / row.hitCount) * 1000) / 10 : 0,
-        error4xx: row.error4xx,
-        error5xx: row.error5xx,
-        timeoutCount: row.timeoutCount,
-        bytesOut: row.bytesOut,
-      });
-    } else if (row.kind === 'page_hard' || row.kind === 'page_spa') {
-      const p = pageMetricsMap.get(row.routeKey) || {
-        routeKey: row.routeKey,
-        hardHits: 0,
-        spaHits: 0,
-        ttfbSamples: 0,
-        ttfbSumMs: 0,
-        fcpSamples: 0,
-        fcpSumMs: 0,
-        lcpSamples: 0,
-        lcpSumMs: 0,
-        inpSamples: 0,
-        inpSumMs: 0,
-        loadSamples: 0,
-        loadSumMs: 0,
-        spaRenderSamples: 0,
-        spaRenderSumMs: 0,
-      };
-      if (row.kind === 'page_hard') {
-        p.hardHits += row.hitCount;
-        p.ttfbSamples += row.vitalsTtfbSamples;
-        p.ttfbSumMs += row.vitalsTtfbSumMs;
-        p.fcpSamples += row.vitalsFcpSamples;
-        p.fcpSumMs += row.vitalsFcpSumMs;
-        p.lcpSamples += row.vitalsLcpSamples;
-        p.lcpSumMs += row.vitalsLcpSumMs;
-        p.inpSamples += row.vitalsInpSamples;
-        p.inpSumMs += row.vitalsInpSumMs;
-        p.loadSamples += row.vitalsLoadSamples;
-        p.loadSumMs += row.vitalsLoadSumMs;
-      } else {
-        p.spaHits += row.hitCount;
-        p.spaRenderSamples += row.hitCount;
-        p.spaRenderSumMs += row.latencySumMs;
-      }
-      pageMetricsMap.set(row.routeKey, p);
-    }
-  }
-
-  apiEndpoints.sort((a, b) => b.hitCount - a.hitCount);
-  const pages = Array.from(pageMetricsMap.values())
-    .map((p) => ({
-      routeKey: p.routeKey,
-      hardLoadCount: p.hardHits,
-      spaTransitionCount: p.spaHits,
-      avgTtfbMs: p.ttfbSamples > 0 ? Math.round(p.ttfbSumMs / p.ttfbSamples) : null,
-      avgFcpMs: p.fcpSamples > 0 ? Math.round(p.fcpSumMs / p.fcpSamples) : null,
-      avgLcpMs: p.lcpSamples > 0 ? Math.round(p.lcpSumMs / p.lcpSamples) : null,
-      avgInpMs: p.inpSamples > 0 ? Math.round(p.inpSumMs / p.inpSamples) : null,
-      avgLoadMs: p.loadSamples > 0 ? Math.round(p.loadSumMs / p.loadSamples) : null,
-      avgSpaRenderMs: p.spaRenderSamples > 0 ? Math.round(p.spaRenderSumMs / p.spaRenderSamples) : null,
-    }))
-    .sort((a, b) => b.hardLoadCount + b.spaTransitionCount - (a.hardLoadCount + a.spaTransitionCount));
-
-  const trends = Array.from(hourlyTrendMap.values())
-    .sort((a, b) => a.bucketHour.localeCompare(b.bucketHour))
-    .map((t) => ({
-      bucketHour: t.bucketHour,
-      hits: t.apiHits,
-      errors: t.apiErrors,
-      avgMs: t.apiHits > 0 ? Math.round((t.apiLatencySumMs / t.apiHits) * 10) / 10 : null,
-      estimatedHistogramP95Ms: interpolateHistogramP95(t.apiBuckets),
-    }));
-
-  return {
-    ...meta,
-    range,
-    summary: {
-      totalApiRequests: totalApiHits,
-      avgApiMs: totalApiHits > 0 ? Math.round((totalApiLatSum / totalApiHits) * 10) / 10 : null,
-      estimatedHistogramP95Ms: interpolateHistogramP95(globalApiBuckets),
-      error4xx: totalApi4xx,
-      error5xx: totalApi5xx,
-      timeoutCount: totalApiTimeouts,
-      p95Note:
-        'P95 values are Estimated Histogram P95 computed from 12 disjoint latency buckets. Returns Not Available if sample count < 2 or if the 95th percentile falls in the >30,000 ms +Inf tail bucket.',
-    },
-    pages,
-    apiEndpoints: apiEndpoints.slice(0, 100),
-    trends,
-  };
-}
-
-export async function getNetworkBandwidthData(range: MonitoringRange) {
-  const envState = getMonitoringEnvState();
-  const meta = await getCollectionMetadata(envState);
-  const since = rangeToSinceDate(range);
-  const grouped = new Map<string, RollupAccumulator>();
-
-  if (envState.valid && envState.environment) {
-    try {
-      const dbRows = await db
-        .select()
-        .from(monitoringTelemetryRollups)
-        .where(
-          and(
-            eq(monitoringTelemetryRollups.environment, envState.environment),
-            gte(monitoringTelemetryRollups.bucketHour, getFloorHour(since)),
-            sql`${monitoringTelemetryRollups.kind} IN ('api', 'origin_static', 'storage_op')`
-          )
-        );
-      for (const r of dbRows) {
-        const key = `${r.kind}|${r.routeKey}|${r.method}`;
-        const cur = grouped.get(key);
-        if (cur) {
-          cur.hitCount += r.hitCount;
-          cur.error4xx += r.error4xx;
-          cur.error5xx += r.error5xx;
-          cur.bytesIn += Number(r.bytesIn);
-          cur.bytesOut += Number(r.bytesOut);
-          cur.latencySumMs += Number(r.latencySumMs);
-        } else {
-          grouped.set(key, {
-            environment: envState.environment,
-            bucketHour: r.bucketHour,
-            kind: r.kind as TelemetryKind,
-            routeKey: r.routeKey,
-            method: r.method,
-            hitCount: r.hitCount,
-            error4xx: r.error4xx,
-            error5xx: r.error5xx,
-            timeoutCount: r.timeoutCount,
-            latencySumMs: Number(r.latencySumMs),
-            latencyMaxMs: r.latencyMaxMs,
-            latencyBuckets: createEmptyHistogram(),
-            bytesIn: Number(r.bytesIn),
-            bytesOut: Number(r.bytesOut),
-            vitalsTtfbSamples: 0,
-            vitalsTtfbSumMs: 0,
-            vitalsFcpSamples: 0,
-            vitalsFcpSumMs: 0,
-            vitalsLcpSamples: 0,
-            vitalsLcpSumMs: 0,
-            vitalsInpSamples: 0,
-            vitalsInpSumMs: 0,
-            vitalsLoadSamples: 0,
-            vitalsLoadSumMs: 0,
-          });
-        }
-      }
-    } catch {}
-
-    mergeMemoryRollupsIntoRows(
-      grouped,
-      envState.environment,
-      getFloorHour(since),
-      new Set(['api', 'origin_static', 'storage_op'])
-    );
-  }
-
-  let apiHits = 0;
-  let apiBytesIn = 0;
-  let apiBytesOut = 0;
-  let originStaticHits = 0;
-  let originStaticBytesOut = 0;
-  const topOriginRoutes: Array<{ routeKey: string; kind: string; hits: number; bytesIn: number; bytesOut: number }> = [];
-
-  for (const row of grouped.values()) {
-    if (row.kind === 'api') {
-      apiHits += row.hitCount;
-      apiBytesIn += row.bytesIn;
-      apiBytesOut += row.bytesOut;
-      topOriginRoutes.push({
-        routeKey: `${row.method} ${row.routeKey}`,
-        kind: 'Express API',
-        hits: row.hitCount,
-        bytesIn: row.bytesIn,
-        bytesOut: row.bytesOut,
-      });
-    } else if (row.kind === 'origin_static') {
-      originStaticHits += row.hitCount;
-      originStaticBytesOut += row.bytesOut;
-      topOriginRoutes.push({
-        routeKey: row.routeKey,
-        kind: 'Origin Static / SSR',
-        hits: row.hitCount,
-        bytesIn: row.bytesIn,
-        bytesOut: row.bytesOut,
-      });
-    }
-  }
-  topOriginRoutes.sort((a, b) => b.bytesOut + b.bytesIn - (a.bytesOut + a.bytesIn));
-
-  // Direct Tigris metadata-recorded upload/download activity
-  let newUploadsCount = 0;
-  let newUploadsBytes = 0;
-  try {
-    const [upAgg] = await db
-      .select({
-        cnt: sql<number>`COUNT(*)::int`,
-        bytes: sql<number>`COALESCE(SUM(${contentFiles.sizeBytes}), 0)::bigint`,
-      })
-      .from(contentFiles)
-      .where(gte(contentFiles.createdAt, since));
-    newUploadsCount = Number(upAgg?.cnt || 0);
-    newUploadsBytes = Number(upAgg?.bytes || 0);
-  } catch {}
-
-  const live = getLiveMinuteMetrics();
-
-  return {
-    ...meta,
-    range,
-    liveRate: {
-      apiReqPerMin: live.apiReqPerMin,
-      apiBytesInPerMin: live.apiBytesIn,
-      apiBytesOutPerMin: live.apiBytesOut,
-      originStaticHitsPerMin: live.originStaticHitsPerMin,
-      originStaticBytesOutPerMin: live.originStaticBytesOut,
-    },
-    channels: {
-      backendExpressApi: {
-        label: 'Backend Express API (/api/*)',
-        badge: 'Measured',
-        hits: apiHits,
-        bytesIn: apiBytesIn,
-        bytesOut: apiBytesOut,
-      },
-      originStaticSsr: {
-        label: 'Express Origin Static & SSR HTML (Origin-Served Only)',
-        badge: 'Measured',
-        hits: originStaticHits,
-        bytesOut: originStaticBytesOut,
-        note: 'Measures assets and HTML served directly by the Node.js Express origin. Requests served from upstream CDN/edge caches do not reach this server.',
-      },
-      upstreamCdnEdge: {
-        label: 'Upstream CDN / Edge Bandwidth (Render / Cloudflare)',
-        badge: 'Not Available',
-        value: null,
-        note: 'Not Available: No Cloudflare or Render edge analytics API integration is configured.',
-      },
-      directTigrisTransfers: {
-        label: 'Direct Browser <-> Tigris S3 Media Transfers',
-        badge: 'Not Available',
-        rawSocketEgressBytes: null,
-        dbRecordedNewUploadsCount: newUploadsCount,
-        dbRecordedNewUploadsBytes: newUploadsBytes,
-        note: 'Raw S3 socket egress bytes are Not Available (presigned uploads/downloads stream directly between browser and Tigris). PostgreSQL-recorded new file uploads in the window are shown separately.',
-      },
-    },
-    topOriginRoutes: topOriginRoutes.slice(0, 30),
-  };
-}
-
-export async function getCapacityAndForecastData() {
-  const envState = getMonitoringEnvState();
-  const meta = await getCollectionMetadata(envState);
-  const dbProbe = await probeDatabaseDiagnostics();
-  const tigrisProbe = await probeTigrisStorageDiagnostics();
-
-  let totalRegisteredUsers = 0;
-  let activeTodayUsers = 0;
-  let activeLast30dUsers = 0;
-  let totalContents = 0;
-
-  try {
-    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-    const { visitDate: todayIst } = getIstCalendarDate();
-    const res = await db.execute(sql`
-      SELECT
-        (SELECT COUNT(*)::int FROM users WHERE lower(email) <> 'personal.shubham1872@gmail.com') AS total_users,
-        (SELECT COUNT(DISTINCT user_id)::int FROM user_daily_visits WHERE visit_date = ${todayIst}) AS dau,
-        (SELECT COUNT(DISTINCT user_id)::int FROM user_activity_sessions WHERE last_seen_at >= ${thirtyDaysAgo}) AS mau,
-        (SELECT COUNT(*)::int FROM contents WHERE deleted_at IS NULL) AS total_contents
-    `);
-    const r = (res.rows?.[0] || {}) as Record<string, unknown>;
-    totalRegisteredUsers = Number(r.total_users || 0);
-    activeTodayUsers = Number(r.dau || 0);
-    activeLast30dUsers = Number(r.mau || 0);
-    totalContents = Number(r.total_contents || 0);
-  } catch {}
-
-  let dailyDbGrowthBytes: number | null = null;
-  let dailyTigrisGrowthBytes: number | null = null;
-  let snapshotSpanHours = 0;
-
-  if (envState.valid && envState.environment && meta.has24hBaseline) {
-    try {
-      const snaps = await db
-        .select({
-          recordedAt: monitoringSystemSnapshots.recordedAt,
-          dbSizeBytes: monitoringSystemSnapshots.dbSizeBytes,
-          tigrisTrackedBytes: monitoringSystemSnapshots.tigrisTrackedBytes,
-        })
-        .from(monitoringSystemSnapshots)
-        .where(eq(monitoringSystemSnapshots.environment, envState.environment))
-        .orderBy(monitoringSystemSnapshots.recordedAt);
-
-      if (snaps.length >= 2) {
-        const first = snaps[0];
-        const last = snaps[snaps.length - 1];
-        const spanDays = Math.max(
-          1,
-          (last.recordedAt.getTime() - first.recordedAt.getTime()) / (24 * 60 * 60 * 1000)
-        );
-        snapshotSpanHours = Math.round(spanDays * 24 * 10) / 10;
-        if (first.dbSizeBytes !== null && last.dbSizeBytes !== null) {
-          dailyDbGrowthBytes = Math.max(0, Math.round((last.dbSizeBytes - first.dbSizeBytes) / spanDays));
-        }
-        if (first.tigrisTrackedBytes !== null && last.tigrisTrackedBytes !== null) {
-          dailyTigrisGrowthBytes = Math.max(
-            0,
-            Math.round((last.tigrisTrackedBytes - first.tigrisTrackedBytes) / spanDays)
-          );
-        }
-      }
-    } catch {}
-  }
-
-  // Also compute 30d average content_files upload rate as supplementary growth signal when snapshots < 24h
-  let avgDailyUploadBytes30d = 0;
-  try {
-    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-    const [up] = await db
-      .select({ total: sql<number>`COALESCE(SUM(${contentFiles.sizeBytes}), 0)::bigint` })
-      .from(contentFiles)
-      .where(gte(contentFiles.createdAt, thirtyDaysAgo));
-    avgDailyUploadBytes30d = Math.round(Number(up?.total || 0) / 30);
-  } catch {}
-
-  const dbSizeNow = dbProbe.dbSizeBytes || 0;
-  const tigrisSizeNow = tigrisProbe.metadataInventory.s3TrackedBytes || 0;
-  const perUserDbBytes = totalRegisteredUsers > 0 ? Math.round(dbSizeNow / totalRegisteredUsers) : 0;
-  const perUserTigrisBytes = totalRegisteredUsers > 0 ? Math.round(tigrisSizeNow / totalRegisteredUsers) : 0;
-
-  const canProject = meta.has24hBaseline && dailyDbGrowthBytes !== null;
-  const horizons = [
-    { label: '30 Days', days: 30 },
-    { label: '60 Days', days: 60 },
-    { label: '90 Days', days: 90 },
-    { label: '6 Months', days: 180 },
-    { label: '12 Months', days: 365 },
-  ].map((h) => ({
-    label: h.label,
-    days: h.days,
-    projectedDbBytes: canProject ? dbSizeNow + (dailyDbGrowthBytes || 0) * h.days : null,
-    projectedTigrisBytes:
-      canProject && dailyTigrisGrowthBytes !== null
-        ? tigrisSizeNow + dailyTigrisGrowthBytes * h.days
-        : null,
-  }));
-
-  return {
-    ...meta,
-    currentTotals: {
-      totalRegisteredUsers,
-      dauTodayIst: activeTodayUsers,
-      mauLast30d: activeLast30dUsers,
-      totalContents,
-      dbSizeBytes: dbProbe.dbSizeBytes,
-      dbQuotaBytes: dbProbe.quotaBytes,
-      tigrisTrackedBytes: tigrisSizeNow,
-      tigrisQuotaBytes: tigrisProbe.quotaBytes,
-      perUserDbBytes,
-      perUserTigrisBytes,
-      avgDailyUploadBytes30d,
-    },
-    projectionStatus: canProject ? 'Estimated' : 'Data Insufficient',
-    projectionNote: canProject
-      ? `Linear extrapolation across ${snapshotSpanHours}h of collected ${envState.label} snapshots: projected = current_bytes + (observed_daily_delta * days).`
-      : `Data Insufficient for growth projections (${meta.hoursCollected}h collected; requires at least 24 hours of ${envState.label} telemetry snapshots before extrapolating 30d–12m storage forecasts).`,
-    dailyDbGrowthBytes,
-    dailyTigrisGrowthBytes,
-    horizons,
-  };
 }

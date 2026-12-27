@@ -1,31 +1,51 @@
 import { Router } from 'express';
-import { and, desc, eq, sql } from 'drizzle-orm';
-import { db } from '../db/index.ts';
-import {
-  bookmarks,
-  categories,
-  comments,
-  contents,
-  creatorProfiles,
-  followers,
-  likes,
-  notifications,
-  payments,
-  purchases,
-  reports,
-  reviews,
-  users,
-} from '../db/schema.ts';
 import { invalidateCatalogCache } from '../lib/cache.ts';
-import { getUserLikedContentIds } from '../lib/likes-helper.ts';
 import { resolvePublicCoverUrl } from '../lib/media.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
+import {
+  hasActivePurchaseMongo,
+  listUserPurchasesAndPaymentsMongo,
+} from '../db/mongo/repositories/finance.ts';
+import { paiseToInrString } from '../db/mongo/types.ts';
+import { getMongoCollection } from '../db/mongo/client.ts';
+import { MONGO_COLLECTIONS } from '../db/mongo/collections.ts';
+import {
+  createCommentMongo,
+  createReportMongo,
+  getContentMetaForReviewEligibilityMongo,
+  isMongoCommunityUnavailableError,
+  listFollowingCreatorsMongo,
+  listUserBookmarksMongo,
+  listUserNotificationsMongo,
+  markNotificationsReadMongo,
+  toggleBookmarkMongo,
+  toggleFollowMongo,
+  toggleLikeMongo,
+  upsertReviewMongo,
+} from '../db/mongo/repositories/community.ts';
 
 const router = Router();
 
 function parsePositiveInt(val: unknown): number | null {
   const n = Number(val);
   return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function handleMongoCommunityError(res: import('express').Response, error: unknown): boolean {
+  if (isMongoCommunityUnavailableError(error)) {
+    res.status(503).json({
+      error: 'Community service is temporarily unavailable. Please retry.',
+      code: 'DB_UNAVAILABLE',
+      retryable: true,
+    });
+    return true;
+  }
+  const httpStatus = (error as { httpStatus?: unknown })?.httpStatus;
+  if (typeof httpStatus === 'number' && httpStatus >= 400 && httpStatus < 500) {
+    res.status(httpStatus).json({ error: (error as Error).message });
+    return true;
+  }
+  return false;
 }
 
 // Toggle bookmark (race-safe atomic transaction)
@@ -35,28 +55,11 @@ router.post('/bookmarks/:contentId', requireAuth, async (req: AuthRequest, res) 
     if (!contentId) return res.status(400).json({ error: 'Invalid content ID.' });
     const userId = req.user!.id;
 
-    const deleted = await db
-      .delete(bookmarks)
-      .where(and(eq(bookmarks.userId, userId), eq(bookmarks.contentId, contentId)))
-      .returning({ id: bookmarks.id });
-
-    if (deleted.length > 0) {
-      return res.json({ bookmarked: false });
-    }
-
-    const [contentExists] = await db
-      .select({ id: contents.id })
-      .from(contents)
-      .where(eq(contents.id, contentId))
-      .limit(1);
-    if (!contentExists) return res.status(404).json({ error: 'Publication not found.' });
-
-    await db
-      .insert(bookmarks)
-      .values({ userId, contentId })
-      .onConflictDoNothing({ target: [bookmarks.userId, bookmarks.contentId] });
-    return res.json({ bookmarked: true });
+    const result = await toggleBookmarkMongo(userId, contentId);
+    if (!result.found) return res.status(404).json({ error: 'Publication not found.' });
+    return res.json({ bookmarked: result.bookmarked });
   } catch (error) {
+    if (handleMongoCommunityError(res, error)) return;
     console.error('Bookmark toggle error:', error);
     return res.status(500).json({ error: 'Unable to update bookmark.' });
   }
@@ -69,51 +72,12 @@ router.post('/likes/:contentId', requireAuth, async (req: AuthRequest, res) => {
     if (!contentId) return res.status(400).json({ error: 'Invalid content ID.' });
     const userId = req.user!.id;
 
-    const result = await db.transaction(async (tx) => {
-      const deleted = await tx
-        .delete(likes)
-        .where(and(eq(likes.userId, userId), eq(likes.contentId, contentId)))
-        .returning({ id: likes.id });
-
-      if (deleted.length > 0) {
-        const [updated] = await tx
-          .update(contents)
-          .set({ likesCount: sql`GREATEST(0, ${contents.likesCount} - 1)` })
-          .where(eq(contents.id, contentId))
-          .returning({ likesCount: contents.likesCount });
-        return { liked: false, found: true, likesCount: Number(updated?.likesCount ?? 0) };
-      }
-
-      const [contentExists] = await tx
-        .select({ id: contents.id, likesCount: contents.likesCount, deletedAt: contents.deletedAt })
-        .from(contents)
-        .where(eq(contents.id, contentId))
-        .limit(1);
-      if (!contentExists || contentExists.deletedAt) {
-        return { liked: false, found: false, likesCount: 0 };
-      }
-
-      const inserted = await tx
-        .insert(likes)
-        .values({ userId, contentId })
-        .onConflictDoNothing({ target: [likes.userId, likes.contentId] })
-        .returning({ id: likes.id });
-
-      if (inserted.length > 0) {
-        const [updated] = await tx
-          .update(contents)
-          .set({ likesCount: sql`${contents.likesCount} + 1` })
-          .where(eq(contents.id, contentId))
-          .returning({ likesCount: contents.likesCount });
-        return { liked: true, found: true, likesCount: Number(updated?.likesCount ?? 0) };
-      }
-      return { liked: true, found: true, likesCount: Number(contentExists.likesCount ?? 0) };
-    });
-
+    const result = await toggleLikeMongo(userId, contentId);
     if (!result.found) return res.status(404).json({ error: 'Publication not found.' });
     invalidateCatalogCache();
     return res.json({ liked: result.liked, likesCount: result.likesCount });
   } catch (error) {
+    if (handleMongoCommunityError(res, error)) return;
     console.error('Like toggle error:', error);
     return res.status(500).json({ error: 'Unable to update like.' });
   }
@@ -130,58 +94,12 @@ router.post('/follow/:creatorId', requireAuth, async (req: AuthRequest, res) => 
       return res.status(400).json({ error: 'You cannot follow your own profile.' });
     }
 
-    const result = await db.transaction(async (tx) => {
-      const deleted = await tx
-        .delete(followers)
-        .where(and(eq(followers.followerId, followerId), eq(followers.creatorId, creatorId)))
-        .returning({ id: followers.id });
-
-      if (deleted.length > 0) {
-        await tx
-          .update(creatorProfiles)
-          .set({ followerCount: sql`GREATEST(0, ${creatorProfiles.followerCount} - 1)` })
-          .where(eq(creatorProfiles.userId, creatorId));
-        return { following: false, found: true, notify: false };
-      }
-
-      const [creatorExists] = await tx
-        .select({ id: users.id })
-        .from(users)
-        .where(eq(users.id, creatorId))
-        .limit(1);
-      if (!creatorExists) return { following: false, found: false, notify: false };
-
-      const inserted = await tx
-        .insert(followers)
-        .values({ followerId, creatorId })
-        .onConflictDoNothing({ target: [followers.followerId, followers.creatorId] })
-        .returning({ id: followers.id });
-
-      if (inserted.length > 0) {
-        await tx
-          .update(creatorProfiles)
-          .set({ followerCount: sql`${creatorProfiles.followerCount} + 1` })
-          .where(eq(creatorProfiles.userId, creatorId));
-        return { following: true, found: true, notify: true };
-      }
-      return { following: true, found: true, notify: false };
-    });
-
+    const result = await toggleFollowMongo(followerId, creatorId, req.user!.name);
     if (!result.found) return res.status(404).json({ error: 'Creator not found.' });
     invalidateCatalogCache();
-
-    if (result.notify) {
-      await db.insert(notifications).values({
-        userId: creatorId,
-        type: 'new_follower',
-        title: 'New follower',
-        message: `${req.user!.name} started following your publications.`,
-        link: '#/creator',
-      });
-    }
-
     return res.json({ following: result.following });
   } catch (error) {
+    if (handleMongoCommunityError(res, error)) return;
     console.error('Follow toggle error:', error);
     return res.status(500).json({ error: 'Unable to update follow status.' });
   }
@@ -199,60 +117,15 @@ router.post('/comments/:contentId', requireAuth, async (req: AuthRequest, res) =
       return res.status(400).json({ error: 'Comment must be between 2 and 2000 characters.' });
     }
 
-    const [content] = await db
-      .select()
-      .from(contents)
-      .where(eq(contents.id, contentId))
-      .limit(1);
-    if (!content) return res.status(404).json({ error: 'Publication not found.' });
-    if (content.visibility === 'private' && content.creatorId !== req.user!.id && req.user!.role !== 'admin') {
-      return res.status(404).json({ error: 'Publication not found.' });
-    }
-    if (content.allowComments === false) {
-      return res.status(403).json({ error: 'Comments are disabled by the creator for this publication.' });
-    }
-
-    const [created] = await db
-      .insert(comments)
-      .values({
-        contentId,
-        userId: req.user!.id,
-        parentId,
-        body,
-      })
-      .returning();
-
+    const created = await createCommentMongo({
+      contentId,
+      userId: req.user!.id,
+      userName: req.user!.name,
+      userRole: req.user!.role,
+      body,
+      parentId,
+    });
     invalidateCatalogCache();
-
-    // Notify creator
-    if (content.creatorId !== req.user!.id) {
-      await db.insert(notifications).values({
-        userId: content.creatorId,
-        type: 'new_comment',
-        title: 'New comment on your publication',
-        message: `${req.user!.name} commented on "${content.title}".`,
-        link: `#/content/${content.slug}`,
-      });
-    }
-
-    // Notify parent comment author on reply
-    if (parentId) {
-      const [parent] = await db
-        .select()
-        .from(comments)
-        .where(eq(comments.id, parentId))
-        .limit(1);
-      if (parent && parent.userId !== req.user!.id) {
-        await db.insert(notifications).values({
-          userId: parent.userId,
-          type: 'comment_reply',
-          title: 'New reply to your comment',
-          message: `${req.user!.name} replied to your comment on "${content.title}".`,
-          link: `#/content/${content.slug}`,
-        });
-      }
-    }
-
     return res.status(201).json({
       comment: {
         ...created,
@@ -261,6 +134,7 @@ router.post('/comments/:contentId', requireAuth, async (req: AuthRequest, res) =
       },
     });
   } catch (error) {
+    if (handleMongoCommunityError(res, error)) return;
     console.error('Create comment error:', error);
     return res.status(500).json({ error: 'Unable to post comment.' });
   }
@@ -282,12 +156,10 @@ router.post('/reviews/:contentId', requireAuth, async (req: AuthRequest, res) =>
       return res.status(400).json({ error: 'Review text must be between 6 and 2000 characters.' });
     }
 
-    const [content] = await db
-      .select()
-      .from(contents)
-      .where(eq(contents.id, contentId))
-      .limit(1);
-    if (!content) return res.status(404).json({ error: 'Publication not found.' });
+    const content = await getContentMetaForReviewEligibilityMongo(contentId);
+    if (!content || content.deletedAt) {
+      return res.status(404).json({ error: 'Publication not found.' });
+    }
     if (content.visibility === 'private' && content.creatorId !== req.user!.id && req.user!.role !== 'admin') {
       return res.status(404).json({ error: 'Publication not found.' });
     }
@@ -295,70 +167,32 @@ router.post('/reviews/:contentId', requireAuth, async (req: AuthRequest, res) =>
       return res.status(403).json({ error: 'Reviews are disabled by the creator for this publication.' });
     }
 
-    const [purchase] = await db
-      .select()
-      .from(purchases)
-      .where(
-        and(
-          eq(purchases.userId, req.user!.id),
-          eq(purchases.contentId, contentId),
-          eq(purchases.status, 'active')
-        )
-      )
-      .limit(1);
+    const isVerifiedPurchase = await hasActivePurchaseMongo(req.user!.id, contentId);
 
-    if (!content.isFree && !purchase) {
+    if (!content.isFree && !isVerifiedPurchase) {
       return res.status(403).json({
         error: 'Only verified purchasers can submit a review for paid content.',
       });
     }
 
-    const isVerifiedPurchase = Boolean(purchase);
-
-    const [saved] = await db
-      .insert(reviews)
-      .values({
-        contentId,
-        userId: req.user!.id,
-        rating,
-        title: title || null,
-        body,
-        isVerifiedPurchase,
-      })
-      .onConflictDoUpdate({
-        target: [reviews.userId, reviews.contentId],
-        set: { rating, title: title || null, body, isVerifiedPurchase },
-      })
-      .returning();
-
-    // Recompute aggregate average rating & count directly inside PostgreSQL
-    const [ratingAgg] = await db
-      .select({
-        totalCount: sql<number>`COUNT(*)::int`,
-        avgRating: sql<number>`COALESCE(AVG(${reviews.rating}), 0)`,
-      })
-      .from(reviews)
-      .where(and(eq(reviews.contentId, contentId), eq(reviews.isHidden, false)));
-
-    const totalCount = Number(ratingAgg?.totalCount || 0);
-    const avg = Number(ratingAgg?.avgRating || 0);
-
-    await db
-      .update(contents)
-      .set({
-        avgRating: avg.toFixed(2),
-        reviewsCount: totalCount,
-      })
-      .where(eq(contents.id, contentId));
-
+    const saved = await upsertReviewMongo({
+      contentId,
+      userId: req.user!.id,
+      userName: req.user!.name,
+      rating,
+      title: title || null,
+      body,
+      isVerifiedPurchase,
+    });
     invalidateCatalogCache();
 
     return res.status(201).json({
-      review: { ...saved, userName: req.user!.name },
-      avgRating: avg.toFixed(2),
-      reviewsCount: totalCount,
+      review: { ...saved.review, userName: req.user!.name },
+      avgRating: saved.avgRating,
+      reviewsCount: saved.reviewsCount,
     });
   } catch (error) {
+    if (handleMongoCommunityError(res, error)) return;
     console.error('Review submission error:', error);
     return res.status(500).json({ error: 'Unable to submit review.' });
   }
@@ -382,51 +216,20 @@ router.post('/reports/:contentId', requireAuth, async (req: AuthRequest, res) =>
       return res.status(400).json({ error: 'Please provide a clear reason for this report.' });
     }
 
-    const [content] = await db
-      .select()
-      .from(contents)
-      .where(eq(contents.id, contentId))
-      .limit(1);
-    if (!content) return res.status(404).json({ error: 'Publication not found.' });
-
-    const [created] = await db
-      .insert(reports)
-      .values({
-        reporterId: req.user!.id,
-        contentId,
-        reportType,
-        reason,
-        details: details || null,
-        copyrightProof: copyrightProof || null,
-      })
-      .returning();
-
-    // Notify all admins
-    const admins = await db
-      .select({ id: users.id })
-      .from(users)
-      .where(eq(users.role, 'admin'));
-
-    if (admins.length > 0) {
-      await db.insert(notifications).values(
-        admins.map((a) => ({
-          userId: a.id,
-          type: reportType === 'copyright' ? 'copyright_report' : 'content_report',
-          title:
-            reportType === 'copyright'
-              ? 'New copyright takedown complaint'
-              : 'New content report submitted',
-          message: `"${content.title}" was reported for: ${reason}`,
-          link: '#/admin/reports',
-        }))
-      );
-    }
-
+    const created = await createReportMongo({
+      reporterId: req.user!.id,
+      contentId,
+      reportType: reportType as 'inappropriate' | 'copyright' | 'spam' | 'other',
+      reason,
+      details: details || null,
+      copyrightProof: copyrightProof || null,
+    });
     return res.status(201).json({
       report: created,
       message: 'Your report has been logged for editorial review.',
     });
   } catch (error) {
+    if (handleMongoCommunityError(res, error)) return;
     console.error('Report content error:', error);
     return res.status(500).json({ error: 'Unable to submit content report.' });
   }
@@ -437,126 +240,113 @@ router.get('/user-dashboard', requireAuth, async (req: AuthRequest, res) => {
   try {
     const userId = req.user!.id;
 
-    const [purchasedItems, bookmarkedItems, followingCreators, userNotifications, paymentHistory] =
+    const loadMongoDashboardFinance = async () => {
+      const { purchases: pDocs, payments: payDocs } = await listUserPurchasesAndPaymentsMongo(userId);
+      const payById = new Map(payDocs.map((p) => [p.id, p]));
+      const cIds = [...new Set([...pDocs.map((p) => p.contentId), ...payDocs.map((p) => p.contentId)])];
+      const contentMetaMap = new Map<
+        number,
+        {
+          title: string;
+          slug: string;
+          coverImageUrl: string | null;
+          contentType: string;
+          language: string;
+          creatorId: number;
+          categoryName: string | null;
+          creatorName: string;
+        }
+      >();
+      if (cIds.length > 0) {
+        const docs = await getMongoCollection<{
+          id: number;
+          title: string;
+          slug: string;
+          coverImageUrl: string | null;
+          contentType: string;
+          language: string;
+          creatorId: number;
+          authorName: string | null;
+        }>(MONGO_COLLECTIONS.contents)
+          .find({ id: { $in: cIds } })
+          .toArray();
+        for (const d of docs) {
+          contentMetaMap.set(d.id, {
+            title: d.title,
+            slug: d.slug,
+            coverImageUrl: d.coverImageUrl,
+            contentType: d.contentType,
+            language: d.language,
+            creatorId: d.creatorId,
+            categoryName: null,
+            creatorName: d.authorName || `Creator #${d.creatorId}`,
+          });
+        }
+      }
+
+      const purchasedItems = pDocs.map((p) => {
+        const pay = p.paymentId ? payById.get(p.paymentId) : undefined;
+        const c = contentMetaMap.get(p.contentId);
+        return {
+          purchaseId: p.id,
+          pricePaidInr: paiseToInrString(p.pricePaidPaise),
+          status: p.status,
+          purchasedAt: p.purchasedAt,
+          paymentId: p.paymentId,
+          receiptNumber: pay?.receiptNumber ?? null,
+          providerOrderId: pay?.providerOrderId ?? null,
+          paymentStatus: pay?.status ?? null,
+          contentId: p.contentId,
+          title: c?.title || `Content #${p.contentId}`,
+          slug: c?.slug || String(p.contentId),
+          coverImageUrl: c?.coverImageUrl ?? null,
+          contentType: c?.contentType || 'Publication',
+          language: c?.language || 'English',
+          categoryName: c?.categoryName ?? null,
+          creatorName: c?.creatorName || 'Creator',
+        };
+      });
+
+      const paymentHistory = payDocs.map((p) => {
+        const c = contentMetaMap.get(p.contentId);
+        return {
+          id: p.id,
+          receiptNumber: p.receiptNumber,
+          providerOrderId: p.providerOrderId,
+          providerPaymentId: p.providerPaymentId,
+          amountInr: paiseToInrString(p.amountPaise),
+          status: p.status,
+          mode: p.mode,
+          refundReason: p.refundReason,
+          createdAt: p.createdAt,
+          contentTitle: c?.title || `Content #${p.contentId}`,
+          contentSlug: c?.slug || String(p.contentId),
+        };
+      });
+
+      return { purchasedItems, paymentHistory };
+    };
+
+    const [financeData, bookmarkedItems, followingCreators, userNotifications] =
       await Promise.all([
-        db
-          .select({
-            purchaseId: purchases.id,
-            pricePaidInr: purchases.pricePaidInr,
-            status: purchases.status,
-            purchasedAt: purchases.purchasedAt,
-            paymentId: purchases.paymentId,
-            receiptNumber: payments.receiptNumber,
-            providerOrderId: payments.providerOrderId,
-            paymentStatus: payments.status,
-            contentId: contents.id,
-            title: contents.title,
-            slug: contents.slug,
-            coverImageUrl: contents.coverImageUrl,
-            contentType: contents.contentType,
-            language: contents.language,
-            categoryName: categories.name,
-            creatorName: users.name,
-          })
-          .from(purchases)
-          .innerJoin(contents, eq(purchases.contentId, contents.id))
-          .innerJoin(users, eq(contents.creatorId, users.id))
-          .leftJoin(categories, eq(contents.categoryId, categories.id))
-          .leftJoin(payments, eq(purchases.paymentId, payments.id))
-          .where(eq(purchases.userId, userId))
-          .orderBy(desc(purchases.purchasedAt))
-          .limit(100),
-        db
-          .select({
-            bookmarkId: bookmarks.id,
-            bookmarkedAt: bookmarks.createdAt,
-            contentId: contents.id,
-            title: contents.title,
-            slug: contents.slug,
-            shortDescription: contents.shortDescription,
-            coverImageUrl: contents.coverImageUrl,
-            contentType: contents.contentType,
-            priceInr: contents.priceInr,
-            isFree: contents.isFree,
-            viewsCount: contents.viewsCount,
-            likesCount: contents.likesCount,
-            avgRating: contents.avgRating,
-            publishedAt: contents.publishedAt,
-            createdAt: contents.createdAt,
-            categoryName: categories.name,
-            creatorName: users.name,
-          })
-          .from(bookmarks)
-          .innerJoin(contents, eq(bookmarks.contentId, contents.id))
-          .innerJoin(users, eq(contents.creatorId, users.id))
-          .leftJoin(categories, eq(contents.categoryId, categories.id))
-          .where(eq(bookmarks.userId, userId))
-          .orderBy(desc(bookmarks.createdAt))
-          .limit(100),
-        db
-          .select({
-            creatorId: users.id,
-            name: users.name,
-            displayName: creatorProfiles.displayName,
-            tagline: creatorProfiles.tagline,
-            expertise: creatorProfiles.expertise,
-            verified: creatorProfiles.verified,
-            followerCount: creatorProfiles.followerCount,
-            followedAt: followers.createdAt,
-          })
-          .from(followers)
-          .innerJoin(users, eq(followers.creatorId, users.id))
-          .leftJoin(creatorProfiles, eq(creatorProfiles.userId, users.id))
-          .where(eq(followers.followerId, userId))
-          .orderBy(desc(followers.createdAt))
-          .limit(100),
-        db
-          .select()
-          .from(notifications)
-          .where(eq(notifications.userId, userId))
-          .orderBy(desc(notifications.createdAt))
-          .limit(50),
-        db
-          .select({
-            id: payments.id,
-            receiptNumber: payments.receiptNumber,
-            providerOrderId: payments.providerOrderId,
-            providerPaymentId: payments.providerPaymentId,
-            amountInr: payments.amountInr,
-            status: payments.status,
-            mode: payments.mode,
-            refundReason: payments.refundReason,
-            createdAt: payments.createdAt,
-            contentTitle: contents.title,
-            contentSlug: contents.slug,
-          })
-          .from(payments)
-          .innerJoin(contents, eq(payments.contentId, contents.id))
-          .where(eq(payments.userId, userId))
-          .orderBy(desc(payments.createdAt))
-          .limit(100),
+        loadMongoDashboardFinance(),
+        listUserBookmarksMongo(userId, 100),
+        listFollowingCreatorsMongo(userId, 100),
+        listUserNotificationsMongo(userId, { limit: 50 }),
       ]);
 
-    const likedBookmarkedIds = await getUserLikedContentIds(
-      userId,
-      bookmarkedItems.map((b) => b.contentId)
-    );
-
     return res.json({
-      purchases: purchasedItems.map((p) => ({
+      purchases: financeData.purchasedItems.map((p) => ({
         ...p,
         coverImageUrl: resolvePublicCoverUrl(p.contentId, p.coverImageUrl),
       })),
-      bookmarks: bookmarkedItems.map((b) => ({
-        ...b,
-        coverImageUrl: resolvePublicCoverUrl(b.contentId, b.coverImageUrl),
-        isLiked: likedBookmarkedIds.has(b.contentId),
-      })),
+      bookmarks: bookmarkedItems,
       following: followingCreators,
       notifications: userNotifications,
-      paymentHistory,
+      paymentHistory: financeData.paymentHistory,
     });
   } catch (error) {
+    if (handleMongoCommunityError(res, error)) return;
     console.error('User dashboard error:', error);
     return res.status(500).json({ error: 'Unable to load user dashboard.' });
   }
@@ -565,22 +355,15 @@ router.get('/user-dashboard', requireAuth, async (req: AuthRequest, res) => {
 // POST /api/community/notifications/read
 router.post('/notifications/read', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const notificationId = req.body?.id ? Number(req.body.id) : null;
-    if (notificationId) {
-      await db
-        .update(notifications)
-        .set({ isRead: true })
-        .where(
-          and(eq(notifications.id, notificationId), eq(notifications.userId, req.user!.id))
-        );
-    } else {
-      await db
-        .update(notifications)
-        .set({ isRead: true })
-        .where(eq(notifications.userId, req.user!.id));
+    const rawId = req.body?.id;
+    const notificationId = rawId ? parsePositiveInt(rawId) : null;
+    if (rawId && !notificationId) {
+      return res.status(400).json({ error: 'Invalid notification ID.' });
     }
+    await markNotificationsReadMongo(req.user!.id, notificationId);
     return res.json({ success: true });
   } catch (error) {
+    if (handleMongoCommunityError(res, error)) return;
     console.error('Notification read error:', error);
     return res.status(500).json({ error: 'Unable to update notifications.' });
   }

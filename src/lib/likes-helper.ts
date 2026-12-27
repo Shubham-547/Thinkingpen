@@ -1,6 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm';
-import { db } from '../db/index.ts';
-import { likes } from '../db/schema.ts';
+import { getUserLikedContentIdsMongo } from '../db/mongo/repositories/community.ts';
 
 /**
  * Fetches the subset of `contentIds` currently liked by `userId`.
@@ -18,12 +16,7 @@ export async function getUserLikedContentIds(
   );
   if (uniqueIds.length === 0) return new Set<number>();
 
-  const rows = await db
-    .select({ contentId: likes.contentId })
-    .from(likes)
-    .where(and(eq(likes.userId, userId), inArray(likes.contentId, uniqueIds)));
-
-  return new Set(rows.map((r) => r.contentId));
+  return getUserLikedContentIdsMongo(userId, uniqueIds);
 }
 
 /**
