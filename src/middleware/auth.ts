@@ -12,7 +12,11 @@ import {
   FirebaseAdminUnavailableError,
   verifyFirebaseIdTokenSafe,
 } from '../lib/firebase-admin.ts';
-import { verifySessionToken, verifySignedFileToken } from '../lib/security.ts';
+import {
+  getConfiguredSuperAdminEmail,
+  verifySessionToken,
+  verifySignedFileToken,
+} from '../lib/security.ts';
 
 export function isAuthDbUnavailableError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
@@ -38,15 +42,25 @@ export interface AuthRequest extends Request {
   requestId?: string;
 }
 
-// Single immutable Primary Super Admin — can only be changed directly in source code.
-export const SUPER_ADMIN_EMAIL = 'personal.shubham1872@gmail.com';
+// Primary Super Admin sourced strictly from ADMIN_EMAIL (fails closed if unset or invalid).
+export const SUPER_ADMIN_EMAIL = getConfiguredSuperAdminEmail() ?? '';
 
-export function isSuperAdminEmail(email: string | null | undefined): boolean {
-  return String(email || '').toLowerCase().trim() === SUPER_ADMIN_EMAIL;
+export function isSuperAdminEmail(
+  email: string | null | undefined,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  const configured = getConfiguredSuperAdminEmail(env);
+  if (!configured) return false;
+  const candidate = String(email || '').toLowerCase().trim();
+  if (!candidate) return false;
+  return candidate === configured;
 }
 
-export function isOwnerAdminEmail(email: string | null | undefined): boolean {
-  return isSuperAdminEmail(email);
+export function isOwnerAdminEmail(
+  email: string | null | undefined,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  return isSuperAdminEmail(email, env);
 }
 
 // Short-lived bounded user lookup cache (10s TTL) — cuts DB queries under concurrent load
@@ -186,7 +200,9 @@ export async function getOrCreateFirebaseUser(params: {
   }
 
   try {
-    const synced = await getOrCreateFirebaseUserMongo(params, { superAdminEmail: SUPER_ADMIN_EMAIL });
+    const synced = await getOrCreateFirebaseUserMongo(params, {
+      superAdminEmail: getConfiguredSuperAdminEmail() ?? '',
+    });
     cacheUser(synced);
     return synced;
   } catch (error) {
@@ -203,7 +219,9 @@ async function resolveUserById(userId: number): Promise<DbUser | null> {
   const rawUser = await findUserByIdMongo(userId);
   if (!rawUser) return null;
   const user = await autoUnblockIfExpired(rawUser);
-  const finalUser = await healAuthUserRecordMongo(user, { superAdminEmail: SUPER_ADMIN_EMAIL });
+  const finalUser = await healAuthUserRecordMongo(user, {
+    superAdminEmail: getConfiguredSuperAdminEmail() ?? '',
+  });
   cacheUser(finalUser);
   return finalUser;
 }
@@ -299,6 +317,9 @@ export const optionalAuth = async (req: AuthRequest, _res: Response, next: NextF
       req.user = user;
     }
   } catch (err) {
+    if (err instanceof FirebaseAdminUnavailableError) {
+      return next();
+    }
     console.warn('optionalAuth warning:', err instanceof Error ? err.message : err);
   }
   return next();
@@ -320,7 +341,17 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
     req.user = user;
     return next();
   } catch (err) {
-    console.error('requireAuth error:', err);
+    if (err instanceof FirebaseAdminUnavailableError) {
+      if (!res.headersSent) {
+        return res.status(err.httpStatus).json({
+          error: 'Social sign-in verification is temporarily unavailable on this server. Native email/password sign-in remains available.',
+          code: err.code,
+          retryable: false,
+        });
+      }
+      return undefined;
+    }
+    console.error('requireAuth error:', err instanceof Error ? err.message : 'unknown');
     if (!res.headersSent) {
       return res.status(503).json({ error: 'Authentication service temporarily unavailable. Please try again.' });
     }

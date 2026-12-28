@@ -261,9 +261,127 @@ export function hashPasswordResetToken(rawToken: string): string {
   return crypto.createHash('sha256').update(String(rawToken || '')).digest('hex');
 }
 
+const BASIC_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * Reads the Primary Super Admin email strictly from ADMIN_EMAIL environment config.
+ * Never invents or hardcodes a production admin account; returns null if missing or invalid.
+ */
+export function getConfiguredSuperAdminEmail(
+  env: NodeJS.ProcessEnv = process.env
+): string | null {
+  const raw = String(env.ADMIN_EMAIL || '').trim().toLowerCase();
+  if (!raw || !BASIC_EMAIL_RE.test(raw)) return null;
+  return raw;
+}
+
+export function getSuperAdminEmails(env: NodeJS.ProcessEnv = process.env): string[] {
+  const primary = getConfiguredSuperAdminEmail(env);
+  return primary ? [primary] : [];
+}
+
+/**
+ * Parses ALLOWED_ORIGINS CSV strictly into normalized origins (scheme + host + optional port).
+ * Rejects wildcard "*" entries and malformed URLs.
+ */
+export function parseAllowedOrigins(env: NodeJS.ProcessEnv = process.env): {
+  origins: string[];
+  invalid: string[];
+} {
+  const raw = String(env.ALLOWED_ORIGINS || '').trim();
+  if (!raw) return { origins: [], invalid: [] };
+  const isProd = String(env.NODE_ENV || '').trim().toLowerCase() === 'production';
+  const origins: string[] = [];
+  const invalid: string[] = [];
+
+  for (const part of raw.split(',')) {
+    const entry = part.trim();
+    if (!entry) continue;
+    if (entry === '*' || entry.includes('*')) {
+      invalid.push(entry);
+      continue;
+    }
+    try {
+      const parsed = new URL(entry);
+      const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        invalid.push(entry);
+        continue;
+      }
+      if (isProd && parsed.protocol !== 'https:' && !isLocal) {
+        invalid.push(entry);
+        continue;
+      }
+      if (!origins.includes(parsed.origin.toLowerCase())) {
+        origins.push(parsed.origin.toLowerCase());
+      }
+    } catch {
+      invalid.push(entry);
+    }
+  }
+  return { origins, invalid };
+}
+
+export function validateAppUrlConfig(env: NodeJS.ProcessEnv = process.env): {
+  valid: boolean;
+  configuredUrl: string | null;
+  issues: string[];
+} {
+  const isProd = String(env.NODE_ENV || '').trim().toLowerCase() === 'production';
+  const issues: string[] = [];
+  let configuredUrl: string | null = null;
+
+  for (const [key, raw] of [
+    ['APP_BASE_URL', env.APP_BASE_URL],
+    ['APP_URL', env.APP_URL],
+    ['PUBLIC_APP_URL', env.PUBLIC_APP_URL],
+    ['RENDER_EXTERNAL_URL', env.RENDER_EXTERNAL_URL],
+  ] as const) {
+    const val = String(raw || '').trim();
+    if (!val) continue;
+    try {
+      const parsed = new URL(val);
+      const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        issues.push(`${key} must use http:// or https://.`);
+        continue;
+      }
+      if (isProd && parsed.protocol !== 'https:') {
+        issues.push(`${key} must use https:// in production.`);
+        continue;
+      }
+      if (isProd && isLocal) {
+        issues.push(`${key} must not point to localhost/127.0.0.1 in production.`);
+        continue;
+      }
+      if (!configuredUrl) configuredUrl = parsed.origin;
+    } catch {
+      issues.push(`${key} is not a valid URL.`);
+    }
+  }
+
+  if (isProd && !configuredUrl) {
+    issues.push('APP_BASE_URL (or APP_URL / RENDER_EXTERNAL_URL) must be configured with a valid https:// origin in production.');
+  }
+
+  const allowed = parseAllowedOrigins(env);
+  if (allowed.invalid.length > 0) {
+    issues.push(
+      `ALLOWED_ORIGINS contains invalid or disallowed entries (${allowed.invalid.length} rejected; wildcards and non-HTTPS origins in production are forbidden).`
+    );
+  }
+
+  return {
+    valid: issues.length === 0,
+    configuredUrl,
+    issues,
+  };
+}
+
 /**
  * Resolves the trusted application base URL from configured environment variables
- * (APP_BASE_URL or APP_URL), or a strictly allowlisted request origin when env vars are unset.
+ * (APP_BASE_URL, APP_URL, PUBLIC_APP_URL, or RENDER_EXTERNAL_URL), or a strictly
+ * allowlisted request origin when env vars are unset.
  */
 export function getTrustedAppBaseUrl(requestOriginHint?: string): string {
   const isTrustedHost = (hostname: string): boolean => {
@@ -280,6 +398,7 @@ export function getTrustedAppBaseUrl(requestOriginHint?: string): string {
   const candidates = [
     process.env.APP_BASE_URL,
     process.env.APP_URL,
+    process.env.PUBLIC_APP_URL,
     process.env.RENDER_EXTERNAL_URL,
   ];
 

@@ -683,13 +683,38 @@ export interface ObjectStorageConfig {
   publicCdnUrl: string;
 }
 
-export function getObjectStorageConfig(): ObjectStorageConfig | null {
-  const bucket = (process.env.S3_BUCKET || '').trim();
-  const endpoint = (process.env.S3_ENDPOINT || '').trim().replace(/\/+$/, '');
-  const accessKeyId = (process.env.S3_ACCESS_KEY_ID || '').trim();
-  const secretAccessKey = (process.env.S3_SECRET_ACCESS_KEY || '').trim();
-  const region = (process.env.S3_REGION || 'auto').trim();
-  const publicCdnUrl = (process.env.S3_PUBLIC_CDN_URL || '').trim().replace(/\/+$/, '');
+export class ObjectStorageUnavailableError extends Error {
+  public readonly httpStatus = 503;
+  public readonly code = 'OBJECT_STORAGE_UNAVAILABLE';
+  public readonly missingEnvVars: string[];
+
+  constructor(
+    message = 'Creator file uploads are temporarily unavailable because persistent object storage is not configured.',
+    missingEnvVars: string[] = []
+  ) {
+    super(message);
+    this.name = 'ObjectStorageUnavailableError';
+    this.missingEnvVars = missingEnvVars;
+  }
+}
+
+export function isProductionStorageMode(env: NodeJS.ProcessEnv = process.env): boolean {
+  return String(env.NODE_ENV || '').trim().toLowerCase() === 'production';
+}
+
+export function isLocalCreatorStorageAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !isProductionStorageMode(env);
+}
+
+export function getObjectStorageConfig(
+  env: NodeJS.ProcessEnv = process.env
+): ObjectStorageConfig | null {
+  const bucket = (env.S3_BUCKET || '').trim();
+  const endpoint = (env.S3_ENDPOINT || '').trim().replace(/\/+$/, '');
+  const accessKeyId = (env.S3_ACCESS_KEY_ID || '').trim();
+  const secretAccessKey = (env.S3_SECRET_ACCESS_KEY || '').trim();
+  const region = (env.S3_REGION || 'auto').trim();
+  const publicCdnUrl = (env.S3_PUBLIC_CDN_URL || '').trim().replace(/\/+$/, '');
 
   if (!bucket || !endpoint || !accessKeyId || !secretAccessKey) {
     return null;
@@ -697,13 +722,61 @@ export function getObjectStorageConfig(): ObjectStorageConfig | null {
   return { bucket, endpoint, region, accessKeyId, secretAccessKey, publicCdnUrl };
 }
 
-export function getMissingObjectStorageEnvVars(): string[] {
-  const required = ['S3_BUCKET', 'S3_ENDPOINT', 'S3_REGION', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'];
-  return required.filter((name) => !(process.env[name] || '').trim());
+export function getMissingObjectStorageEnvVars(env: NodeJS.ProcessEnv = process.env): string[] {
+  const required = ['S3_BUCKET', 'S3_ENDPOINT', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'];
+  return required.filter((name) => !(env[name] || '').trim());
 }
 
-export function isObjectStorageConfigured(): boolean {
-  return getObjectStorageConfig() !== null;
+export function isObjectStorageConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+  return getObjectStorageConfig(env) !== null;
+}
+
+export interface CreatorStorageStatus {
+  configured: boolean;
+  mode: 's3' | 'local' | 'unavailable';
+  localFallbackAllowed: boolean;
+  uploadsAvailable: boolean;
+  missingEnvVars: string[];
+  publicCdnConfigured: boolean;
+}
+
+export function getCreatorStorageStatus(
+  env: NodeJS.ProcessEnv = process.env
+): CreatorStorageStatus {
+  const cfg = getObjectStorageConfig(env);
+  const configured = cfg !== null;
+  const localFallbackAllowed = isLocalCreatorStorageAllowed(env);
+  const missingEnvVars = configured ? [] : getMissingObjectStorageEnvVars(env);
+  const mode: 's3' | 'local' | 'unavailable' = configured
+    ? 's3'
+    : localFallbackAllowed
+      ? 'local'
+      : 'unavailable';
+  return {
+    configured,
+    mode,
+    localFallbackAllowed,
+    uploadsAvailable: configured || localFallbackAllowed,
+    missingEnvVars,
+    publicCdnConfigured: Boolean(cfg?.publicCdnUrl),
+  };
+}
+
+/**
+ * Prevents production creator uploads from silently falling back to ephemeral local disk.
+ * Development and staging continue to allow local/chunked disk uploads.
+ */
+export function assertProductionCreatorStorageReady(
+  env: NodeJS.ProcessEnv = process.env
+): CreatorStorageStatus {
+  const status = getCreatorStorageStatus(env);
+  if (!status.uploadsAvailable) {
+    throw new ObjectStorageUnavailableError(
+      'Creator file uploads are temporarily unavailable because persistent object storage (S3/R2) is not configured for production.',
+      status.missingEnvVars
+    );
+  }
+  return status;
 }
 
 function hmacSha256(key: Buffer | string, data: string): Buffer {

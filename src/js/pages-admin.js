@@ -1729,12 +1729,13 @@ export async function renderAdminDashboardPage(container, activeTab = 'overview'
                       <div>Sender: ${esc(settingsRes.smtpUser || 'Configured')}</div>
                     </div>`
                   : `<div class="p-3.5 rounded-lg bg-slate-50 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800 text-[11px] space-y-1.5 text-slate-600 dark:text-slate-300">
-                      <div class="font-semibold text-slate-900 dark:text-white">To activate Gmail delivery on Render, add these Environment Variables:</div>
+                      <div class="font-semibold text-slate-900 dark:text-white">To activate email delivery on Render, set an HTTPS API key (or SMTP on paid plans):</div>
                       <div class="font-mono space-y-0.5 text-slate-700 dark:text-slate-300">
-                        <div>SMTP_HOST=smtp.gmail.com</div>
-                        <div>SMTP_PORT=465</div>
-                        <div>SMTP_USER=personal.shubham1872@gmail.com</div>
-                        <div>SMTP_PASS=&lt;16-character Gmail App Password&gt;</div>
+                        <div>BREVO_API_KEY=&lt;Brevo REST API key (xkeysib-...)&gt;</div>
+                        <div>RESEND_API_KEY=&lt;Resend API key&gt;</div>
+                        <div>SMTP_HOST=smtp.gmail.com / SMTP_PORT=465</div>
+                        <div>SMTP_USER=&lt;your-sender@domain.com&gt;</div>
+                        <div>SMTP_PASS=&lt;16-character App Password&gt;</div>
                       </div>
                     </div>`
               }

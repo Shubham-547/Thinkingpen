@@ -229,6 +229,7 @@ async function dispatchEmail(params: {
       });
       const data = (await resp.json().catch(() => ({}))) as { id?: string; message?: string };
       if (resp.ok) {
+        lastDeliveryErrorCode = null;
         return {
           sent: true,
           configured: true,
@@ -237,6 +238,7 @@ async function dispatchEmail(params: {
         };
       }
       const errMsg = data?.message || `HTTP ${resp.status}`;
+      lastDeliveryErrorCode = `RESEND_HTTP_${resp.status}`;
       console.error('Resend API email error:', errMsg);
       lastFailure = {
         sent: false,
@@ -246,6 +248,7 @@ async function dispatchEmail(params: {
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Resend API request failed';
+      lastDeliveryErrorCode = 'RESEND_NETWORK_ERROR';
       console.error('Resend API request failed:', msg);
       lastFailure = {
         sent: false,

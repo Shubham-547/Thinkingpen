@@ -177,6 +177,15 @@ function formatEmailDeliveryFailureMessage(fallbackMsg: string): string {
   if (code && code.startsWith('BREVO_HTTP_')) {
     return `Brevo email API rejected the request (${code}). Verify BREVO_API_KEY and sender verification settings.`;
   }
+  if (code === 'BREVO_NETWORK_ERROR') {
+    return 'Unable to reach Brevo email API right now. Please try again shortly.';
+  }
+  if (code && code.startsWith('RESEND_HTTP_')) {
+    return `Resend email API rejected the request (${code}). Verify RESEND_API_KEY and sender verification settings.`;
+  }
+  if (code === 'RESEND_NETWORK_ERROR') {
+    return 'Unable to reach Resend email API right now. Please try again shortly.';
+  }
   return fallbackMsg;
 }
 
@@ -370,7 +379,7 @@ router.post('/signup/initiate', async (req, res) => {
     if (!isMailerConfigured()) {
       return res.status(503).json({
         error:
-          'Email delivery is not configured on the server yet. Missing SMTP credentials (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM).',
+          'Email delivery is not configured on the server yet. Configure BREVO_API_KEY, RESEND_API_KEY, or SMTP credentials (SMTP_USER, SMTP_PASS).',
         missingEmailConfig: true,
       });
     }
@@ -687,7 +696,7 @@ router.post('/otp/resend', async (req, res) => {
     if (!isMailerConfigured()) {
       return res.status(503).json({
         error:
-          'Email delivery is not configured on the server yet. Missing SMTP credentials (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM).',
+          'Email delivery is not configured on the server yet. Configure BREVO_API_KEY, RESEND_API_KEY, or SMTP credentials (SMTP_USER, SMTP_PASS).',
         missingEmailConfig: true,
       });
     }
@@ -849,7 +858,7 @@ router.post('/forgot-password', async (req, res) => {
     if (!isMailerConfigured()) {
       return res.status(503).json({
         error:
-          'Email delivery is not configured on the server yet. Missing SMTP credentials (SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASS, SMTP_FROM).',
+          'Email delivery is not configured on the server yet. Configure BREVO_API_KEY, RESEND_API_KEY, or SMTP credentials (SMTP_USER, SMTP_PASS).',
         missingEmailConfig: true,
       });
     }

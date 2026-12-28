@@ -23,7 +23,15 @@ import {
   flushMonitoringBuffers,
   startMonitoringCollector,
 } from './src/lib/monitoring.ts';
-import { assertProductionSessionSecret, getTrustedAppBaseUrl } from './src/lib/security.ts';
+import {
+  assertProductionSessionSecret,
+  getTrustedAppBaseUrl,
+  parseAllowedOrigins,
+} from './src/lib/security.ts';
+import {
+  assertMandatoryProductionConfig,
+  formatConfigReportForLog,
+} from './src/lib/prod-config.ts';
 import { assertMongoOnlyBackendConfig } from './src/db/mongo/mode.ts';
 import { bootstrapFreshMongoDatabase } from './src/db/mongo/bootstrap.ts';
 import { checkMongoHealth } from './src/db/mongo/health.ts';
@@ -1739,10 +1747,7 @@ function csrfOriginGuard(req: express.Request, res: express.Response, next: expr
     .split(',')[0]
     .trim()
     .toLowerCase();
-  const extraOrigins = (process.env.ALLOWED_ORIGINS || '')
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
+  const { origins: extraOrigins } = parseAllowedOrigins();
   const trustedConfiguredHosts = new Set<string>();
   for (const rawCandidate of [
     process.env.APP_BASE_URL,
@@ -1769,10 +1774,11 @@ function csrfOriginGuard(req: express.Request, res: express.Response, next: expr
       process.env.NODE_ENV !== 'production' &&
       parsedOrigin.protocol === 'https:' &&
       parsedOrigin.hostname.toLowerCase().endsWith('.run.app');
+    const normalizedOrigin = parsedOrigin.origin.toLowerCase();
     if (
       originHost === forwardedHost ||
       trustedConfiguredHosts.has(originHost) ||
-      extraOrigins.includes(origin.toLowerCase()) ||
+      extraOrigins.includes(normalizedOrigin) ||
       (process.env.NODE_ENV !== 'production' &&
         (parsedOrigin.hostname === 'localhost' || parsedOrigin.hostname === '127.0.0.1')) ||
       isDevPreviewRunApp
@@ -2581,8 +2587,10 @@ async function startServer() {
     });
   }
 
-  // Fail fast in production if SESSION_SECRET is missing, short (<32 bytes), or a placeholder.
+  // Fail fast in production if mandatory infrastructure config (MongoDB, SESSION_SECRET, APP_BASE_URL/ALLOWED_ORIGINS) is invalid.
   assertProductionSessionSecret();
+  const configReport = assertMandatoryProductionConfig();
+  console.log(`Configuration readiness check (${configReport.isProduction ? 'production' : 'non-production'}):\n${formatConfigReportForLog(configReport)}`);
 
   // Initialize MongoDB strictly before accepting traffic; fails startup clearly if unavailable.
   const mongoStartup = await initializeMongoForStartup();

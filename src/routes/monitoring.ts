@@ -8,7 +8,8 @@ import {
   recordMonitoringLog,
   redactDiagnosticText,
 } from '../lib/monitoring.ts';
-import { requireAdmin, requireAuth, SUPER_ADMIN_EMAIL, type AuthRequest } from '../middleware/auth.ts';
+import { requireAdmin, requireAuth, type AuthRequest } from '../middleware/auth.ts';
+import { getSuperAdminEmails } from '../lib/security.ts';
 import { checkMongoHealth, type MongoHealthReport } from '../db/mongo/health.ts';
 import {
   acknowledgeMonitoringAlertMongo,
@@ -200,7 +201,7 @@ monitoringAdminRouter.get('/users', async (req, res) => {
     const data = await getMonitoringUsersMongo({
       env,
       sinceDate,
-      superAdminEmails: [SUPER_ADMIN_EMAIL],
+      superAdminEmails: getSuperAdminEmails(),
       search,
       statusFilter,
       sortBy,

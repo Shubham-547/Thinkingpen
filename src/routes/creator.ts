@@ -11,13 +11,17 @@ import {
   type PendingStatusFilter,
 } from '../lib/search-engine.ts';
 import {
+  assertProductionCreatorStorageReady,
   computeFileSha256,
   createPresignedObjectUrl,
   deleteObjectFromStorage,
   enqueueThumbnailGeneration,
   getChunksRoot,
+  getCreatorStorageStatus,
   headObjectInStorage,
+  isLocalCreatorStorageAllowed,
   isObjectStorageConfigured,
+  ObjectStorageUnavailableError,
   optimizeEditorImageBuffer,
   resolvePublicAvatarUrl,
   resolvePublicCoverUrl,
@@ -176,8 +180,33 @@ const chunkUpload = multer({
 });
 
 const storageRoot = getStorageRoot();
-if (!fs.existsSync(storageRoot)) {
+if (isLocalCreatorStorageAllowed() && !fs.existsSync(storageRoot)) {
   fs.mkdirSync(storageRoot, { recursive: true });
+}
+
+function sendStorageUnavailable(res: import('express').Response, err: ObjectStorageUnavailableError) {
+  return res.status(err.httpStatus).json({
+    error: err.message,
+    code: err.code,
+    missingEnvVars: err.missingEnvVars,
+    retryable: false,
+  });
+}
+
+function requirePersistentCreatorStorage(
+  _req: AuthRequest,
+  res: import('express').Response,
+  next: import('express').NextFunction
+) {
+  try {
+    assertProductionCreatorStorageReady();
+    return next();
+  } catch (err) {
+    if (err instanceof ObjectStorageUnavailableError) {
+      return sendStorageUnavailable(res, err);
+    }
+    return next(err);
+  }
 }
 
 const upload = multer({
@@ -2455,6 +2484,22 @@ router.post('/contents/:id/duplicate', requireAuth, requireCreator, async (req: 
           externalVideoUrl: f.externalVideoUrl,
         });
       } else if (f.storageProvider === 'local' && f.storagePath) {
+        if (!isLocalCreatorStorageAllowed()) {
+          for (const p of copiedDiskPaths) {
+            if (fs.existsSync(p)) {
+              try {
+                fs.unlinkSync(p);
+              } catch {}
+            }
+          }
+          return sendStorageUnavailable(
+            res,
+            new ObjectStorageUnavailableError(
+              'Cannot duplicate locally stored files in production while persistent object storage (S3/R2) is not configured.',
+              getCreatorStorageStatus().missingEnvVars
+            )
+          );
+        }
         const srcPath = path.resolve(storageRoot, path.basename(f.storagePath));
         if (srcPath.startsWith(storageRoot) && fs.existsSync(srcPath)) {
           const ext = path.extname(f.storagePath).toLowerCase().replace(/[^a-z0-9.]/g, '').slice(0, 10);
@@ -3671,8 +3716,8 @@ router.delete('/contents/:id/permanent', requireAuth, requireCreator, async (req
   }
 });
 
-// POST /api/creator/uploads/presign (Direct-to-S3/R2/GCS presigned upload or resumable chunked fallback + duplicate check)
-router.post('/uploads/presign', requireAuth, requireCreator, async (req: AuthRequest, res) => {
+// POST /api/creator/uploads/presign (Direct-to-S3/R2/GCS presigned upload or dev/staging chunked fallback + duplicate check)
+router.post('/uploads/presign', requireAuth, requireCreator, requirePersistentCreatorStorage, async (req: AuthRequest, res) => {
   try {
     const contentId = parsePositiveInt(req.body?.contentId);
     const fileName = String(req.body?.fileName || '').trim().slice(0, 180);
@@ -3743,6 +3788,16 @@ router.post('/uploads/presign', requireAuth, requireCreator, async (req: AuthReq
       }
     }
 
+    if (!isLocalCreatorStorageAllowed()) {
+      return sendStorageUnavailable(
+        res,
+        new ObjectStorageUnavailableError(
+          'Creator file uploads are temporarily unavailable because persistent object storage (S3/R2) is not configured for production.',
+          getCreatorStorageStatus().missingEnvVars
+        )
+      );
+    }
+
     return res.json({
       mode: 'chunked',
       uploadId,
@@ -3787,7 +3842,13 @@ router.post('/uploads/complete', requireAuth, requireCreator, async (req: AuthRe
     }
 
     if (!isObjectStorageConfigured()) {
-      return res.status(503).json({ error: 'Object storage is not configured.' });
+      return sendStorageUnavailable(
+        res,
+        new ObjectStorageUnavailableError(
+          'Object storage (S3/R2) is not configured.',
+          getCreatorStorageStatus().missingEnvVars
+        )
+      );
     }
 
     const existingKeyRow = await findContentFileByStorageKeyMongo(contentId, objectKey);
@@ -3856,6 +3917,7 @@ router.post(
   '/uploads/chunk',
   requireAuth,
   requireCreator,
+  requirePersistentCreatorStorage,
   chunkUpload.single('chunk'),
   async (req: AuthRequest, res) => {
     try {
@@ -3882,7 +3944,7 @@ router.post(
 );
 
 // POST /api/creator/uploads/chunk/complete (Assemble chunks, validate magic bytes + SHA-256, enqueue thumbnail)
-router.post('/uploads/chunk/complete', requireAuth, requireCreator, async (req: AuthRequest, res) => {
+router.post('/uploads/chunk/complete', requireAuth, requireCreator, requirePersistentCreatorStorage, async (req: AuthRequest, res) => {
   const uploadId = String(req.body?.uploadId || '').trim();
   const dir = path.join(getChunksRoot(), `${req.user!.id}_${uploadId}`);
   const cleanupDir = () => {
@@ -4040,6 +4102,7 @@ router.post(
   '/contents/:id/files',
   requireAuth,
   requireCreator,
+  requirePersistentCreatorStorage,
   upload.single('file'),
   async (req: AuthRequest, res) => {
     try {
@@ -4153,6 +4216,7 @@ router.post(
   '/contents/:id/files/batch',
   requireAuth,
   requireCreator,
+  requirePersistentCreatorStorage,
   upload.array('files', 20),
   async (req: AuthRequest, res) => {
     const uploadedFiles = (req.files as Express.Multer.File[]) || [];

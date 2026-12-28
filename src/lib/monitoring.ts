@@ -10,7 +10,8 @@ import { getObjectStorageConfig, headObjectInStorage } from './media.ts';
 import { getPaymentGatewayConfig } from './payments.ts';
 import { getStorageRoot } from './security.ts';
 import { getIstCalendarDate } from './identity.ts';
-import { SUPER_ADMIN_EMAIL, isSuperAdminEmail, type AuthRequest } from '../middleware/auth.ts';
+import { isSuperAdminEmail, type AuthRequest } from '../middleware/auth.ts';
+import { getSuperAdminEmails } from './security.ts';
 import { checkMongoHealth } from '../db/mongo/health.ts';
 import {
   evaluateAlertRulesMongo,
@@ -1337,7 +1338,7 @@ export async function captureAndPersistSnapshot(options?: {
 
     const ctxFn = options?.getMongoContextFn ?? getSnapshotTelemetryContextMongo;
     const recFn = options?.recordMongoSnapshotFn ?? recordSystemSnapshotMongo;
-    const ctx = await ctxFn({ superAdminEmails: [SUPER_ADMIN_EMAIL] });
+    const ctx = await ctxFn({ superAdminEmails: getSuperAdminEmails() });
 
     let tigrisLatencyMs: number | null = null;
     try {

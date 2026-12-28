@@ -62,15 +62,19 @@ export interface AuthRepoDeps {
   superAdminEmail?: string;
 }
 
-const DEFAULT_SUPER_ADMIN = 'personal.shubham1872@gmail.com';
 export const OTP_MAX_ATTEMPTS_LIMIT = 5;
 export const OTP_RECENT_WINDOW_LIMIT = 5;
 export const OTP_COOLDOWN_MS = 15 * 1000;
 export const RESET_RECENT_WINDOW_LIMIT = 6;
 
 function isSuperAdmin(email: string | null | undefined, override?: string): boolean {
-  const target = (override || DEFAULT_SUPER_ADMIN).toLowerCase().trim();
-  return String(email || '').toLowerCase().trim() === target;
+  const target = (override !== undefined ? override : process.env.ADMIN_EMAIL || '')
+    .toLowerCase()
+    .trim();
+  if (!target) return false;
+  const candidate = String(email || '').toLowerCase().trim();
+  if (!candidate) return false;
+  return candidate === target;
 }
 
 function normalizeEmail(raw: string): string {
