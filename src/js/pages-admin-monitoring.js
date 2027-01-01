@@ -5,8 +5,8 @@ const SECTIONS = [
   { id: 'resources', label: 'Resources' },
   { id: 'users', label: 'Users & Load' },
   { id: 'performance', label: 'Pages & API' },
-  { id: 'database', label: 'PostgreSQL' },
-  { id: 'storage', label: 'Tigris Storage' },
+  { id: 'database', label: 'MongoDB' },
+  { id: 'storage', label: 'Object Storage' },
   { id: 'network', label: 'Bandwidth' },
   { id: 'services', label: 'Services' },
   { id: 'capacity', label: 'Capacity' },
@@ -234,11 +234,25 @@ function cfgTickFmt(cfg, val) {
 }
 
 function renderOverviewSection(data) {
-  const k = data.kpis || {};
+  const s = data.summary || {};
+  const lr = data.liveRuntime || {};
+  const np = lr.nodeProcess || {};
+  const jobs = lr.jobs || {};
+  const mongo = data.mongoHealth || {};
+  const mail = data.mailStatus || {};
+  const storageCfg = data.storageConfig || {};
   const repo = data.repoProductionConfig || {};
-  const history = data.history || [];
+  const series = data.series || [];
+  const recentErrors = data.recentErrors || [];
 
-  const cpuChart = renderLineChartSvg(history, [
+  const cpuValue = s.processCpuPct ?? np.processCpuPct ?? null;
+  const heapUsed = s.heapUsedBytes ?? np.heapUsedBytes ?? null;
+  const heapLimit = np.heapLimitBytes ?? null;
+  const rssBytes = np.rssBytes ?? null;
+  const dbHealthy = Boolean(mongo.connected && mongo.reachable);
+  const dbStatusLabel = dbHealthy ? 'Healthy' : mongo.configured ? 'Degraded' : 'Not Configured';
+
+  const cpuChart = renderLineChartSvg(series, [
     {
       label: 'Process CPU % (Measured)',
       stroke: '#0284c7',
@@ -247,26 +261,26 @@ function renderOverviewSection(data) {
       formatTick: (v) => `${Math.round(v)}%`,
     },
     {
-      label: 'Active Users (Measured)',
+      label: 'API req/min (Measured)',
       stroke: '#16a34a',
       dashed: false,
-      getValue: (p) => p.activeUsersCount,
+      getValue: (p) => p.apiReqPerMin,
     },
   ]);
 
-  const latChart = renderLineChartSvg(history, [
-    {
-      label: 'API Avg ms (Measured)',
-      stroke: '#0f2547',
-      dashed: false,
-      getValue: (p) => p.apiAvgMs,
-      formatTick: (v) => `${Math.round(v)}ms`,
-    },
+  const latChart = renderLineChartSvg(series, [
     {
       label: 'Estimated Histogram P95 ms',
       stroke: '#d97706',
       dashed: true,
       getValue: (p) => p.apiP95Ms,
+      formatTick: (v) => `${Math.round(v)}ms`,
+    },
+    {
+      label: 'Event Loop P95 ms (Measured)',
+      stroke: '#0f2547',
+      dashed: false,
+      getValue: (p) => p.eventLoopP95Ms,
     },
   ]);
 
@@ -279,67 +293,74 @@ function renderOverviewSection(data) {
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <div class="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
             <span>Node.js Process CPU</span>
-            ${sourceTag('Measured', 'Computed from process.cpuUsage() normalized by elapsed wall time and effective CPU cores.')}
+            ${sourceTag('Measured', 'Live sample from process.cpuUsage() normalized by elapsed time and CPU cores.')}
           </div>
           <div class="font-mono text-2xl font-semibold text-slate-900 dark:text-white mt-1.5 tabular-nums">
-            ${k.cpuUsagePct !== null && k.cpuUsagePct !== undefined ? `${Number(k.cpuUsagePct).toFixed(1)}%` : 'Not Available'}
+            ${cpuValue !== null && cpuValue !== undefined ? `${Number(cpuValue).toFixed(1)}%` : 'Not Available'}
           </div>
-          <div class="text-[11px] text-slate-500 mt-1 tabular-nums">${fmtNum(k.apiReqPerMin, ' API req/min')} · P95 ${fmtMs(k.apiP95Ms)}</div>
+          <div class="text-[11px] text-slate-500 mt-1 tabular-nums">${fmtNum(s.apiReqPerMin, ' API req/min')} · Avg ${fmtMs(s.apiAvgMs)} · P95 ${fmtMs(s.apiP95Ms)}</div>
         </div>
 
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <div class="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
             <span>Process RSS &amp; V8 Heap</span>
-            ${sourceTag('Measured', 'process.memoryUsage() RSS and heapUsed vs v8.getHeapStatistics().heap_size_limit.')}
+            ${sourceTag('Measured', 'Live process.memoryUsage() RSS and heapUsed vs v8 heap_size_limit.')}
           </div>
           <div class="font-mono text-2xl font-semibold text-slate-900 dark:text-white mt-1.5 tabular-nums">
-            ${fmtBytesOrNa(k.ramUsedBytes)}
+            ${fmtBytesOrNa(rssBytes ?? heapUsed)}
           </div>
-          <div class="text-[11px] text-slate-500 mt-1 tabular-nums">Heap ${fmtBytesOrNa(k.ramHeapUsedBytes)} / ${fmtBytesOrNa(k.ramHeapLimitBytes)}</div>
+          <div class="text-[11px] text-slate-500 mt-1 tabular-nums">Heap ${fmtBytesOrNa(heapUsed)} / ${fmtBytesOrNa(heapLimit)}</div>
         </div>
 
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <div class="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <span>Active Users (5m Heartbeat)</span>
-            ${sourceTag('Measured', 'Distinct non-Super-Admin users with active heartbeat in user_activity_sessions within 5 minutes.')}
+            <span>MongoDB Atlas Status</span>
+            ${sourceTag('Measured', 'Live ping diagnostic check against configured MongoDB connection.')}
           </div>
-          <div class="font-mono text-2xl font-semibold text-slate-900 dark:text-white mt-1.5 tabular-nums">
-            ${fmtNum(k.activeUsersNow)}
+          <div class="mt-2 flex items-center justify-between gap-2">
+            ${statusIndicator(dbStatusLabel)}
+            <span class="font-mono text-xs text-slate-500 tabular-nums">${fmtMs(mongo.latencyMs)}</span>
           </div>
-          <div class="text-[11px] text-slate-500 mt-1 tabular-nums">${fmtNum(k.totalRegisteredUsers)} registered users</div>
+          <div class="text-[11px] text-slate-500 mt-1 font-mono truncate">${esc(mongo.databaseName || (mongo.errorCategory || 'Not Available'))}</div>
         </div>
 
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <div class="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <span>PostgreSQL Database Size</span>
-            ${sourceTag('Measured', 'pg_database_size(current_database()) live query.')}
+            <span>Active Users &amp; Alerts</span>
+            ${sourceTag('Measured', 'From latest monitoring snapshot and open alert events.')}
           </div>
           <div class="font-mono text-2xl font-semibold text-slate-900 dark:text-white mt-1.5 tabular-nums">
-            ${fmtBytesOrNa(k.dbSizeBytes)}
+            ${fmtNum(s.activeUsersCount)}
           </div>
-          <div class="text-[11px] text-slate-500 mt-1 tabular-nums">
-            ${k.dbQuotaBytes ? `Limit ${fmtBytesOrNa(k.dbQuotaBytes)} · ` : ''}${fmtNum(k.dbActiveConns, ' active queries')}
-          </div>
+          <div class="text-[11px] text-slate-500 mt-1 tabular-nums">${fmtNum(s.openAlertsCount)} open alert(s) · ${fmtNum(s.recentErrorCount)} recent error(s)</div>
         </div>
 
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <div class="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <span>Tigris Tracked Objects</span>
-            ${sourceTag('Measured', 'PostgreSQL content_files metadata sum (raw bucket listing requires s3:ListBucket).')}
+            <span>Background Jobs &amp; Loop</span>
+            ${sourceTag('Measured', 'In-process job queue counters and event loop delay.')}
           </div>
           <div class="font-mono text-2xl font-semibold text-slate-900 dark:text-white mt-1.5 tabular-nums">
-            ${fmtBytesOrNa(k.tigrisTrackedBytes)}
+            ${fmtNum(jobs.activeJobs ?? 0)} <span class="text-sm font-normal text-slate-500">active</span>
           </div>
-          <div class="text-[11px] text-slate-500 mt-1 tabular-nums">${fmtNum(k.tigrisTrackedFiles, ' tracked files')} · HEAD ${fmtMs(k.tigrisLatencyMs)}</div>
+          <div class="text-[11px] text-slate-500 mt-1 tabular-nums">${fmtNum(jobs.queuedJobs ?? 0)} queued · Loop P95 ${fmtMs(np.eventLoopP95Ms)}</div>
         </div>
 
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <div class="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <span>Platform Service Health</span>
-            ${sourceTag('Measured', 'Aggregated across 11 live ScholarPress subsystem probes.')}
+            <span>Email &amp; Object Storage</span>
+            ${sourceTag('Measured', 'Live environment configuration state (secrets never exposed).')}
           </div>
-          <div class="mt-2">${statusIndicator(k.serverHealth || 'Healthy')}</div>
-          <div class="text-[11px] text-slate-500 mt-1 tabular-nums">${fmtNum(k.openAlertsCount)} open/acknowledged alert(s)</div>
+          <div class="mt-2 space-y-1 text-xs">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-slate-500">Email OTP</span>
+              ${statusIndicator(mail.configured ? 'Configured' : 'Not Configured')}
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-slate-500">S3 / R2</span>
+              ${statusIndicator(storageCfg.configured ? 'Configured' : 'Not Configured')}
+            </div>
+          </div>
         </div>
       </div>
 
@@ -347,35 +368,71 @@ function renderOverviewSection(data) {
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5">
           <div class="flex items-center justify-between gap-2 mb-3">
-            <h3 class="text-sm font-semibold text-slate-900 dark:text-white">Process CPU &amp; Active Users</h3>
-            <span class="text-[11px] text-slate-500">${esc(data.environment?.label || '')}</span>
+            <h3 class="text-sm font-semibold text-slate-900 dark:text-white">Process CPU &amp; API Traffic</h3>
+            <span class="text-[11px] text-slate-500 tabular-nums">${fmtNum(data.snapshotCount ?? series.length)} snapshot(s)</span>
           </div>
           ${cpuChart}
         </div>
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5">
           <div class="flex items-center justify-between gap-2 mb-3">
-            <h3 class="text-sm font-semibold text-slate-900 dark:text-white">API Latency (Avg vs Estimated Histogram P95)</h3>
+            <h3 class="text-sm font-semibold text-slate-900 dark:text-white">Latency &amp; Event Loop P95</h3>
             <span class="text-[11px] text-slate-500">${esc(data.environment?.label || '')}</span>
           </div>
           ${latChart}
         </div>
       </div>
 
-      <!-- Separate Repository-Declared Production Reference Config (Never Mixed With Preview) -->
+      <!-- Recent Errors -->
+      <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto touch-scroll-x">
+        <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+          <h3 class="text-sm font-semibold text-slate-900 dark:text-white">Recent Error &amp; Critical Events</h3>
+          <span class="text-[11px] text-slate-500 tabular-nums">${fmtNum(recentErrors.length)} shown</span>
+        </div>
+        <table class="w-full min-w-[680px] text-left text-xs">
+          <thead class="text-[11px] uppercase tracking-wider text-slate-500 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B1120]/60">
+            <tr>
+              <th class="px-4 py-2.5">Time</th>
+              <th class="px-4 py-2.5">Severity</th>
+              <th class="px-4 py-2.5">Service</th>
+              <th class="px-4 py-2.5">Message</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+            ${
+              recentErrors.length
+                ? recentErrors
+                    .map(
+                      (ev) => `
+                  <tr class="hover:bg-slate-50/70 dark:hover:bg-slate-900/35">
+                    <td class="px-4 py-2.5 font-mono text-slate-500 whitespace-nowrap">${esc(fmtDateTimeShort(ev.createdAt))}</td>
+                    <td class="px-4 py-2.5 whitespace-nowrap">${statusIndicator(ev.severity)}</td>
+                    <td class="px-4 py-2.5 font-mono whitespace-nowrap">${esc(ev.service)} · ${esc(ev.category)}</td>
+                    <td class="px-4 py-2.5 text-slate-800 dark:text-slate-200">${esc(ev.message)}</td>
+                  </tr>
+                `
+                    )
+                    .join('')
+                : `<tr><td colspan="4" class="px-4 py-8 text-center text-slate-500">No error or critical events recorded in the selected window.</td></tr>`
+            }
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Separate Repository-Declared Production Reference Config -->
       <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 class="text-sm font-semibold text-slate-900 dark:text-white">Production Reference Configuration (Repository-Declared)</h3>
-            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">${esc(repo.disclaimer || '')}</p>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">${esc(repo.disclaimer || 'Declared reference settings from repository configuration.')}</p>
           </div>
           <span class="text-[11px] font-mono text-slate-500">${esc(repo.sourceLabel || 'render.yaml')}</span>
         </div>
         <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 pt-1 text-xs">
-          <div><div class="text-slate-500">Render Web Plan</div><div class="font-mono font-semibold text-slate-900 dark:text-white mt-0.5">${esc(repo.webPlan || 'Not Declared')}</div></div>
-          <div><div class="text-slate-500">Declared RAM</div><div class="font-mono font-semibold text-slate-900 dark:text-white mt-0.5">${esc(repo.webRamLimitLabel || 'Not Declared')}</div></div>
-          <div><div class="text-slate-500">Declared CPU</div><div class="font-mono font-semibold text-slate-900 dark:text-white mt-0.5">${esc(repo.webCpuLabel || 'Not Declared')}</div></div>
+          <div><div class="text-slate-500">Render Web Plan</div><div class="font-mono font-semibold text-slate-900 dark:text-white mt-0.5">${esc(repo.webPlan || 'Not Available')}</div></div>
+          <div><div class="text-slate-500">Declared RAM</div><div class="font-mono font-semibold text-slate-900 dark:text-white mt-0.5">${esc(repo.webRamLimitLabel || 'Not Available')}</div></div>
+          <div><div class="text-slate-500">Declared CPU</div><div class="font-mono font-semibold text-slate-900 dark:text-white mt-0.5">${esc(repo.webCpuLabel || 'Not Available')}</div></div>
           <div><div class="text-slate-500">Node Heap Flag</div><div class="font-mono font-semibold text-slate-900 dark:text-white mt-0.5">${repo.nodeHeapLimitMb ? `${repo.nodeHeapLimitMb} MB` : 'Default'}</div></div>
-          <div><div class="text-slate-500">Declared DB Plan</div><div class="font-mono font-semibold text-slate-900 dark:text-white mt-0.5">${esc(repo.postgresPlan || 'Not Declared')} (${esc(repo.postgresStorageLimitLabel || '—')})</div></div>
+          <div><div class="text-slate-500">Mongo Pool Max</div><div class="font-mono font-semibold text-slate-900 dark:text-white mt-0.5">${repo.mongoMaxPoolSize ? fmtNum(repo.mongoMaxPoolSize) : 'Not Available'}</div></div>
           <div><div class="text-slate-500">Provider Live API</div><div class="font-semibold text-slate-500 mt-0.5">Not Available</div></div>
         </div>
       </div>
@@ -389,10 +446,12 @@ function renderResourcesSection(data) {
   const hc = c.hostContainer || {};
   const dk = c.disk || {};
   const gpu = c.gpu || {};
+  const jobs = data.jobs || {};
   const fsInfo = dk.filesystem;
   const repo = data.repoProductionConfig || {};
+  const samples = data.samples || data.history || [];
 
-  const memChart = renderLineChartSvg(data.history || [], [
+  const memChart = renderLineChartSvg(samples, [
     {
       label: 'Node.js RSS MB (Measured)',
       stroke: '#0284c7',
@@ -420,13 +479,14 @@ function renderResourcesSection(data) {
             ${sourceTag('Measured', 'Direct V8 and Node.js runtime telemetry for the active container process.')}
           </div>
           <dl class="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-            <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">Process CPU Utilization</dt><dd class="font-mono font-semibold tabular-nums">${np.processCpuPct !== undefined ? `${Number(np.processCpuPct).toFixed(2)}%` : 'Not Available'}</dd></div>
+            <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">Process CPU Utilization</dt><dd class="font-mono font-semibold tabular-nums">${np.processCpuPct !== undefined && np.processCpuPct !== null ? `${Number(np.processCpuPct).toFixed(2)}%` : 'Not Available'}</dd></div>
             <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">Process RSS (Resident Set)</dt><dd class="font-mono tabular-nums">${fmtBytesOrNa(np.rssBytes)}</dd></div>
             <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">V8 Heap Used / Allocated</dt><dd class="font-mono tabular-nums">${fmtBytesOrNa(np.heapUsedBytes)} / ${fmtBytesOrNa(np.heapTotalBytes)}</dd></div>
             <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">V8 Heap Limit (heap_size_limit)</dt><dd class="font-mono tabular-nums">${fmtBytesOrNa(np.heapLimitBytes)} (${np.heapUtilizationPct ?? '—'}%)</dd></div>
             <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">External / ArrayBuffers</dt><dd class="font-mono tabular-nums">${fmtBytesOrNa(np.externalBytes)} / ${fmtBytesOrNa(np.arrayBuffersBytes)}</dd></div>
             <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">Event Loop Lag (P50 / P95 / Max)</dt><dd class="font-mono tabular-nums">${fmtMs(np.eventLoopP50Ms)} · ${fmtMs(np.eventLoopP95Ms)} · ${fmtMs(np.eventLoopMaxMs)}</dd></div>
-            <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">Node Version · PID · Uptime</dt><dd class="font-mono tabular-nums">${esc(np.nodeVersion || '—')} · ${esc(np.pid)} · ${fmtDurationSec(np.uptimeSeconds)}</dd></div>
+            <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">Node Version · PID · Uptime</dt><dd class="font-mono tabular-nums">${esc(np.nodeVersion || 'Not Available')} · ${esc(np.pid ?? '—')} · ${fmtDurationSec(np.uptimeSeconds)}</dd></div>
+            <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">Background Jobs (Active / Queued)</dt><dd class="font-mono tabular-nums">${fmtNum(jobs.activeJobs ?? 0)} / ${fmtNum(jobs.queuedJobs ?? 0)}</dd></div>
           </dl>
         </div>
 
@@ -438,18 +498,21 @@ function renderResourcesSection(data) {
           </div>
           <dl class="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
             <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">Container Memory (${esc(hc.containerMemSource || 'OS')})</dt><dd class="font-mono tabular-nums">${fmtBytesOrNa(hc.containerMemUsedBytes)} / ${fmtBytesOrNa(hc.containerMemLimitBytes)}</dd></div>
-            <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">CPU Cores (Host / Cgroup Limit)</dt><dd class="font-mono tabular-nums">${fmtNum(hc.hostCpuCores)} / ${hc.cgroupCpuLimitCores !== null ? hc.cgroupCpuLimitCores : 'Unlimited'}</dd></div>
-            <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">OS Load Avg (1m / 5m / 15m)</dt><dd class="font-mono tabular-nums">${hc.loadAvg1m} · ${hc.loadAvg5m} · ${hc.loadAvg15m}</dd></div>
+            <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">CPU Cores (Host / Cgroup Limit)</dt><dd class="font-mono tabular-nums">${fmtNum(hc.hostCpuCores)} / ${hc.cgroupCpuLimitCores !== null && hc.cgroupCpuLimitCores !== undefined ? hc.cgroupCpuLimitCores : 'Unlimited'}</dd></div>
+            <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">OS Load Avg (1m / 5m / 15m)</dt><dd class="font-mono tabular-nums">${hc.loadAvg1m ?? '—'} · ${hc.loadAvg5m ?? '—'} · ${hc.loadAvg15m ?? '—'}</dd></div>
             <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">Ephemeral Filesystem Used / Free</dt><dd class="font-mono tabular-nums">${fsInfo ? `${fmtBytesOrNa(fsInfo.usedBytes)} / ${fmtBytesOrNa(fsInfo.freeBytes)}` : 'Not Available'}</dd></div>
             <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">Local storage/ · .thumbs/ · .chunks/</dt><dd class="font-mono tabular-nums">${fmtBytesOrNa(dk.localStorageDir?.bytes)} · ${fmtBytesOrNa(dk.localThumbsDir?.bytes)} · ${fmtBytesOrNa(dk.localChunksDir?.bytes)}</dd></div>
             <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">GPU Accelerator Metrics</dt><dd class="text-slate-500 text-right">${esc(gpu.message || 'Not Available')}</dd></div>
-            <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">Render Provider API</dt><dd class="text-slate-500 text-right">${repo.providerApiConfigured ? 'Connected' : 'Not Available (RENDER_API_KEY unset)'}</dd></div>
+            <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">Render Provider API</dt><dd class="text-slate-500 text-right">${repo.providerApiConfigured ? 'Connected' : 'Not Available'}</dd></div>
           </dl>
         </div>
       </div>
 
       <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-        <h3 class="text-sm font-semibold text-slate-900 dark:text-white mb-3">Node.js Process Memory History</h3>
+        <div class="flex items-center justify-between gap-2 mb-3">
+          <h3 class="text-sm font-semibold text-slate-900 dark:text-white">Node.js Process Memory History</h3>
+          <span class="text-[11px] text-slate-500 tabular-nums">${fmtNum(samples.length)} sample(s)</span>
+        </div>
         ${memChart}
       </div>
     </div>
@@ -468,45 +531,36 @@ function renderUsersSection(data) {
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <div class="text-xs text-slate-500">Tracked Users (Excl. Super Admin)</div>
-          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${fmtNum(s.totalTrackedUsers)}</div>
+          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${fmtNum(s.trackedUsers ?? p.totalItems)}</div>
         </div>
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div class="text-xs text-slate-500">Active · Idle</div>
-          <div class="font-mono text-xl font-semibold text-emerald-700 dark:text-emerald-400 mt-1 tabular-nums">${fmtNum(s.activeCount)} <span class="text-sm text-amber-600">· ${fmtNum(s.idleCount)}</span></div>
+          <div class="text-xs text-slate-500">API Requests (Page Sum)</div>
+          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${fmtNum(s.apiRequests)}</div>
         </div>
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div class="text-xs text-slate-500">Inactive · Disconnected</div>
-          <div class="font-mono text-xl font-semibold text-slate-700 dark:text-slate-300 mt-1 tabular-nums">${fmtNum(s.inactiveCount)} · ${fmtNum(s.disconnectedCount)}</div>
+          <div class="text-xs text-slate-500">Error Requests (Page Sum)</div>
+          <div class="font-mono text-xl font-semibold ${Number(s.errorRequests) > 0 ? 'text-red-600' : 'text-slate-900 dark:text-white'} mt-1 tabular-nums">${fmtNum(s.errorRequests)}</div>
         </div>
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div class="text-xs text-slate-500">In-Memory LRU Buffer</div>
-          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${fmtNum(s.inMemoryBufferedUsers)}/500</div>
+          <div class="text-xs text-slate-500">Bandwidth In / Out (Page Sum)</div>
+          <div class="font-mono text-sm font-semibold text-slate-900 dark:text-white mt-1.5 tabular-nums">↓ ${fmtBytesOrNa(s.bytesIn)} · ↑ ${fmtBytesOrNa(s.bytesOut)}</div>
         </div>
-      </div>
-
-      <div class="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B1120] text-xs text-slate-600 dark:text-slate-300">
-        <span class="font-semibold text-amber-700 dark:text-amber-400">Attribution Methodology:</span> ${esc(s.attributionMethodology || '')}
       </div>
 
       <!-- Search, Filter & Sort Controls -->
       <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 flex flex-col md:flex-row items-stretch md:items-center gap-2.5">
-        <input id="mon-user-search" type="search" value="${esc(state.userSearch)}" placeholder="Search UID, @username, or name..." class="flex-1 px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
+        <input id="mon-user-search" type="search" value="${esc(state.userSearch)}" placeholder="Search @username or name..." class="flex-1 px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
         <div class="flex flex-wrap items-center gap-2">
           <select id="mon-user-status" class="px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]">
-            <option value="all" ${state.userStatus === 'all' ? 'selected' : ''}>All Statuses</option>
+            <option value="all" ${state.userStatus === 'all' ? 'selected' : ''}>All Account Statuses</option>
             <option value="active" ${state.userStatus === 'active' ? 'selected' : ''}>Active</option>
-            <option value="idle" ${state.userStatus === 'idle' ? 'selected' : ''}>Idle</option>
-            <option value="inactive" ${state.userStatus === 'inactive' ? 'selected' : ''}>Inactive</option>
-            <option value="disconnected" ${state.userStatus === 'disconnected' ? 'selected' : ''}>Disconnected</option>
+            <option value="blocked" ${state.userStatus === 'blocked' ? 'selected' : ''}>Blocked</option>
+            <option value="suspended" ${state.userStatus === 'suspended' ? 'selected' : ''}>Suspended</option>
           </select>
           <select id="mon-user-sort" class="px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]">
-            <option value="status" ${state.userSort === 'status' ? 'selected' : ''}>Sort: Live Status</option>
-            <option value="requests" ${state.userSort === 'requests' ? 'selected' : ''}>Sort: API Requests</option>
+            <option value="requests" ${state.userSort === 'requests' || state.userSort === 'status' ? 'selected' : ''}>Sort: API Requests</option>
+            <option value="errors" ${state.userSort === 'errors' ? 'selected' : ''}>Sort: Errors</option>
             <option value="bandwidth" ${state.userSort === 'bandwidth' ? 'selected' : ''}>Sort: Bandwidth</option>
-            <option value="handlerMs" ${state.userSort === 'handlerMs' ? 'selected' : ''}>Sort: Handler Time</option>
-            <option value="reading" ${state.userSort === 'reading' ? 'selected' : ''}>Sort: Reading Time</option>
-            <option value="uploads" ${state.userSort === 'uploads' ? 'selected' : ''}>Sort: Uploaded Storage</option>
-            <option value="cpu" ${state.userSort === 'cpu' ? 'selected' : ''}>Sort: Est. CPU Share</option>
           </select>
           <button type="button" id="mon-user-search-btn" class="px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#0F2547] dark:bg-sky-500 text-white dark:text-slate-950 whitespace-nowrap">Apply</button>
         </div>
@@ -514,16 +568,15 @@ function renderUsersSection(data) {
 
       <!-- Desktop Table (>=768px) -->
       <div class="hidden md:block bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto touch-scroll-x">
-        <table class="w-full min-w-[960px] text-left text-xs">
+        <table class="w-full min-w-[780px] text-left text-xs">
           <thead class="text-[11px] uppercase tracking-wider text-slate-500 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B1120]/60">
             <tr>
-              <th class="px-4 py-3">User / UID</th>
-              <th class="px-4 py-3">Status &amp; Session</th>
-              <th class="px-4 py-3 text-right">API Req (Measured)</th>
-              <th class="px-4 py-3 text-right">Handler ms (Measured)</th>
-              <th class="px-4 py-3 text-right">In / Out (Measured)</th>
-              <th class="px-4 py-3 text-right">Read · Uploads</th>
-              <th class="px-4 py-3 text-right">Est. CPU% · Est. Heap</th>
+              <th class="px-4 py-3">User</th>
+              <th class="px-4 py-3">Role &amp; Status</th>
+              <th class="px-4 py-3 text-right">API Req</th>
+              <th class="px-4 py-3 text-right">Errors</th>
+              <th class="px-4 py-3 text-right">Handler ms</th>
+              <th class="px-4 py-3 text-right">Bandwidth In / Out</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
@@ -535,34 +588,24 @@ function renderUsersSection(data) {
                   <tr class="hover:bg-slate-50/70 dark:hover:bg-slate-900/35">
                     <td class="px-4 py-3">
                       <div class="font-semibold text-slate-900 dark:text-white">${esc(u.name)}</div>
-                      <div class="font-mono text-[11px] text-slate-500">${esc(u.publicUid || '—')}${u.username ? ` · @${esc(u.username)}` : ''}</div>
+                      <div class="font-mono text-[11px] text-slate-500">ID #${esc(u.userId)}${u.username ? ` · @${esc(u.username)}` : ''}</div>
                     </td>
                     <td class="px-4 py-3">
-                      <div>${statusIndicator(u.liveStatus)}</div>
-                      <div class="font-mono text-[11px] text-slate-500">${fmtDurationSec(u.sessionDurationSeconds)}${u.lastSeenAt ? ` · ${esc(formatRelativeAge(u.lastSeenAt))}` : ''}</div>
+                      <div class="capitalize text-slate-700 dark:text-slate-300">${esc(u.role || 'user')}</div>
+                      <div>${statusIndicator(u.status || 'active')}</div>
                     </td>
-                    <td class="px-4 py-3 text-right font-mono tabular-nums">
-                      <div>${fmtNum(u.apiRequests)}</div>
-                      ${u.errorRequests > 0 ? `<div class="text-[11px] text-red-600">${u.errorRequests} err</div>` : ''}
-                    </td>
-                    <td class="px-4 py-3 text-right font-mono tabular-nums">${fmtNum(u.handlerDurationMs, ' ms')}</td>
+                    <td class="px-4 py-3 text-right font-mono tabular-nums">${fmtNum(u.apiRequests)}</td>
+                    <td class="px-4 py-3 text-right font-mono tabular-nums ${Number(u.errorRequests) > 0 ? 'text-red-600' : ''}">${fmtNum(u.errorRequests)}</td>
+                    <td class="px-4 py-3 text-right font-mono tabular-nums">${fmtNum(Math.round(Number(u.handlerDurationMs || 0)), ' ms')}</td>
                     <td class="px-4 py-3 text-right font-mono tabular-nums">
                       <div>↓ ${fmtBytesOrNa(u.bytesIn)}</div>
                       <div class="text-[11px] text-slate-500">↑ ${fmtBytesOrNa(u.bytesOut)}</div>
-                    </td>
-                    <td class="px-4 py-3 text-right font-mono tabular-nums">
-                      <div>${fmtDurationSec(u.readingSeconds)}</div>
-                      <div class="text-[11px] text-slate-500">${u.uploadedFilesCount} files (${fmtBytesOrNa(u.uploadedBytes)})</div>
-                    </td>
-                    <td class="px-4 py-3 text-right font-mono tabular-nums" title="Estimated proportional share of shared Node.js process CPU &amp; Heap">
-                      <div class="text-amber-700 dark:text-amber-400 font-semibold">${Number(u.estimatedCpuPctShare || 0).toFixed(2)}% <span class="font-sans text-[10px] font-normal">Est.</span></div>
-                      <div class="text-[11px] text-slate-500">${fmtBytesOrNa(u.estimatedRamBytesShare)}</div>
                     </td>
                   </tr>
                 `
                     )
                     .join('')
-                : `<tr><td colspan="7" class="px-4 py-10 text-center text-slate-500">No user activity matched the current filters.</td></tr>`
+                : `<tr><td colspan="6" class="px-4 py-10 text-center text-slate-500">No per-user API usage records matched this range and filter yet.</td></tr>`
             }
           </tbody>
         </table>
@@ -579,21 +622,21 @@ function renderUsersSection(data) {
                 <summary class="flex items-center justify-between gap-2 cursor-pointer list-none">
                   <div class="min-w-0">
                     <div class="font-semibold text-slate-900 dark:text-white truncate">${esc(u.name)}</div>
-                    <div class="font-mono text-[11px] text-slate-500">${esc(u.publicUid || '—')} · ${fmtNum(u.apiRequests, ' req')}</div>
+                    <div class="font-mono text-[11px] text-slate-500">${u.username ? `@${esc(u.username)} · ` : ''}${fmtNum(u.apiRequests, ' req')}</div>
                   </div>
-                  <div class="text-right shrink-0">${statusIndicator(u.liveStatus)}</div>
+                  <div class="text-right shrink-0">${statusIndicator(u.status || 'active')}</div>
                 </summary>
                 <div class="grid grid-cols-2 gap-2 pt-3 mt-3 border-t border-slate-100 dark:border-slate-800 font-mono text-[11px]">
-                  <div><span class="text-slate-500 block font-sans">Handler ms (Measured)</span>${fmtNum(u.handlerDurationMs, ' ms')}</div>
-                  <div><span class="text-slate-500 block font-sans">Bandwidth In / Out</span>${fmtBytesOrNa(u.bytesIn)} / ${fmtBytesOrNa(u.bytesOut)}</div>
-                  <div><span class="text-slate-500 block font-sans">Reading · Uploads</span>${fmtDurationSec(u.readingSeconds)} · ${fmtBytesOrNa(u.uploadedBytes)}</div>
-                  <div><span class="text-slate-500 block font-sans">Est. CPU · Heap</span>${Number(u.estimatedCpuPctShare || 0).toFixed(2)}% · ${fmtBytesOrNa(u.estimatedRamBytesShare)}</div>
+                  <div><span class="text-slate-500 block font-sans">Errors</span>${fmtNum(u.errorRequests)}</div>
+                  <div><span class="text-slate-500 block font-sans">Handler ms</span>${fmtNum(Math.round(Number(u.handlerDurationMs || 0)), ' ms')}</div>
+                  <div><span class="text-slate-500 block font-sans">Bandwidth In</span>${fmtBytesOrNa(u.bytesIn)}</div>
+                  <div><span class="text-slate-500 block font-sans">Bandwidth Out</span>${fmtBytesOrNa(u.bytesOut)}</div>
                 </div>
               </details>
             `
                 )
                 .join('')
-            : `<div class="p-6 text-center text-xs text-slate-500 bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl">No users matched.</div>`
+            : `<div class="p-6 text-center text-xs text-slate-500 bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl">No per-user API usage records matched this range yet.</div>`
         }
       </div>
 
@@ -611,115 +654,39 @@ function renderUsersSection(data) {
 
 function renderPerformanceSection(data) {
   const s = data.summary || {};
-  const pages = data.pages || [];
-  const apis = data.apiEndpoints || [];
-  const trendChart = renderLineChartSvg(
-    data.trends || [],
-    [
-      {
-        label: 'API Avg ms (Measured)',
-        stroke: '#0284c7',
-        dashed: false,
-        getValue: (p) => p.avgMs,
-        formatTick: (v) => `${Math.round(v)}ms`,
-      },
-      {
-        label: 'Estimated Histogram P95 ms',
-        stroke: '#d97706',
-        dashed: true,
-        getValue: (p) => p.estimatedHistogramP95Ms,
-      },
-    ],
-    'Hourly endpoint performance trends will appear once API traffic buckets accumulate.'
-  );
+  const pages = data.pageRoutes || [];
+  const apis = data.apiRoutes || [];
 
   return `
     <div class="space-y-5">
       ${renderEnvWarningBanner(data)}
 
-      <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div class="text-xs text-slate-500">Total API Requests</div>
-          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${fmtNum(s.totalApiRequests)}</div>
-        </div>
-        <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div class="text-xs text-slate-500">Mean API Latency</div>
-          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${fmtMs(s.avgApiMs)}</div>
+          <div class="text-xs text-slate-500">Total Tracked Hits</div>
+          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${fmtNum(s.totalHits)}</div>
         </div>
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div class="text-xs text-slate-500">Estimated Histogram P95</div>
-          <div class="font-mono text-xl font-semibold text-amber-700 dark:text-amber-400 mt-1 tabular-nums">${fmtMs(s.estimatedHistogramP95Ms)}</div>
+          <div class="text-xs text-slate-500">Weighted Avg Latency</div>
+          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${fmtMs(s.avgLatencyMs)}</div>
         </div>
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div class="text-xs text-slate-500">4xx / 5xx Errors</div>
-          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${fmtNum(s.error4xx)} / <span class="${s.error5xx > 0 ? 'text-red-600' : ''}">${fmtNum(s.error5xx)}</span></div>
+          <div class="text-xs text-slate-500">Total Errors &amp; Rate</div>
+          <div class="font-mono text-xl font-semibold ${Number(s.totalErrors) > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-slate-900 dark:text-white'} mt-1 tabular-nums">${fmtNum(s.totalErrors)} <span class="text-xs font-normal text-slate-500">${s.errorRatePct !== null && s.errorRatePct !== undefined ? `(${s.errorRatePct}%)` : ''}</span></div>
         </div>
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div class="text-xs text-slate-500">Timeouts (408 / 504)</div>
-          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${fmtNum(s.timeoutCount)}</div>
+          <div class="text-xs text-slate-500">Tracked Routes</div>
+          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${fmtNum(s.apiRoutesCount)} <span class="text-xs font-normal text-slate-500">API ·</span> ${fmtNum(s.pageRoutesCount)} <span class="text-xs font-normal text-slate-500">Pages</span></div>
         </div>
-      </div>
-
-      <div class="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B1120] text-xs text-slate-600 dark:text-slate-300">
-        ${esc(s.p95Note || '')} Browser Web Vitals capture hard document loads (TTFB, FCP, LCP, page-lifecycle INP, Load) separately from SPA hash transitions (SPA Render Time only).
-      </div>
-
-      <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-        <h3 class="text-sm font-semibold text-slate-900 dark:text-white mb-3">Hourly API Latency Trend</h3>
-        ${trendChart}
-      </div>
-
-      <!-- Verified ScholarPress Client Pages & Web Vitals -->
-      <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto touch-scroll-x">
-        <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-          <h3 class="text-sm font-semibold text-slate-900 dark:text-white">ScholarPress Page Performance (Verified Routes)</h3>
-          ${sourceTag('Measured', 'Collected via PerformanceObserver in real user browsers.')}
-        </div>
-        <table class="w-full min-w-[820px] text-left text-xs">
-          <thead class="text-[11px] uppercase tracking-wider text-slate-500 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B1120]/60">
-            <tr>
-              <th class="px-4 py-2.5">Route</th>
-              <th class="px-4 py-2.5 text-right">Hard Loads</th>
-              <th class="px-4 py-2.5 text-right">TTFB</th>
-              <th class="px-4 py-2.5 text-right">FCP</th>
-              <th class="px-4 py-2.5 text-right">LCP</th>
-              <th class="px-4 py-2.5 text-right">INP</th>
-              <th class="px-4 py-2.5 text-right">SPA Navs</th>
-              <th class="px-4 py-2.5 text-right">SPA Render</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
-            ${
-              pages.length
-                ? pages
-                    .map(
-                      (p) => `
-                  <tr class="hover:bg-slate-50/70 dark:hover:bg-slate-900/35">
-                    <td class="px-4 py-2.5 font-mono font-medium text-slate-900 dark:text-white">${esc(p.routeKey)}</td>
-                    <td class="px-4 py-2.5 text-right font-mono tabular-nums">${fmtNum(p.hardLoadCount)}</td>
-                    <td class="px-4 py-2.5 text-right font-mono tabular-nums">${fmtMs(p.avgTtfbMs)}</td>
-                    <td class="px-4 py-2.5 text-right font-mono tabular-nums">${fmtMs(p.avgFcpMs)}</td>
-                    <td class="px-4 py-2.5 text-right font-mono tabular-nums">${fmtMs(p.avgLcpMs)}</td>
-                    <td class="px-4 py-2.5 text-right font-mono tabular-nums">${fmtMs(p.avgInpMs)}</td>
-                    <td class="px-4 py-2.5 text-right font-mono tabular-nums">${fmtNum(p.spaTransitionCount)}</td>
-                    <td class="px-4 py-2.5 text-right font-mono tabular-nums">${fmtMs(p.avgSpaRenderMs)}</td>
-                  </tr>
-                `
-                    )
-                    .join('')
-                : `<tr><td colspan="8" class="px-4 py-8 text-center text-slate-500">No browser Web Vitals recorded in this window yet. Browse public or admin routes to populate real navigation timings.</td></tr>`
-            }
-          </tbody>
-        </table>
       </div>
 
       <!-- Express API Endpoints Table -->
       <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto touch-scroll-x">
-        <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+        <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
           <h3 class="text-sm font-semibold text-slate-900 dark:text-white">API Endpoint Latency &amp; Error Breakdown</h3>
-          ${sourceTag('Estimated', 'P95 uses Estimated Histogram P95; Count, Avg, Max, Errors, and Bytes are Measured.')}
+          ${sourceTag('Estimated', 'P95 uses histogram bucket estimate; Hits, Avg, Max, and Errors are Measured.')}
         </div>
-        <table class="w-full min-w-[860px] text-left text-xs">
+        <table class="w-full min-w-[780px] text-left text-xs">
           <thead class="text-[11px] uppercase tracking-wider text-slate-500 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B1120]/60">
             <tr>
               <th class="px-4 py-2.5">Method &amp; Route</th>
@@ -728,7 +695,6 @@ function renderPerformanceSection(data) {
               <th class="px-4 py-2.5 text-right">Est. Hist P95</th>
               <th class="px-4 py-2.5 text-right">Max</th>
               <th class="px-4 py-2.5 text-right">Error % (4xx / 5xx)</th>
-              <th class="px-4 py-2.5 text-right">Bytes Out</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
@@ -741,15 +707,54 @@ function renderPerformanceSection(data) {
                     <td class="px-4 py-2.5 font-mono text-slate-900 dark:text-white"><span class="font-semibold text-[#0F2547] dark:text-sky-400">${esc(a.method)}</span> ${esc(a.routeKey)}</td>
                     <td class="px-4 py-2.5 text-right font-mono tabular-nums">${fmtNum(a.hitCount)}</td>
                     <td class="px-4 py-2.5 text-right font-mono tabular-nums">${fmtMs(a.avgMs)}</td>
-                    <td class="px-4 py-2.5 text-right font-mono tabular-nums text-amber-700 dark:text-amber-400">${fmtMs(a.estimatedHistogramP95Ms)}</td>
+                    <td class="px-4 py-2.5 text-right font-mono tabular-nums text-amber-700 dark:text-amber-400">${fmtMs(a.p95Ms)}</td>
                     <td class="px-4 py-2.5 text-right font-mono tabular-nums">${fmtMs(a.maxMs)}</td>
                     <td class="px-4 py-2.5 text-right font-mono tabular-nums">${a.errorRatePct}% (${a.error4xx}/${a.error5xx})</td>
-                    <td class="px-4 py-2.5 text-right font-mono tabular-nums">${fmtBytesOrNa(a.bytesOut)}</td>
                   </tr>
                 `
                     )
                     .join('')
-                : `<tr><td colspan="7" class="px-4 py-8 text-center text-slate-500">No API requests recorded in this range yet.</td></tr>`
+                : `<tr><td colspan="6" class="px-4 py-8 text-center text-slate-500">No API rollups recorded in this time window yet.</td></tr>`
+            }
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Page Routes Table -->
+      <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto touch-scroll-x">
+        <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+          <h3 class="text-sm font-semibold text-slate-900 dark:text-white">ScholarPress Page Route Rollups</h3>
+          ${sourceTag('Measured', 'Aggregated from browser hard-load and SPA transition telemetry rollups.')}
+        </div>
+        <table class="w-full min-w-[720px] text-left text-xs">
+          <thead class="text-[11px] uppercase tracking-wider text-slate-500 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B1120]/60">
+            <tr>
+              <th class="px-4 py-2.5">Route</th>
+              <th class="px-4 py-2.5">Type</th>
+              <th class="px-4 py-2.5 text-right">Hits</th>
+              <th class="px-4 py-2.5 text-right">Avg</th>
+              <th class="px-4 py-2.5 text-right">Est. Hist P95</th>
+              <th class="px-4 py-2.5 text-right">Max</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+            ${
+              pages.length
+                ? pages
+                    .map(
+                      (p) => `
+                  <tr class="hover:bg-slate-50/70 dark:hover:bg-slate-900/35">
+                    <td class="px-4 py-2.5 font-mono font-medium text-slate-900 dark:text-white">${esc(p.routeKey)}</td>
+                    <td class="px-4 py-2.5 font-mono text-slate-500">${esc(p.kind === 'page_hard' ? 'Hard Load' : 'SPA Nav')}</td>
+                    <td class="px-4 py-2.5 text-right font-mono tabular-nums">${fmtNum(p.hitCount)}</td>
+                    <td class="px-4 py-2.5 text-right font-mono tabular-nums">${fmtMs(p.avgMs)}</td>
+                    <td class="px-4 py-2.5 text-right font-mono tabular-nums text-amber-700 dark:text-amber-400">${fmtMs(p.p95Ms)}</td>
+                    <td class="px-4 py-2.5 text-right font-mono tabular-nums">${fmtMs(p.maxMs)}</td>
+                  </tr>
+                `
+                    )
+                    .join('')
+                : `<tr><td colspan="6" class="px-4 py-8 text-center text-slate-500">No page route rollups recorded in this window yet.</td></tr>`
             }
           </tbody>
         </table>
@@ -760,79 +765,54 @@ function renderPerformanceSection(data) {
 
 function renderDatabaseSection(data) {
   const d = data.database || {};
-  const pool = d.pool || {};
-  const conns = d.connections || {};
-  const st = d.stats || {};
-  const tables = d.tables || [];
+  const repo = data.repoProductionConfig || {};
+  const isHealthy = Boolean(d.connected && d.reachable);
+  const statusLabel = isHealthy ? 'Healthy' : d.configured ? 'Degraded' : 'Not Configured';
 
   return `
     <div class="space-y-5">
       ${renderEnvWarningBanner(data)}
 
-      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div class="text-xs text-slate-500">Database Health &amp; Ping</div>
-          <div class="mt-1.5 flex items-center justify-between">${statusIndicator(d.status || 'Unknown')} <span class="font-mono text-xs">${fmtMs(d.pingLatencyMs)}</span></div>
-          <div class="text-[11px] text-slate-500 mt-1 truncate">${esc(d.version || 'PostgreSQL')}</div>
+          <div class="text-xs text-slate-500">MongoDB Health &amp; Ping</div>
+          <div class="mt-1.5 flex items-center justify-between gap-2">${statusIndicator(statusLabel)} <span class="font-mono text-xs tabular-nums">${fmtMs(d.latencyMs)}</span></div>
+          <div class="text-[11px] text-slate-500 mt-1 font-mono">Backend: ${esc(d.backend || 'mongodb')}</div>
         </div>
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div class="text-xs text-slate-500">Database Size</div>
-          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${fmtBytesOrNa(d.dbSizeBytes)}</div>
-          <div class="text-[11px] text-slate-500 mt-1">${esc(d.quotaNotice || '')}</div>
+          <div class="text-xs text-slate-500">Target Database</div>
+          <div class="font-mono text-lg font-semibold text-slate-900 dark:text-white mt-1 truncate">${esc(d.databaseName || 'Not Available')}</div>
+          <div class="text-[11px] text-slate-500 mt-1">${d.configured ? 'URI configured (redacted)' : 'URI not configured'}</div>
         </div>
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div class="text-xs text-slate-500">Pool &amp; Active Queries</div>
-          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${fmtNum(pool.totalCount)}/${fmtNum(pool.maxConnections)}</div>
-          <div class="text-[11px] text-slate-500 mt-1 tabular-nums">Idle: ${fmtNum(pool.idleCount)} · Waiting: ${fmtNum(pool.waitingCount)} · Server Active: ${fmtNum(conns.active)}</div>
+          <div class="text-xs text-slate-500">Connection State</div>
+          <div class="font-mono text-lg font-semibold text-slate-900 dark:text-white mt-1">${d.connected ? 'Connected' : 'Disconnected'}</div>
+          <div class="text-[11px] text-slate-500 mt-1">Reachable: ${d.reachable ? 'Yes' : 'No'}</div>
         </div>
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div class="text-xs text-slate-500">Buffer Cache Hit Ratio</div>
-          <div class="font-mono text-xl font-semibold text-emerald-700 dark:text-emerald-400 mt-1 tabular-nums">${st.cacheHitRatioPct !== null && st.cacheHitRatioPct !== undefined ? `${st.cacheHitRatioPct}%` : 'Not Available'}</div>
-          <div class="text-[11px] text-slate-500 mt-1 tabular-nums">Commits: ${fmtNum(st.xactCommit)} · Deadlocks: ${fmtNum(st.deadlocks)}</div>
+          <div class="text-xs text-slate-500">Declared Pool Max</div>
+          <div class="font-mono text-lg font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${repo.mongoMaxPoolSize ? fmtNum(repo.mongoMaxPoolSize) : 'Not Available'}</div>
+          <div class="text-[11px] text-slate-500 mt-1">Error: ${esc(d.errorCategory || 'None')}</div>
         </div>
       </div>
 
-      <div class="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B1120] text-xs text-slate-600 dark:text-slate-300">
-        ${esc(d.pgStatStatementsNote || '')}
-      </div>
+      ${
+        d.message
+          ? `<div class="p-3.5 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/25 text-xs text-amber-900 dark:text-amber-200">${esc(d.message)}</div>`
+          : ''
+      }
 
-      <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto touch-scroll-x">
-        <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-          <h3 class="text-sm font-semibold text-slate-900 dark:text-white">Table Storage &amp; Tuple Statistics (pg_stat_user_tables)</h3>
-          ${sourceTag('Measured', 'Live PostgreSQL catalog inspection.')}
+      <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="text-sm font-semibold text-slate-900 dark:text-white">MongoDB Atlas Extended Diagnostics</h3>
+          ${sourceTag('Not Available', 'Extended Atlas cluster telemetry is not exposed by the lightweight ping check.')}
         </div>
-        <table class="w-full min-w-[780px] text-left text-xs">
-          <thead class="text-[11px] uppercase tracking-wider text-slate-500 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B1120]/60">
-            <tr>
-              <th class="px-4 py-2.5">Table</th>
-              <th class="px-4 py-2.5 text-right">Live Rows</th>
-              <th class="px-4 py-2.5 text-right">Dead Rows</th>
-              <th class="px-4 py-2.5 text-right">Total Size</th>
-              <th class="px-4 py-2.5 text-right">Heap / Indexes</th>
-              <th class="px-4 py-2.5 text-right">Seq / Idx Scans</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
-            ${
-              tables.length
-                ? tables
-                    .map(
-                      (t) => `
-                  <tr class="hover:bg-slate-50/70 dark:hover:bg-slate-900/35">
-                    <td class="px-4 py-2.5 font-mono font-medium text-slate-900 dark:text-white">${esc(t.tableName)}</td>
-                    <td class="px-4 py-2.5 text-right font-mono tabular-nums">${fmtNum(t.liveRows)}</td>
-                    <td class="px-4 py-2.5 text-right font-mono tabular-nums">${fmtNum(t.deadRows)}</td>
-                    <td class="px-4 py-2.5 text-right font-mono font-semibold tabular-nums">${fmtBytesOrNa(t.totalBytes)}</td>
-                    <td class="px-4 py-2.5 text-right font-mono tabular-nums">${fmtBytesOrNa(t.tableBytes)} / ${fmtBytesOrNa(t.indexBytes)}</td>
-                    <td class="px-4 py-2.5 text-right font-mono tabular-nums">${fmtNum(t.seqScan)} / ${fmtNum(t.idxScan)}</td>
-                  </tr>
-                `
-                    )
-                    .join('')
-                : `<tr><td colspan="6" class="px-4 py-8 text-center text-slate-500">Table statistics unavailable.</td></tr>`
-            }
-          </tbody>
-        </table>
+        <dl class="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+          <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">Per-Collection Storage &amp; Index Breakdown</dt><dd class="text-slate-500">Not Available</dd></div>
+          <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">Active Server Queries / CurrentOp</dt><dd class="text-slate-500">Not Available</dd></div>
+          <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">Replica Set Oplog &amp; WiredTiger Cache</dt><dd class="text-slate-500">Not Available</dd></div>
+          <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">Security Notice</dt><dd class="text-slate-600 dark:text-slate-300 text-right">Connection URIs, credentials, and raw database errors are strictly redacted.</dd></div>
+        </dl>
       </div>
     </div>
   `;
@@ -840,84 +820,71 @@ function renderDatabaseSection(data) {
 
 function renderStorageSection(data) {
   const st = data.storage || {};
-  const inv = st.metadataInventory || {};
-  const byType = inv.byFileType || [];
-  const leaders = inv.perUserLeaderboard || [];
+  const cfg = data.config || {};
+  const dk = data.localDisk || {};
+  const fsInfo = dk.filesystem || null;
+  const byProviderObj = st.byProvider || {};
+  const providerRows = Object.entries(byProviderObj);
 
   return `
     <div class="space-y-5">
       ${renderEnvWarningBanner(data)}
 
-      <div class="p-4 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/25 text-xs text-amber-900 dark:text-amber-200">
-        <div class="font-semibold">Tigris Bucket Inventory Scope Notice</div>
-        <p class="mt-1 leading-relaxed">${esc(st.listBucketNotice || '')}</p>
-      </div>
-
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div class="text-xs text-slate-500">Tigris Bucket Status</div>
-          <div class="mt-1.5 flex items-center justify-between">${statusIndicator(st.connectivityStatus || 'Not Configured')} <span class="font-mono text-xs">${fmtMs(st.headLatencyMs)}</span></div>
-          <div class="text-[11px] font-mono text-slate-500 mt-1 truncate">${esc(st.bucket || '—')} · ${esc(st.endpoint || '—')}</div>
+          <div class="text-xs text-slate-500">Object Storage Config</div>
+          <div class="mt-1.5">${statusIndicator(cfg.configured ? 'Configured' : 'Not Configured')}</div>
+          <div class="text-[11px] font-mono text-slate-500 mt-1 truncate">${esc(cfg.bucket || 'Not Available')}${cfg.region ? ` · ${esc(cfg.region)}` : ''}</div>
         </div>
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div class="text-xs text-slate-500">Tracked S3 Content Storage</div>
-          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${fmtBytesOrNa(inv.s3TrackedBytes)}</div>
-          <div class="text-[11px] text-slate-500 mt-1 tabular-nums">${fmtNum(inv.s3TrackedFiles)} files · ${fmtNum(inv.s3AvatarRefsCount)} S3 avatars</div>
+          <div class="text-xs text-slate-500">Tracked Content Files</div>
+          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${fmtBytesOrNa(st.totalBytes)}</div>
+          <div class="text-[11px] text-slate-500 mt-1 tabular-nums">${fmtNum(st.totalFiles)} file(s) in catalog</div>
         </div>
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div class="text-xs text-slate-500">Local Disk Tracked Files</div>
-          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${fmtBytesOrNa(inv.localTrackedBytes)}</div>
-          <div class="text-[11px] text-slate-500 mt-1 tabular-nums">${fmtNum(inv.localTrackedFiles)} local files</div>
+          <div class="text-xs text-slate-500">CDN &amp; Endpoint</div>
+          <div class="font-mono text-sm font-semibold text-slate-900 dark:text-white mt-1.5 truncate">${esc(cfg.endpointHost || 'Not Available')}</div>
+          <div class="text-[11px] text-slate-500 mt-1">Public CDN: ${cfg.cdnConfigured ? 'Configured' : 'Not Configured'}</div>
         </div>
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div class="text-xs text-slate-500">Provider Storage Quota</div>
-          <div class="font-mono text-lg font-semibold text-slate-700 dark:text-slate-300 mt-1 tabular-nums">${st.quotaBytes ? fmtBytesOrNa(st.quotaBytes) : 'Not Available'}</div>
-          <div class="text-[11px] text-slate-500 mt-1">${esc(st.quotaNotice || '')}</div>
+          <div class="text-xs text-slate-500">Local Container Disk</div>
+          <div class="font-mono text-lg font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${fsInfo ? fmtBytesOrNa(fsInfo.freeBytes) : 'Not Available'}</div>
+          <div class="text-[11px] text-slate-500 mt-1">${fsInfo ? `Free · Used ${fmtBytesOrNa(fsInfo.usedBytes)}` : 'Filesystem telemetry unavailable'}</div>
         </div>
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-          <h3 class="text-sm font-semibold text-slate-900 dark:text-white mb-3">Tracked S3 Media by File Type</h3>
+          <div class="flex items-center justify-between gap-2 mb-3">
+            <h3 class="text-sm font-semibold text-slate-900 dark:text-white">Tracked Storage by Provider</h3>
+            ${sourceTag('Measured', 'Aggregated from MongoDB content_files metadata.')}
+          </div>
           <div class="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
             ${
-              byType.length
-                ? byType
+              providerRows.length
+                ? providerRows
                     .map(
-                      (b) => `
-                  <div class="py-2 flex items-center justify-between">
-                    <span class="font-mono uppercase text-slate-800 dark:text-slate-200">${esc(b.fileType)}</span>
-                    <span class="font-mono tabular-nums text-slate-600 dark:text-slate-300">${fmtNum(b.fileCount)} files · <strong>${fmtBytesOrNa(b.totalBytes)}</strong></span>
+                      ([provider, stats]) => `
+                  <div class="py-2.5 flex items-center justify-between gap-2">
+                    <span class="font-mono uppercase font-semibold text-slate-800 dark:text-slate-200">${esc(provider)}</span>
+                    <span class="font-mono tabular-nums text-slate-600 dark:text-slate-300">${fmtNum(stats?.files)} files · <strong>${fmtBytesOrNa(stats?.bytes)}</strong></span>
                   </div>
                 `
                     )
                     .join('')
-                : `<div class="py-6 text-center text-slate-500">No S3-tracked files recorded in PostgreSQL yet.</div>`
+                : `<div class="py-6 text-center text-slate-500">No tracked media files found in catalog metadata.</div>`
             }
           </div>
         </div>
 
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-          <h3 class="text-sm font-semibold text-slate-900 dark:text-white mb-3">Top Creators by Tracked Tigris Storage</h3>
-          <div class="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-            ${
-              leaders.length
-                ? leaders
-                    .map(
-                      (u) => `
-                  <div class="py-2 flex items-center justify-between gap-2">
-                    <div class="min-w-0">
-                      <div class="font-medium text-slate-900 dark:text-white truncate">${esc(u.name)}</div>
-                      <div class="font-mono text-[11px] text-slate-500">${esc(u.publicUid || '—')} · ${fmtNum(u.fileCount)} files</div>
-                    </div>
-                    <span class="font-mono font-semibold tabular-nums shrink-0">${fmtBytesOrNa(u.totalBytes)}</span>
-                  </div>
-                `
-                    )
-                    .join('')
-                : `<div class="py-6 text-center text-slate-500">No creator S3 storage records yet.</div>`
-            }
-          </div>
+          <h3 class="text-sm font-semibold text-slate-900 dark:text-white mb-3">Local Ephemeral Directories</h3>
+          <dl class="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+            <div class="py-2.5 flex items-center justify-between gap-2"><dt class="font-mono text-slate-600 dark:text-slate-300">storage/</dt><dd class="font-mono tabular-nums">${fmtNum(dk.localStorageDir?.files ?? null)} files · ${fmtBytesOrNa(dk.localStorageDir?.bytes)}</dd></div>
+            <div class="py-2.5 flex items-center justify-between gap-2"><dt class="font-mono text-slate-600 dark:text-slate-300">.thumbs/</dt><dd class="font-mono tabular-nums">${fmtNum(dk.localThumbsDir?.files ?? null)} files · ${fmtBytesOrNa(dk.localThumbsDir?.bytes)}</dd></div>
+            <div class="py-2.5 flex items-center justify-between gap-2"><dt class="font-mono text-slate-600 dark:text-slate-300">.chunks/</dt><dd class="font-mono tabular-nums">${fmtNum(dk.localChunksDir?.files ?? null)} files · ${fmtBytesOrNa(dk.localChunksDir?.bytes)}</dd></div>
+            <div class="py-2.5 flex items-center justify-between gap-2"><dt class="text-slate-500">Bucket Quota / Raw S3 Listing</dt><dd class="text-slate-500">Not Available</dd></div>
+          </dl>
         </div>
       </div>
     </div>
@@ -925,65 +892,39 @@ function renderStorageSection(data) {
 }
 
 function renderNetworkSection(data) {
-  const lr = data.liveRate || {};
-  const ch = data.channels || {};
-  const api = ch.backendExpressApi || {};
-  const stat = ch.originStaticSsr || {};
-  const cdn = ch.upstreamCdnEdge || {};
-  const tig = ch.directTigrisTransfers || {};
-  const routes = data.topOriginRoutes || [];
+  const routes = data.topRoutes || [];
 
   return `
     <div class="space-y-5">
       ${renderEnvWarningBanner(data)}
 
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2">
-          <div class="flex items-center justify-between">
-            <h3 class="text-sm font-semibold text-slate-900 dark:text-white">${esc(api.label || 'Backend Express API')}</h3>
-            ${sourceTag('Measured', 'Measured inside Express HTTP middleware.')}
-          </div>
-          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white tabular-nums">↓ ${fmtBytesOrNa(api.bytesIn)} · ↑ ${fmtBytesOrNa(api.bytesOut)}</div>
-          <div class="text-xs text-slate-500 tabular-nums">${fmtNum(api.hits)} requests in window · Live 1m: ${fmtNum(lr.apiReqPerMin)} req (${fmtBytesOrNa(lr.apiBytesOutPerMin)}/m out)</div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+        <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+          <div class="text-xs text-slate-500">Origin Bandwidth In</div>
+          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">↓ ${fmtBytesOrNa(data.totalBytesIn)}</div>
+          <div class="text-[11px] text-slate-500 mt-1">Measured in Express rollups</div>
         </div>
-
-        <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2">
-          <div class="flex items-center justify-between">
-            <h3 class="text-sm font-semibold text-slate-900 dark:text-white">${esc(stat.label || 'Origin Static & SSR')}</h3>
-            ${sourceTag('Measured', stat.note || '')}
-          </div>
-          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white tabular-nums">↑ ${fmtBytesOrNa(stat.bytesOut)}</div>
-          <div class="text-xs text-slate-500">${esc(stat.note || '')}</div>
+        <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+          <div class="text-xs text-slate-500">Origin Bandwidth Out</div>
+          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">↑ ${fmtBytesOrNa(data.totalBytesOut)}</div>
+          <div class="text-[11px] text-slate-500 mt-1 tabular-nums">${fmtNum(data.totalHits)} requests across top routes</div>
         </div>
-
-        <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2">
-          <div class="flex items-center justify-between">
-            <h3 class="text-sm font-semibold text-slate-900 dark:text-white">${esc(cdn.label || 'Upstream CDN / Edge')}</h3>
-            ${sourceTag('Not Available', cdn.note || '')}
-          </div>
-          <div class="font-mono text-xl font-semibold text-slate-500">Not Available</div>
-          <div class="text-xs text-slate-500">${esc(cdn.note || '')}</div>
-        </div>
-
-        <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2">
-          <div class="flex items-center justify-between">
-            <h3 class="text-sm font-semibold text-slate-900 dark:text-white">${esc(tig.label || 'Direct Tigris Media')}</h3>
-            ${sourceTag('Not Available', tig.note || '')}
-          </div>
-          <div class="font-mono text-xl font-semibold text-slate-500">Raw Egress: Not Available</div>
-          <div class="text-xs text-slate-500">${esc(tig.note || '')} <strong class="text-slate-700 dark:text-slate-300">DB-Recorded Uploads: ${fmtNum(tig.dbRecordedNewUploadsCount)} files (${fmtBytesOrNa(tig.dbRecordedNewUploadsBytes)})</strong></div>
+        <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+          <div class="text-xs text-slate-500">Upstream CDN / Direct Object Egress</div>
+          <div class="font-mono text-lg font-semibold text-slate-500 mt-1">Not Available</div>
+          <div class="text-[11px] text-slate-500 mt-1">External CDN / S3 egress requires provider API</div>
         </div>
       </div>
 
       <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto touch-scroll-x">
-        <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800">
-          <h3 class="text-sm font-semibold text-slate-900 dark:text-white">Highest-Bandwidth Express Origin Endpoints</h3>
+        <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+          <h3 class="text-sm font-semibold text-slate-900 dark:text-white">Highest-Bandwidth Express Origin Routes</h3>
+          ${sourceTag('Measured', 'Aggregated from MongoDB telemetry rollups.')}
         </div>
-        <table class="w-full min-w-[680px] text-left text-xs">
+        <table class="w-full min-w-[640px] text-left text-xs">
           <thead class="text-[11px] uppercase tracking-wider text-slate-500 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B1120]/60">
             <tr>
               <th class="px-4 py-2.5">Route</th>
-              <th class="px-4 py-2.5">Channel</th>
               <th class="px-4 py-2.5 text-right">Hits</th>
               <th class="px-4 py-2.5 text-right">Bytes In</th>
               <th class="px-4 py-2.5 text-right">Bytes Out</th>
@@ -997,15 +938,14 @@ function renderNetworkSection(data) {
                       (r) => `
                   <tr class="hover:bg-slate-50/70 dark:hover:bg-slate-900/35">
                     <td class="px-4 py-2.5 font-mono text-slate-900 dark:text-white">${esc(r.routeKey)}</td>
-                    <td class="px-4 py-2.5 text-slate-500">${esc(r.kind)}</td>
-                    <td class="px-4 py-2.5 text-right font-mono tabular-nums">${fmtNum(r.hits)}</td>
+                    <td class="px-4 py-2.5 text-right font-mono tabular-nums">${fmtNum(r.hitCount)}</td>
                     <td class="px-4 py-2.5 text-right font-mono tabular-nums">${fmtBytesOrNa(r.bytesIn)}</td>
                     <td class="px-4 py-2.5 text-right font-mono tabular-nums font-semibold">${fmtBytesOrNa(r.bytesOut)}</td>
                   </tr>
                 `
                     )
                     .join('')
-                : `<tr><td colspan="5" class="px-4 py-8 text-center text-slate-500">No origin traffic recorded in this time window yet.</td></tr>`
+                : `<tr><td colspan="4" class="px-4 py-8 text-center text-slate-500">No origin bandwidth traffic recorded in this window yet.</td></tr>`
             }
           </tbody>
         </table>
@@ -1016,6 +956,7 @@ function renderNetworkSection(data) {
 
 function renderServicesSection(data) {
   const svcs = data.services || [];
+  const jobs = data.jobs || {};
   return `
     <div class="space-y-5">
       ${renderEnvWarningBanner(data)}
@@ -1025,33 +966,49 @@ function renderServicesSection(data) {
           <span class="text-slate-500">Overall Subsystem Status:</span>
           <span class="ml-2">${statusIndicator(data.overallStatus || 'Healthy')}</span>
         </div>
-        <div class="font-mono text-slate-500">Probed (30s TTL cache): ${esc(fmtDateTimeShort(data.checkedAt))}</div>
+        <div class="font-mono text-slate-500">Checked: ${esc(fmtDateTimeShort(data.checkedAt))}</div>
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
-        ${svcs
-          .map(
-            (s) => `
-          <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5">
-            <div class="flex items-center justify-between gap-2">
-              <div class="font-semibold text-sm text-slate-900 dark:text-white">${esc(s.name)}</div>
-              ${statusIndicator(s.status)}
-            </div>
-            <div class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">${esc(s.summary)}</div>
-            ${s.latencyMs !== null && s.latencyMs !== undefined ? `<div class="font-mono text-[11px] text-slate-500">Probe latency: ${fmtMs(s.latencyMs)}</div>` : ''}
-          </div>
-        `
-          )
-          .join('')}
+        ${svcs.length
+          ? svcs
+              .map(
+                (s) => `
+              <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="font-semibold text-sm text-slate-900 dark:text-white">${esc(s.name)}</div>
+                  ${statusIndicator(s.status)}
+                </div>
+                <div class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">${esc(s.summary || 'No summary reported')}</div>
+                ${s.latencyMs !== null && s.latencyMs !== undefined ? `<div class="font-mono text-[11px] text-slate-500 tabular-nums">Probe latency: ${fmtMs(s.latencyMs)}</div>` : ''}
+              </div>
+            `
+              )
+              .join('')
+          : `<div class="col-span-full p-8 text-center text-xs text-slate-500 bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl">No subsystem checks returned.</div>`}
+      </div>
+
+      <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+        <h3 class="text-sm font-semibold text-slate-900 dark:text-white mb-3">In-Process Job Queue Runtime</h3>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <div><div class="text-slate-500">Active Jobs</div><div class="font-mono text-lg font-semibold text-slate-900 dark:text-white mt-0.5 tabular-nums">${fmtNum(jobs.activeJobs ?? null)}</div></div>
+          <div><div class="text-slate-500">Queued Jobs</div><div class="font-mono text-lg font-semibold text-slate-900 dark:text-white mt-0.5 tabular-nums">${fmtNum(jobs.queuedJobs ?? null)}</div></div>
+          <div><div class="text-slate-500">Pending View Targets</div><div class="font-mono text-lg font-semibold text-slate-900 dark:text-white mt-0.5 tabular-nums">${fmtNum(jobs.pendingViewTargets ?? null)}</div></div>
+          <div><div class="text-slate-500">Scheduled Jobs</div><div class="font-mono text-lg font-semibold text-slate-900 dark:text-white mt-0.5 tabular-nums">${fmtNum(jobs.scheduledJobs ?? jobs.pendingScheduled ?? null)}</div></div>
+        </div>
       </div>
     </div>
   `;
 }
 
 function renderCapacitySection(data) {
-  const c = data.currentTotals || {};
-  const horizons = data.horizons || [];
-  const isSufficient = data.projectionStatus === 'Estimated';
+  const localDisk = data.localDisk || null;
+  const repo = data.repoProductionConfig || {};
+  const hasGrowth = data.growthBytesPerDay !== null && data.growthBytesPerDay !== undefined;
+  const avgPerUser =
+    Number(data.usersCount) > 0 && data.trackedObjectStorageBytes != null
+      ? Math.round(Number(data.trackedObjectStorageBytes) / Number(data.usersCount))
+      : null;
 
   return `
     <div class="space-y-5">
@@ -1059,57 +1016,38 @@ function renderCapacitySection(data) {
 
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div class="text-xs text-slate-500">Registered · DAU · MAU</div>
-          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${fmtNum(c.totalRegisteredUsers)}</div>
-          <div class="text-[11px] text-slate-500 mt-1 tabular-nums">DAU (IST): ${fmtNum(c.dauTodayIst)} · MAU (30d): ${fmtNum(c.mauLast30d)}</div>
+          <div class="text-xs text-slate-500">Registered Users</div>
+          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${fmtNum(data.usersCount)}</div>
+          <div class="text-[11px] text-slate-500 mt-1 tabular-nums">${fmtNum(data.contentsCount)} active publication(s)</div>
         </div>
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div class="text-xs text-slate-500">Avg Storage / User (DB + S3)</div>
-          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${fmtBytesOrNa((c.perUserDbBytes || 0) + (c.perUserTigrisBytes || 0))}</div>
-          <div class="text-[11px] text-slate-500 mt-1 tabular-nums">DB ${fmtBytesOrNa(c.perUserDbBytes)} · S3 ${fmtBytesOrNa(c.perUserTigrisBytes)}</div>
+          <div class="text-xs text-slate-500">Tracked Object Storage</div>
+          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${fmtBytesOrNa(data.trackedObjectStorageBytes)}</div>
+          <div class="text-[11px] text-slate-500 mt-1 tabular-nums">${fmtNum(data.trackedFilesCount)} file(s) · Avg ${fmtBytesOrNa(avgPerUser)} / user</div>
         </div>
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div class="text-xs text-slate-500">30d Avg Daily Upload Rate</div>
-          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${fmtBytesOrNa(c.avgDailyUploadBytes30d)}/d</div>
-          <div class="text-[11px] text-slate-500 mt-1">${fmtNum(c.totalContents)} active publications</div>
+          <div class="text-xs text-slate-500">Observed DB Growth Rate</div>
+          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${hasGrowth ? `${fmtBytesOrNa(data.growthBytesPerDay)}/d` : 'Not Available'}</div>
+          <div class="text-[11px] text-slate-500 mt-1">${hasGrowth ? 'From recorded snapshots' : 'Requires at least 2 snapshots'}</div>
         </div>
         <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div class="text-xs text-slate-500">Forecast Readiness</div>
-          <div class="mt-1.5">${statusIndicator(data.projectionStatus || 'Data Insufficient')}</div>
-          <div class="text-[11px] text-slate-500 mt-1 tabular-nums">${data.hoursCollected ?? 0}h / 24h baseline collected</div>
+          <div class="text-xs text-slate-500">Est. Days to 512 MB (M0 Ref)</div>
+          <div class="font-mono text-xl font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">${data.estimatedDaysToAtlasM0Cap !== null && data.estimatedDaysToAtlasM0Cap !== undefined ? fmtNum(data.estimatedDaysToAtlasM0Cap, ' days') : 'Not Available'}</div>
+          <div class="text-[11px] text-slate-500 mt-1">Plan reference: ${esc(repo.webPlan || 'Not Available')}</div>
         </div>
       </div>
 
-      <div class="p-4 rounded-xl border ${isSufficient ? 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B1120]' : 'border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/25'} text-xs text-slate-700 dark:text-slate-200">
-        <div class="font-semibold">${isSufficient ? 'Estimated Linear Capacity Forecast' : 'Data Insufficient for Long-Horizon Extrapolation'}</div>
-        <p class="mt-1 leading-relaxed">${esc(data.projectionNote || '')}</p>
-      </div>
-
-      <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto touch-scroll-x">
-        <table class="w-full min-w-[600px] text-left text-xs">
-          <thead class="text-[11px] uppercase tracking-wider text-slate-500 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B1120]/60">
-            <tr>
-              <th class="px-4 py-2.5">Horizon</th>
-              <th class="px-4 py-2.5 text-right">Projected PostgreSQL Size</th>
-              <th class="px-4 py-2.5 text-right">Projected Tigris Tracked Size</th>
-              <th class="px-4 py-2.5 text-right">Basis</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
-            ${horizons
-              .map(
-                (h) => `
-              <tr>
-                <td class="px-4 py-2.5 font-semibold text-slate-900 dark:text-white">${esc(h.label)}</td>
-                <td class="px-4 py-2.5 text-right font-mono tabular-nums">${h.projectedDbBytes !== null ? fmtBytesOrNa(h.projectedDbBytes) : 'Data Insufficient (<24h)'}</td>
-                <td class="px-4 py-2.5 text-right font-mono tabular-nums">${h.projectedTigrisBytes !== null ? fmtBytesOrNa(h.projectedTigrisBytes) : 'Data Insufficient (<24h)'}</td>
-                <td class="px-4 py-2.5 text-right">${sourceTag(isSufficient ? 'Estimated' : 'Not Available')}</td>
-              </tr>
-            `
-              )
-              .join('')}
-          </tbody>
-        </table>
+      <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="text-sm font-semibold text-slate-900 dark:text-white">Capacity &amp; Ephemeral Disk Breakdown</h3>
+          ${sourceTag('Measured', 'Live counts from MongoDB and local container filesystem check.')}
+        </div>
+        <dl class="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+          <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">Local Ephemeral Filesystem Total</dt><dd class="font-mono tabular-nums">${localDisk ? fmtBytesOrNa(localDisk.totalBytes) : 'Not Available'}</dd></div>
+          <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">Local Ephemeral Filesystem Used / Free</dt><dd class="font-mono tabular-nums">${localDisk ? `${fmtBytesOrNa(localDisk.usedBytes)} / ${fmtBytesOrNa(localDisk.freeBytes)}` : 'Not Available'}</dd></div>
+          <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">MongoDB Atlas Live Disk Quota</dt><dd class="text-slate-500">Not Available</dd></div>
+          <div class="py-2 flex justify-between gap-3"><dt class="text-slate-500">Declared Render RAM Reference</dt><dd class="font-mono">${esc(repo.webRamLimitLabel || 'Not Available')}</dd></div>
+        </dl>
       </div>
     </div>
   `;
@@ -1245,6 +1183,9 @@ function renderAlertsSection(data) {
 
 function renderLogsSection(data) {
   const logs = data.logs || [];
+  const inMemoryLogs = data.inMemoryLogs || [];
+  const showingFallback = logs.length === 0 && inMemoryLogs.length > 0;
+  const rows = showingFallback ? inMemoryLogs : logs;
   const services = data.services || [];
   const categories = data.categories || [];
   const p = data.pagination || { page: 1, totalPages: 1, totalItems: 0 };
@@ -1274,10 +1215,18 @@ function renderLogsSection(data) {
         <button type="submit" class="px-3.5 py-2 rounded-lg bg-[#0F2547] dark:bg-sky-500 text-white dark:text-slate-950 font-semibold">Filter Logs</button>
       </form>
 
+      ${
+        showingFallback
+          ? `<div class="p-3.5 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/25 text-xs text-amber-900 dark:text-amber-200">
+              Showing <strong>Recent In-Memory Runtime Logs</strong> (not yet persisted to MongoDB).
+            </div>`
+          : ''
+      }
+
       <div class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto touch-scroll-x">
-        <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
-          <h3 class="text-sm font-semibold text-slate-900 dark:text-white">Allowlisted Diagnostic Logs</h3>
-          <span class="text-slate-500">${esc(data.source || '')}</span>
+        <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+          <h3 class="text-sm font-semibold text-slate-900 dark:text-white">${showingFallback ? 'Recent In-Memory Runtime Logs (Not yet persisted)' : 'Allowlisted Diagnostic Logs'}</h3>
+          <span class="text-slate-500">${esc(showingFallback ? 'In-process ring buffer (redacted)' : (data.source || ''))}</span>
         </div>
         <table class="w-full min-w-[780px] text-left text-xs">
           <thead class="text-[11px] uppercase tracking-wider text-slate-500 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B1120]/60">
@@ -1290,14 +1239,14 @@ function renderLogsSection(data) {
           </thead>
           <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
             ${
-              logs.length
-                ? logs
+              rows.length
+                ? rows
                     .map(
                       (l) => `
                   <tr class="hover:bg-slate-50/70 dark:hover:bg-slate-900/35">
-                    <td class="px-4 py-2.5 font-mono text-slate-500 whitespace-nowrap">${esc(fmtDateTimeShort(l.createdAt))}</td>
+                    <td class="px-4 py-2.5 font-mono text-slate-500 whitespace-nowrap">${esc(fmtDateTimeShort(l.createdAt || l.timestamp))}</td>
                     <td class="px-4 py-2.5 whitespace-nowrap">${statusIndicator(l.severity)}</td>
-                    <td class="px-4 py-2.5 whitespace-nowrap font-mono">${esc(l.service)} · ${esc(l.category)}</td>
+                    <td class="px-4 py-2.5 whitespace-nowrap font-mono">${esc(l.service || 'runtime')} · ${esc(l.category || 'app')}</td>
                     <td class="px-4 py-2.5 text-slate-800 dark:text-slate-200">
                       <div>${esc(l.message)}</div>
                       ${l.metaJson ? `<div class="font-mono text-[11px] text-slate-400 mt-0.5">${esc(JSON.stringify(l.metaJson))}</div>` : ''}
@@ -1312,13 +1261,17 @@ function renderLogsSection(data) {
         </table>
       </div>
 
-      <div class="flex items-center justify-between text-xs text-slate-500">
-        <span class="tabular-nums">Page ${p.page} of ${p.totalPages} (${fmtNum(p.totalItems)} entries)</span>
-        <div class="flex items-center gap-2">
-          <button type="button" data-mon-log-page="${Math.max(1, p.page - 1)}" ${p.page <= 1 ? 'disabled' : ''} class="mon-log-page-btn px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 disabled:opacity-40">Previous</button>
-          <button type="button" data-mon-log-page="${Math.min(p.totalPages, p.page + 1)}" ${p.page >= p.totalPages ? 'disabled' : ''} class="mon-log-page-btn px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 disabled:opacity-40">Next</button>
-        </div>
-      </div>
+      ${
+        showingFallback
+          ? ''
+          : `<div class="flex items-center justify-between text-xs text-slate-500">
+              <span class="tabular-nums">Page ${p.page} of ${p.totalPages} (${fmtNum(p.totalItems)} entries)</span>
+              <div class="flex items-center gap-2">
+                <button type="button" data-mon-log-page="${Math.max(1, p.page - 1)}" ${p.page <= 1 ? 'disabled' : ''} class="mon-log-page-btn px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 disabled:opacity-40">Previous</button>
+                <button type="button" data-mon-log-page="${Math.min(p.totalPages, p.page + 1)}" ${p.page >= p.totalPages ? 'disabled' : ''} class="mon-log-page-btn px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 disabled:opacity-40">Next</button>
+              </div>
+            </div>`
+      }
     </div>
   `;
 }
@@ -1430,7 +1383,7 @@ export async function renderMonitoringShell(subParam = null) {
                 <span class="px-2.5 py-0.5 text-xs font-mono font-semibold rounded-md border ${envTone}">${esc(env.label)}</span>
               </div>
               <div id="mon-meta-line" class="text-xs text-slate-500 dark:text-slate-400">
-                Collection started: <span class="font-mono">${esc(formatDate(initialData.collectionStartedAt))}</span> · Last updated: <span class="font-mono" id="mon-last-updated">${esc(fmtDateTimeShort(initialData.lastUpdatedAt))}</span>
+                Collection started: <span class="font-mono">${esc(initialData.collectionStartedAt ? formatDate(initialData.collectionStartedAt) : 'Pending first snapshot')}</span> · Last updated: <span class="font-mono" id="mon-last-updated">${esc(fmtDateTimeShort(initialData.lastUpdatedAt))}</span>
               </div>
             </div>
 
@@ -1503,7 +1456,15 @@ export function wireMonitoringHandlers(container) {
       wireSectionSpecificControls();
     } catch (err) {
       if (bodyEl.isConnected) {
-        showToast(err.message || 'Unable to refresh monitoring telemetry.', 'error');
+        bodyEl.innerHTML = `
+          <div class="bg-white dark:bg-[#111A2E] border border-red-200 dark:border-red-900/60 rounded-xl p-6 text-center space-y-3">
+            <div class="text-sm font-semibold text-red-700 dark:text-red-400">Unable to load ${esc(state.section)} telemetry</div>
+            <p class="text-xs text-slate-600 dark:text-slate-300 max-w-md mx-auto">${esc(err?.message || 'Please check your connection and retry.')}</p>
+            <button type="button" id="mon-retry-btn" class="px-4 py-2 text-xs font-semibold rounded-lg bg-[#0F2547] dark:bg-sky-500 text-white dark:text-slate-950">Retry</button>
+          </div>
+        `;
+        document.getElementById('mon-retry-btn')?.addEventListener('click', () => reloadInPlace(true));
+        showToast(err?.message || 'Unable to refresh monitoring telemetry.', 'error');
       }
     }
   };

@@ -163,10 +163,29 @@ async function isAvatarObjectReferencedElsewhere(
   return isAvatarObjectReferencedElsewhereMongo(ownerUserId, rawAvatarValue, objectKey);
 }
 
-function formatEmailDeliveryFailureMessage(fallbackMsg: string): string {
-  const code = getMailStatus().lastDeliveryErrorCode;
+const NEUTRAL_FORGOT_PASSWORD_MESSAGE =
+  'If an active account exists for this email address, a password reset link has been sent. Please check your inbox and spam folder (valid for 15 minutes).';
+
+function getEmailDeliveryHttpStatus(errorCode?: string | null): number {
+  const code = errorCode !== undefined ? errorCode : getMailStatus().lastDeliveryErrorCode;
+  if (code === 'INVALID_RECIPIENT') return 400;
+  if (code && code.endsWith('_RATE_LIMITED')) return 429;
+  return 503;
+}
+
+function formatEmailDeliveryFailureMessage(fallbackMsg: string, errorCode?: string | null): string {
+  const code = errorCode !== undefined ? errorCode : getMailStatus().lastDeliveryErrorCode;
+  if (code === 'INVALID_RECIPIENT') {
+    return 'Please provide a valid email address and try again.';
+  }
+  if (code === 'NOT_CONFIGURED') {
+    return 'Email delivery is not configured on the server yet. Configure BREVO_API_KEY, RESEND_API_KEY, or SMTP credentials (SMTP_USER, SMTP_PASS).';
+  }
   if (code === 'SMTP_AUTH_535') {
     return 'Email service authentication failed (SMTP credentials rejected). Update SMTP_USER/SMTP_PASS with a valid App Password or configure BREVO_API_KEY / RESEND_API_KEY.';
+  }
+  if (code === 'SMTP_RATE_LIMITED') {
+    return 'The email server is temporarily rate-limiting messages. Please wait a moment and try again.';
   }
   if (code === 'SMTP_TIMEOUT' || code === 'SMTP_CONN_REFUSED') {
     return 'Email server connection timed out. Outbound SMTP may be blocked or unreachable — configure BREVO_API_KEY or RESEND_API_KEY (HTTPS API) or check SMTP settings.';
@@ -174,11 +193,35 @@ function formatEmailDeliveryFailureMessage(fallbackMsg: string): string {
   if (code === 'BREVO_WRONG_KEY_TYPE_XSMTPSIB') {
     return 'BREVO_API_KEY appears to be an SMTP password instead of a Brevo REST API key. Generate a REST API key under Brevo SMTP & API settings.';
   }
+  if (code === 'BREVO_AUTH_FAILED') {
+    return 'Brevo email API authentication failed. Verify that BREVO_API_KEY is valid and active.';
+  }
+  if (code === 'BREVO_INVALID_SENDER_OR_RECIPIENT') {
+    return 'Brevo rejected the sender or recipient email address. Verify EMAIL_FROM and recipient formatting.';
+  }
+  if (code === 'BREVO_RATE_LIMITED') {
+    return 'Email provider rate limit reached. Please wait a few minutes and try again.';
+  }
+  if (code === 'BREVO_TIMEOUT') {
+    return 'Brevo email API request timed out. Please try again shortly.';
+  }
   if (code && code.startsWith('BREVO_HTTP_')) {
     return `Brevo email API rejected the request (${code}). Verify BREVO_API_KEY and sender verification settings.`;
   }
   if (code === 'BREVO_NETWORK_ERROR') {
     return 'Unable to reach Brevo email API right now. Please try again shortly.';
+  }
+  if (code === 'RESEND_AUTH_FAILED') {
+    return 'Resend email API authentication failed. Verify that RESEND_API_KEY is valid and active.';
+  }
+  if (code === 'RESEND_INVALID_SENDER_OR_RECIPIENT') {
+    return 'Resend rejected the sender or recipient email address. Verify EMAIL_FROM / RESEND_FROM and recipient formatting.';
+  }
+  if (code === 'RESEND_RATE_LIMITED') {
+    return 'Email provider rate limit reached. Please wait a few minutes and try again.';
+  }
+  if (code === 'RESEND_TIMEOUT') {
+    return 'Resend email API request timed out. Please try again shortly.';
   }
   if (code && code.startsWith('RESEND_HTTP_')) {
     return `Resend email API rejected the request (${code}). Verify RESEND_API_KEY and sender verification settings.`;
@@ -432,12 +475,14 @@ router.post('/signup/initiate', async (req, res) => {
 
     if (!emailResult.sent) {
       await deletePendingSignupByIdMongo(createdPending.id);
-      return res.status(503).json({
+      const deliveryErrorCode = emailResult.errorCode ?? getMailStatus().lastDeliveryErrorCode;
+      return res.status(getEmailDeliveryHttpStatus(deliveryErrorCode)).json({
         error: formatEmailDeliveryFailureMessage(
-          'Unable to send verification OTP email right now. Please check your email server configuration and try again.'
+          'Unable to send verification OTP email right now. Please check your email server configuration and try again.',
+          deliveryErrorCode
         ),
         emailDeliveryError: true,
-        deliveryErrorCode: getMailStatus().lastDeliveryErrorCode,
+        deliveryErrorCode,
       });
     }
 
@@ -713,12 +758,14 @@ router.post('/otp/resend', async (req, res) => {
     });
 
     if (!emailResult.sent) {
-      return res.status(503).json({
+      const deliveryErrorCode = emailResult.errorCode ?? getMailStatus().lastDeliveryErrorCode;
+      return res.status(getEmailDeliveryHttpStatus(deliveryErrorCode)).json({
         error: formatEmailDeliveryFailureMessage(
-          'Unable to deliver new OTP email right now. Please try again shortly.'
+          'Unable to deliver new OTP email right now. Please try again shortly.',
+          deliveryErrorCode
         ),
         emailDeliveryError: true,
-        deliveryErrorCode: getMailStatus().lastDeliveryErrorCode,
+        deliveryErrorCode,
       });
     }
 
@@ -865,15 +912,10 @@ router.post('/forgot-password', async (req, res) => {
 
     const user = await findUserByEmailMongo(email);
 
-    if (!user) {
-      return res.status(404).json({
-        error: 'No account is registered with this email address. Please check the email or sign up first.',
-      });
-    }
-
-    if (user.status !== 'active') {
-      return res.status(403).json({
-        error: 'This account is currently restricted and cannot reset its password.',
+    if (!user || user.status !== 'active') {
+      return res.json({
+        ok: true,
+        message: NEUTRAL_FORGOT_PASSWORD_MESSAGE,
       });
     }
 
@@ -913,21 +955,22 @@ router.post('/forgot-password', async (req, res) => {
     });
 
     if (!emailResult.sent) {
-      console.error('Forgot password email send failed:', emailResult.provider, emailResult.note);
+      const deliveryErrorCode = emailResult.errorCode ?? getMailStatus().lastDeliveryErrorCode;
+      console.error('Forgot password email send failed:', emailResult.provider, deliveryErrorCode || 'UNKNOWN');
       await deletePasswordResetTokenByIdMongo(createdRow.id);
-      return res.status(503).json({
+      return res.status(getEmailDeliveryHttpStatus(deliveryErrorCode)).json({
         error: formatEmailDeliveryFailureMessage(
-          'Unable to send the password reset email right now. Please try again shortly.'
+          'Unable to send the password reset email right now. Please try again shortly.',
+          deliveryErrorCode
         ),
         emailDeliveryError: true,
-        deliveryErrorCode: getMailStatus().lastDeliveryErrorCode,
+        deliveryErrorCode,
       });
     }
 
     return res.json({
       ok: true,
-      message:
-        'Password reset link has been sent to your email. Please check your inbox and spam folder (valid for 15 minutes).',
+      message: NEUTRAL_FORGOT_PASSWORD_MESSAGE,
     });
   } catch (error) {
     if (handleMongoUnavailable(res, error)) return;

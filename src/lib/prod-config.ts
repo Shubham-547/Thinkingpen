@@ -210,18 +210,57 @@ export function validateProductionConfig(
   const resendKey = clean(env.RESEND_API_KEY);
   const smtpUser = clean(env.SMTP_USER);
   const smtpPass = clean(env.SMTP_PASS);
+  const smtpPortRaw = clean(env.SMTP_PORT);
+  const emailFromRaw = clean(env.EMAIL_FROM);
+  const brevoSenderRaw = clean(env.BREVO_SENDER_EMAIL);
+  const resendFromRaw = clean(env.RESEND_FROM);
+  const smtpFromRaw = clean(env.SMTP_FROM);
   const hasSmtp = Boolean(smtpUser && smtpPass);
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const extractEmail = (raw: string): string => {
+    const m = raw.match(/<([^>\s]+@[^>\s]+)>$/);
+    return m ? m[1] : raw;
+  };
+  const hasValidEmailFrom = Boolean(emailFromRaw && emailRegex.test(extractEmail(emailFromRaw)));
+  const hasAnySender = Boolean(
+    hasValidEmailFrom ||
+      (brevoSenderRaw && emailRegex.test(extractEmail(brevoSenderRaw))) ||
+      (resendFromRaw && emailRegex.test(extractEmail(resendFromRaw))) ||
+      (smtpFromRaw && emailRegex.test(extractEmail(smtpFromRaw))) ||
+      (smtpUser && emailRegex.test(smtpUser))
+  );
+
   const emailIssues: string[] = [];
   const emailWarnings: string[] = [];
   let emailStatus: ConfigCheckStatus = 'disabled';
+
+  if (emailFromRaw && !hasValidEmailFrom) {
+    emailIssues.push('EMAIL_FROM format is invalid; provide a valid sender email address.');
+  }
+  if (Boolean(smtpUser) !== Boolean(smtpPass)) {
+    emailWarnings.push('Partial SMTP credentials detected; both SMTP_USER and SMTP_PASS are required.');
+  }
+  if (smtpPortRaw) {
+    const parsedPort = Number(smtpPortRaw);
+    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+      emailWarnings.push('SMTP_PORT is invalid; expected an integer port between 1 and 65535.');
+    }
+  }
 
   if (brevoKey && brevoKey.startsWith('xsmtpsib-')) {
     emailStatus = 'misconfigured';
     emailIssues.push(
       'BREVO_API_KEY appears to be an SMTP password (xsmtpsib-); provide a Brevo REST API key (xkeysib-).'
     );
+  } else if (emailFromRaw && !hasValidEmailFrom && (brevoKey || resendKey || hasSmtp)) {
+    emailStatus = 'misconfigured';
   } else if (brevoKey || resendKey) {
     emailStatus = 'ready';
+    if (!hasAnySender) {
+      emailWarnings.push(
+        'No verified sender email is configured (set EMAIL_FROM and optional EMAIL_FROM_NAME for reliable delivery).'
+      );
+    }
   } else if (hasSmtp) {
     emailStatus = 'ready';
     if (String(env.RENDER || '').trim().toLowerCase() === 'true' || isProduction) {
@@ -248,7 +287,7 @@ export function validateProductionConfig(
             ? 'Resend HTTPS email API configured.'
             : 'SMTP email transport configured.'
         : emailStatus === 'misconfigured'
-          ? 'Email provider key type is misconfigured.'
+          ? 'Email provider configuration is invalid.'
           : 'Email-dependent routes disabled (HTTP 503) until a provider is configured.',
     issues: emailIssues,
     warnings: emailWarnings,

@@ -2,12 +2,19 @@ import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import {
   getMonitoringEnvState,
+  getRecentRingLogs,
+  getRepoProductionConfig,
   parseMonitoringRange,
   rangeToSinceDate,
   recordBrowserVitalsSample,
   recordMonitoringLog,
   redactDiagnosticText,
+  sampleProcessAndHostResources,
 } from '../lib/monitoring.ts';
+import { getJobQueueStats } from '../lib/jobs.ts';
+import { getMailStatus } from '../lib/mailer.ts';
+import { getObjectStorageConfig } from '../lib/media.ts';
+import { getPaymentGatewayConfig } from '../lib/payments.ts';
 import { requireAdmin, requireAuth, type AuthRequest } from '../middleware/auth.ts';
 import { getSuperAdminEmails } from '../lib/security.ts';
 import { checkMongoHealth, type MongoHealthReport } from '../db/mongo/health.ts';
@@ -44,13 +51,87 @@ function handleMongoMonitoringError(
   return res.status(500).json({ error: fallbackMessage });
 }
 
-function buildMongoCollectionMetadata(envState: ReturnType<typeof getMonitoringEnvState>) {
+function buildMongoCollectionMetadata(
+  envState: ReturnType<typeof getMonitoringEnvState>,
+  options?: { collectionStartedAt?: string | null; hoursCollected?: number }
+) {
+  const hoursCollected = Number.isFinite(options?.hoursCollected)
+    ? Math.max(0, Math.round(Number(options!.hoursCollected) * 10) / 10)
+    : 0;
   return {
     environment: envState,
-    collectionStartedAt: new Date().toISOString(),
-    hoursCollected: 0,
-    has24hBaseline: false,
+    collectionStartedAt: options?.collectionStartedAt ?? null,
+    hoursCollected,
+    has24hBaseline: hoursCollected >= 24,
     lastUpdatedAt: new Date().toISOString(),
+  };
+}
+
+function buildSafeStorageConfigSummary() {
+  const cfg = getObjectStorageConfig();
+  if (!cfg) {
+    return {
+      configured: false,
+      bucket: null,
+      region: null,
+      endpointHost: null,
+      cdnConfigured: false,
+    };
+  }
+  let endpointHost: string | null = null;
+  try {
+    endpointHost = new URL(cfg.endpoint).hostname || null;
+  } catch {
+    endpointHost = null;
+  }
+  return {
+    configured: true,
+    bucket: cfg.bucket,
+    region: cfg.region,
+    endpointHost,
+    cdnConfigured: Boolean(cfg.publicCdnUrl),
+  };
+}
+
+function buildSafeMailStatusSummary() {
+  const m = getMailStatus();
+  const activeProviders = Object.entries(m.providers)
+    .filter(([, enabled]) => Boolean(enabled))
+    .map(([name]) => name);
+  return {
+    configured: Boolean(m.configured),
+    providers: m.providers,
+    activeProviders,
+    isRender: Boolean(m.isRender),
+    lastDeliveryErrorCode: m.lastDeliveryErrorCode || null,
+  };
+}
+
+function buildSafePaymentSummary() {
+  const p = getPaymentGatewayConfig();
+  return {
+    provider: p.provider,
+    mode: p.mode,
+    configured: Boolean(p.configured),
+    webhookConfigured: Boolean(p.webhookConfigured),
+    sandboxAllowed: Boolean(p.sandboxAllowed),
+    checkoutAvailable: Boolean(p.checkoutAvailable),
+  };
+}
+
+function computeSeriesWindowStats(series: Array<{ recordedAt?: string }>) {
+  if (!Array.isArray(series) || series.length === 0) {
+    return { collectionStartedAt: null, hoursCollected: 0 };
+  }
+  const firstMs = new Date(String(series[0]?.recordedAt || '')).getTime();
+  const lastMs = new Date(String(series[series.length - 1]?.recordedAt || '')).getTime();
+  if (!Number.isFinite(firstMs) || !Number.isFinite(lastMs)) {
+    return { collectionStartedAt: null, hoursCollected: 0 };
+  }
+  const hours = Math.max(0, (lastMs - firstMs) / (60 * 60 * 1000));
+  return {
+    collectionStartedAt: new Date(firstMs).toISOString(),
+    hoursCollected: Math.round(hours * 10) / 10,
   };
 }
 
@@ -161,11 +242,30 @@ monitoringAdminRouter.get('/overview', async (req, res) => {
   try {
     const range = parseMonitoringRange(req.query.range);
     const envState = getMonitoringEnvState();
-    const meta = buildMongoCollectionMetadata(envState);
     const since = rangeToSinceDate(range);
     const env = envState.valid && envState.environment ? envState.environment : null;
-    const data = await getMonitoringOverviewMongo(env, since);
-    return res.json({ ...meta, range, ...data });
+    const [data, mongoReport] = await Promise.all([
+      getMonitoringOverviewMongo(env, since),
+      checkMongoHealth({ connectIfNeeded: false }),
+    ]);
+    const windowStats = computeSeriesWindowStats(data.series);
+    const meta = buildMongoCollectionMetadata(envState, windowStats);
+    const liveSample = sampleProcessAndHostResources();
+    return res.json({
+      ...meta,
+      range,
+      ...data,
+      liveRuntime: {
+        collectedAt: liveSample.collectedAt,
+        nodeProcess: liveSample.nodeProcess,
+        hostContainer: liveSample.hostContainer,
+        jobs: getJobQueueStats(),
+      },
+      mongoHealth: buildRedactedMongoDatabaseDiagnostics(mongoReport),
+      mailStatus: buildSafeMailStatusSummary(),
+      storageConfig: buildSafeStorageConfigSummary(),
+      repoProductionConfig: getRepoProductionConfig(),
+    });
   } catch (err) {
     return handleMongoMonitoringError(res, err, 'Unable to load monitoring overview.');
   }
@@ -175,11 +275,19 @@ monitoringAdminRouter.get('/resources', async (req, res) => {
   try {
     const range = parseMonitoringRange(req.query.range);
     const envState = getMonitoringEnvState();
-    const meta = buildMongoCollectionMetadata(envState);
     const since = rangeToSinceDate(range);
     const env = envState.valid && envState.environment ? envState.environment : null;
     const data = await getMonitoringResourcesMongo(env, since);
-    return res.json({ ...meta, range, ...data });
+    const windowStats = computeSeriesWindowStats(data.samples);
+    const meta = buildMongoCollectionMetadata(envState, windowStats);
+    return res.json({
+      ...meta,
+      range,
+      ...data,
+      current: sampleProcessAndHostResources(),
+      jobs: getJobQueueStats(),
+      repoProductionConfig: getRepoProductionConfig(),
+    });
   } catch (err) {
     return handleMongoMonitoringError(res, err, 'Unable to load server resource telemetry.');
   }
@@ -209,7 +317,17 @@ monitoringAdminRouter.get('/users', async (req, res) => {
       page,
       pageSize,
     });
-    return res.json({ ...meta, range, ...data });
+    const summary = data.users.reduce(
+      (acc, u) => {
+        acc.apiRequests += Number(u.apiRequests || 0);
+        acc.errorRequests += Number(u.errorRequests || 0);
+        acc.bytesIn += Number(u.bytesIn || 0);
+        acc.bytesOut += Number(u.bytesOut || 0);
+        return acc;
+      },
+      { trackedUsers: data.pagination.totalItems, apiRequests: 0, errorRequests: 0, bytesIn: 0, bytesOut: 0 }
+    );
+    return res.json({ ...meta, range, ...data, summary });
   } catch (err) {
     return handleMongoMonitoringError(res, err, 'Unable to load user resource attribution.');
   }
@@ -223,7 +341,23 @@ monitoringAdminRouter.get('/performance', async (req, res) => {
     const since = rangeToSinceDate(range);
     const env = envState.valid && envState.environment ? envState.environment : null;
     const data = await getMonitoringPerformanceMongo(env, since);
-    return res.json({ ...meta, range, ...data });
+    const allRoutes = [...(data.apiRoutes || []), ...(data.pageRoutes || [])];
+    const totalHits = allRoutes.reduce((acc, r) => acc + Number(r.hitCount || 0), 0);
+    const totalErrors = allRoutes.reduce((acc, r) => acc + Number(r.error4xx || 0) + Number(r.error5xx || 0), 0);
+    const weightedAvgSum = allRoutes.reduce((acc, r) => acc + Number(r.avgMs || 0) * Number(r.hitCount || 0), 0);
+    return res.json({
+      ...meta,
+      range,
+      ...data,
+      summary: {
+        apiRoutesCount: (data.apiRoutes || []).length,
+        pageRoutesCount: (data.pageRoutes || []).length,
+        totalHits,
+        totalErrors,
+        errorRatePct: totalHits > 0 ? Math.round((totalErrors / totalHits) * 10000) / 100 : null,
+        avgLatencyMs: totalHits > 0 ? Math.round((weightedAvgSum / totalHits) * 10) / 10 : null,
+      },
+    });
   } catch (err) {
     return handleMongoMonitoringError(res, err, 'Unable to load page and API performance telemetry.');
   }
@@ -237,6 +371,7 @@ monitoringAdminRouter.get('/database', async (_req, res) => {
     return res.json({
       ...meta,
       database: buildRedactedMongoDatabaseDiagnostics(report),
+      repoProductionConfig: getRepoProductionConfig(),
     });
   } catch (err) {
     if (isMongoMonitoringUnavailableError(err)) {
@@ -255,7 +390,13 @@ monitoringAdminRouter.get('/storage', async (_req, res) => {
     const envState = getMonitoringEnvState();
     const meta = buildMongoCollectionMetadata(envState);
     const storage = await getMonitoringStorageStatsMongo();
-    return res.json({ ...meta, storage });
+    const liveSample = sampleProcessAndHostResources();
+    return res.json({
+      ...meta,
+      storage,
+      config: buildSafeStorageConfigSummary(),
+      localDisk: liveSample.disk,
+    });
   } catch (err) {
     return handleMongoMonitoringError(res, err, 'Unable to inspect object storage telemetry.');
   }
@@ -269,7 +410,8 @@ monitoringAdminRouter.get('/network', async (req, res) => {
     const since = rangeToSinceDate(range);
     const env = envState.valid && envState.environment ? envState.environment : null;
     const data = await getMonitoringNetworkMongo(env, since);
-    return res.json({ ...meta, range, ...data });
+    const totalHits = (data.topRoutes || []).reduce((acc, r) => acc + Number(r.hitCount || 0), 0);
+    return res.json({ ...meta, range, ...data, totalHits });
   } catch (err) {
     return handleMongoMonitoringError(res, err, 'Unable to load network bandwidth telemetry.');
   }
@@ -280,8 +422,92 @@ monitoringAdminRouter.get('/services', async (_req, res) => {
     const envState = getMonitoringEnvState();
     const meta = buildMongoCollectionMetadata(envState);
     const env = envState.valid && envState.environment ? envState.environment : null;
-    const matrix = await getMonitoringServicesSummaryMongo(env);
-    return res.json({ ...meta, ...matrix });
+    const [matrix, mongoReport] = await Promise.all([
+      getMonitoringServicesSummaryMongo(env),
+      checkMongoHealth({ connectIfNeeded: false }),
+    ]);
+    const jobs = getJobQueueStats();
+    const mail = buildSafeMailStatusSummary();
+    const storageCfg = buildSafeStorageConfigSummary();
+    const payCfg = buildSafePaymentSummary();
+
+    const baseServices = (matrix.services || []).map((svc) => {
+      if (svc.name === 'MongoDB Atlas') {
+        const dbHealthy = mongoReport.connected && mongoReport.reachable;
+        return {
+          name: svc.name,
+          status: dbHealthy ? 'Healthy' : mongoReport.configured ? 'Degraded' : 'Not Configured',
+          latencyMs: mongoReport.latencyMs ?? null,
+          summary: dbHealthy
+            ? `Connected to ${mongoReport.databaseName || 'MongoDB'}`
+            : mongoReport.errorCategory || 'Connection unavailable',
+          recentErrors: svc.recentErrors ?? 0,
+        };
+      }
+      if (svc.name === 'Express API') {
+        return {
+          name: svc.name,
+          status: svc.status,
+          latencyMs: null,
+          summary: `${svc.recentErrors ?? 0} error log(s) in last hour`,
+          recentErrors: svc.recentErrors ?? 0,
+        };
+      }
+      return {
+        name: svc.name,
+        status: svc.status,
+        latencyMs: null,
+        summary: `${svc.openAlerts ?? 0} open alert(s)`,
+        openAlerts: svc.openAlerts ?? 0,
+      };
+    });
+
+    const enrichedServices = [
+      ...baseServices,
+      {
+        name: 'Background Jobs',
+        status: jobs.queuedJobs > 100 ? 'Degraded' : 'Healthy',
+        latencyMs: null,
+        summary: `${jobs.activeJobs} active · ${jobs.queuedJobs} queued · ${jobs.pendingViewTargets} view target(s) buffered`,
+      },
+      {
+        name: 'Email Delivery (OTP / Reset)',
+        status: mail.configured ? 'Configured' : 'Not Configured',
+        latencyMs: null,
+        summary: mail.configured
+          ? `Active provider(s): ${mail.activeProviders.join(', ') || 'configured'}${mail.lastDeliveryErrorCode ? ` · Last error: ${mail.lastDeliveryErrorCode}` : ''}`
+          : 'No email API/SMTP credentials configured (BREVO_API_KEY, RESEND_API_KEY, or SMTP)',
+      },
+      {
+        name: 'Object Storage (S3 / R2)',
+        status: storageCfg.configured ? 'Configured' : 'Not Configured',
+        latencyMs: null,
+        summary: storageCfg.configured
+          ? `Bucket ${storageCfg.bucket} (${storageCfg.region || 'auto'})`
+          : 'External object storage credentials not configured',
+      },
+      {
+        name: 'Payment Gateway (Razorpay)',
+        status: payCfg.checkoutAvailable ? 'Operational' : 'Not Configured',
+        latencyMs: null,
+        summary: `Mode: ${payCfg.mode} · Webhook: ${payCfg.webhookConfigured ? 'configured' : 'not configured'}`,
+      },
+    ];
+
+    const overallStatus = enrichedServices.some((s) => s.status === 'Down')
+      ? 'Outage Detected'
+      : enrichedServices.some((s) => s.status === 'Degraded')
+      ? 'Degraded'
+      : 'Healthy';
+
+    return res.json({
+      ...meta,
+      backend: matrix.backend,
+      checkedAt: matrix.checkedAt,
+      overallStatus,
+      services: enrichedServices,
+      jobs,
+    });
   } catch (err) {
     return handleMongoMonitoringError(res, err, 'Unable to run subsystem health matrix.');
   }
@@ -293,7 +519,13 @@ monitoringAdminRouter.get('/capacity', async (_req, res) => {
     const meta = buildMongoCollectionMetadata(envState);
     const env = envState.valid && envState.environment ? envState.environment : null;
     const data = await getMonitoringCapacityStatsMongo(env);
-    return res.json({ ...meta, ...data });
+    const liveSample = sampleProcessAndHostResources();
+    return res.json({
+      ...meta,
+      ...data,
+      localDisk: liveSample.disk.filesystem,
+      repoProductionConfig: getRepoProductionConfig(),
+    });
   } catch (err) {
     return handleMongoMonitoringError(res, err, 'Unable to calculate infrastructure capacity forecast.');
   }
@@ -408,7 +640,8 @@ monitoringAdminRouter.get('/logs', async (req, res) => {
       query: req.query as Record<string, unknown>,
       envState,
     });
-    return res.json(payload);
+    const inMemoryLogs = payload.logs.length === 0 ? getRecentRingLogs().slice(0, 30) : [];
+    return res.json({ ...payload, inMemoryLogs });
   } catch (err) {
     if (isMongoMonitoringUnavailableError(err)) {
       return res.status(503).json({

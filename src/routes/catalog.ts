@@ -41,7 +41,7 @@ import {
   logSearchHistoryEntryMongo,
   runSmartSearchMongo,
 } from '../db/mongo/repositories/search.ts';
-import { getUserAvatarMetaMongo } from '../db/mongo/repositories/users.ts';
+import { getUserAvatarMetaMongo, getUserWithProfilesMongo } from '../db/mongo/repositories/users.ts';
 import { getCache, getOrCompute, invalidateCatalogCache, setCache } from '../lib/cache.ts';
 import {
   getAvatarContentTypeFromKey,
@@ -507,10 +507,25 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
         }))
       : [];
 
+    const creatorHandlePromise = getOrCompute(
+      `catalog:mongo:creator_handle:${item.creatorId}`,
+      60_000,
+      async () => {
+        try {
+          const resMeta = await getUserWithProfilesMongo(item.creatorId);
+          const raw = String(resMeta?.user?.username || '').trim().replace(/^@+/, '');
+          return raw || null;
+        } catch {
+          return null;
+        }
+      }
+    );
+
     const userStart = performance.now();
-    const [hasPurchased, commentRows, reviewRows, socialState, watchProgressDoc, relatedMapped] =
+    const [creatorUsername, hasPurchased, commentRows, reviewRows, socialState, watchProgressDoc, relatedMapped] =
       isAuthenticated
         ? await Promise.all([
+            creatorHandlePromise,
             !item.isFree && !isOwner && !isAdmin
               ? hasActivePurchaseMongo(req.user!.id, item.id)
               : Promise.resolve(false),
@@ -520,14 +535,15 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
             getWatchProgressMongo(req.user!.id, item.id),
             attachUserLikeStateMongo(baseRelated, req.user!.id),
           ])
-        : [
-            false,
-            [] as Awaited<ReturnType<typeof listContentCommentsMongo>>,
-            [] as Awaited<ReturnType<typeof listContentReviewsMongo>>,
-            { isBookmarked: false, isLiked: false, isFollowingCreator: false },
-            null,
-            baseRelated.map((r) => ({ ...r, isLiked: false })),
-          ];
+        : await Promise.all([
+            creatorHandlePromise,
+            Promise.resolve(false),
+            Promise.resolve([] as Awaited<ReturnType<typeof listContentCommentsMongo>>),
+            Promise.resolve([] as Awaited<ReturnType<typeof listContentReviewsMongo>>),
+            Promise.resolve({ isBookmarked: false, isLiked: false, isFollowingCreator: false }),
+            Promise.resolve(null),
+            Promise.resolve(baseRelated.map((r) => ({ ...r, isLiked: false }))),
+          ]);
     userStateDbMs = performance.now() - userStart;
 
     const watchProgress = watchProgressDoc
@@ -635,6 +651,7 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
       creator: {
         id: item.creatorId,
         name: effectiveAuthorName,
+        username: creatorUsername,
         profileName: detail.creatorProfile.displayName || detail.creatorName,
         bio: isAuthenticated ? detail.creatorBio : null,
         avatarUrl: resolvePublicAvatarUrl(item.creatorId, detail.creatorAvatar),

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { invalidateCatalogCache } from '../lib/cache.ts';
 import { resolvePublicCoverUrl } from '../lib/media.ts';
-import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
+import { optionalAuth, requireAuth, type AuthRequest } from '../middleware/auth.ts';
 import {
   hasActivePurchaseMongo,
   listUserPurchasesAndPaymentsMongo,
@@ -10,10 +10,13 @@ import { paiseToInrString } from '../db/mongo/types.ts';
 import { getMongoCollection } from '../db/mongo/client.ts';
 import { MONGO_COLLECTIONS } from '../db/mongo/collections.ts';
 import {
+  countVisibleCommentsMongo,
   createCommentMongo,
   createReportMongo,
+  deleteCommentMongo,
   getContentMetaForReviewEligibilityMongo,
   isMongoCommunityUnavailableError,
+  listContentCommentsMongo,
   listFollowingCreatorsMongo,
   listUserBookmarksMongo,
   listUserNotificationsMongo,
@@ -21,6 +24,7 @@ import {
   toggleBookmarkMongo,
   toggleFollowMongo,
   toggleLikeMongo,
+  updateCommentMongo,
   upsertReviewMongo,
 } from '../db/mongo/repositories/community.ts';
 
@@ -105,6 +109,45 @@ router.post('/follow/:creatorId', requireAuth, async (req: AuthRequest, res) => 
   }
 });
 
+// List visible comments with server-side pagination
+router.get('/comments/:contentId', optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    const contentId = parsePositiveInt(req.params.contentId);
+    if (!contentId) return res.status(400).json({ error: 'Invalid content ID.' });
+    const rawLimit = Number(req.query.limit ?? 20);
+    const limit = Number.isFinite(rawLimit) ? Math.min(100, Math.max(1, Math.floor(rawLimit))) : 20;
+    const rawOffset = Number(req.query.offset ?? 0);
+    const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
+
+    const meta = await getContentMetaForReviewEligibilityMongo(contentId);
+    if (!meta || meta.deletedAt) {
+      return res.status(404).json({ error: 'Publication not found.' });
+    }
+    if (
+      meta.visibility === 'private' &&
+      (!req.user || (meta.creatorId !== req.user.id && req.user.role !== 'admin'))
+    ) {
+      return res.status(404).json({ error: 'Publication not found.' });
+    }
+
+    const [comments, totalCount] = await Promise.all([
+      listContentCommentsMongo(contentId, { limit, offset }),
+      countVisibleCommentsMongo(contentId),
+    ]);
+    const nextOffset = offset + comments.length;
+    return res.json({
+      comments,
+      totalCount,
+      hasMore: nextOffset < totalCount,
+      nextOffset,
+    });
+  } catch (error) {
+    if (handleMongoCommunityError(res, error)) return;
+    console.error('List comments error:', error);
+    return res.status(500).json({ error: 'Unable to load comments.' });
+  }
+});
+
 // Post comment or reply
 router.post('/comments/:contentId', requireAuth, async (req: AuthRequest, res) => {
   try {
@@ -137,6 +180,57 @@ router.post('/comments/:contentId', requireAuth, async (req: AuthRequest, res) =
     if (handleMongoCommunityError(res, error)) return;
     console.error('Create comment error:', error);
     return res.status(500).json({ error: 'Unable to post comment.' });
+  }
+});
+
+// Edit comment (owner or admin)
+router.patch('/comments/:commentId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const commentId = parsePositiveInt(req.params.commentId);
+    if (!commentId) return res.status(400).json({ error: 'Invalid comment ID.' });
+    const body = String(req.body?.body || '').trim();
+    if (body.length < 2 || body.length > 2000) {
+      return res.status(400).json({ error: 'Comment must be between 2 and 2000 characters.' });
+    }
+
+    const updated = await updateCommentMongo({
+      commentId,
+      userId: req.user!.id,
+      userRole: req.user!.role,
+      body,
+    });
+    invalidateCatalogCache();
+    return res.json({
+      comment: {
+        ...updated,
+        userName: req.user!.name,
+        userRole: req.user!.role,
+      },
+    });
+  } catch (error) {
+    if (handleMongoCommunityError(res, error)) return;
+    console.error('Update comment error:', error);
+    return res.status(500).json({ error: 'Unable to update comment.' });
+  }
+});
+
+// Delete comment (owner or admin)
+router.delete('/comments/:commentId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const commentId = parsePositiveInt(req.params.commentId);
+    if (!commentId) return res.status(400).json({ error: 'Invalid comment ID.' });
+
+    const result = await deleteCommentMongo({
+      commentId,
+      userId: req.user!.id,
+      userRole: req.user!.role,
+    });
+    invalidateCatalogCache();
+    return res.json(result);
+  } catch (error) {
+    if (handleMongoCommunityError(res, error)) return;
+    console.error('Delete comment error:', error);
+    return res.status(500).json({ error: 'Unable to delete comment.' });
   }
 });
 

@@ -6,6 +6,7 @@ export interface EmailSendResult {
   configured: boolean;
   provider: string;
   note: string;
+  errorCode?: string | null;
 }
 
 let lastDeliveryErrorCode: string | null = null;
@@ -18,14 +19,85 @@ function cleanEnvVal(raw: string | undefined): string {
   return s;
 }
 
+function sanitizeHeaderValue(raw: string): string {
+  return String(raw || '')
+    .replace(/[\r\n<>"]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isValidEmailAddress(email: string): boolean {
+  const trimmed = String(email || '').trim();
+  if (!trimmed || trimmed.length > 254) return false;
+  if (/[\r\n\s<>]/.test(trimmed)) return false;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed);
+}
+
+function getConfiguredFromName(fallback = 'ScholarPress'): string {
+  const raw = cleanEnvVal(process.env.EMAIL_FROM_NAME);
+  const sanitized = sanitizeHeaderValue(raw);
+  return sanitized || sanitizeHeaderValue(fallback) || 'ScholarPress';
+}
+
+function extractSenderEmail(rawFrom: string): string | null {
+  const trimmed = cleanEnvVal(rawFrom);
+  if (!trimmed) return null;
+  const match = trimmed.match(/^(?:"?([^"<]+)"?\s*)?<([^>\s]+@[^>\s]+)>$/);
+  if (match && isValidEmailAddress(match[2])) {
+    return match[2].trim();
+  }
+  if (isValidEmailAddress(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
+function formatFromAddress(raw: string, fallbackName: string): string | null {
+  const trimmed = cleanEnvVal(raw);
+  if (!trimmed) return null;
+  const match = trimmed.match(/^(?:"?([^"<]+)"?\s*)?<([^>\s]+@[^>\s]+)>$/);
+  if (match && isValidEmailAddress(match[2])) {
+    const name = sanitizeHeaderValue(match[1] || '') || getConfiguredFromName(fallbackName);
+    return `${name} <${match[2].trim()}>`;
+  }
+  if (isValidEmailAddress(trimmed)) {
+    const name = getConfiguredFromName(fallbackName);
+    return `${name} <${trimmed}>`;
+  }
+  return null;
+}
+
 function getConfiguredFromHeader(senderName = 'ScholarPress'): string {
-  const smtpFrom = cleanEnvVal(process.env.SMTP_FROM);
+  const resolvedName = getConfiguredFromName(senderName);
+  const emailFrom = formatFromAddress(cleanEnvVal(process.env.EMAIL_FROM), resolvedName);
+  if (emailFrom) return emailFrom;
+  const brevoFrom = formatFromAddress(cleanEnvVal(process.env.BREVO_SENDER_EMAIL), resolvedName);
+  if (brevoFrom) return brevoFrom;
+  const smtpFrom = formatFromAddress(cleanEnvVal(process.env.SMTP_FROM), resolvedName);
   if (smtpFrom) return smtpFrom;
-  const senderEmail =
-    cleanEnvVal(process.env.BREVO_SENDER_EMAIL) ||
-    cleanEnvVal(process.env.SMTP_USER) ||
-    'mail.scholarpress@gmail.com';
-  return `${senderName} <${senderEmail}>`;
+  const smtpUser = formatFromAddress(cleanEnvVal(process.env.SMTP_USER), resolvedName);
+  if (smtpUser) return smtpUser;
+  return `${resolvedName} <mail.scholarpress@gmail.com>`;
+}
+
+function getResendFromHeader(fallbackFrom: string): string {
+  const resendFrom = formatFromAddress(cleanEnvVal(process.env.RESEND_FROM), 'ScholarPress');
+  return resendFrom || fallbackFrom;
+}
+
+function getSmtpFromHeader(fallbackFrom: string): string {
+  const smtpFrom = formatFromAddress(cleanEnvVal(process.env.SMTP_FROM), 'ScholarPress');
+  return smtpFrom || fallbackFrom;
+}
+
+function hasExplicitSenderConfigured(): boolean {
+  return Boolean(
+    extractSenderEmail(cleanEnvVal(process.env.EMAIL_FROM)) ||
+      extractSenderEmail(cleanEnvVal(process.env.BREVO_SENDER_EMAIL)) ||
+      extractSenderEmail(cleanEnvVal(process.env.RESEND_FROM)) ||
+      extractSenderEmail(cleanEnvVal(process.env.SMTP_FROM)) ||
+      extractSenderEmail(cleanEnvVal(process.env.SMTP_USER))
+  );
 }
 
 /**
@@ -68,35 +140,75 @@ export function isMailerConfigured(): boolean {
 }
 
 export function getMailStatus() {
-  const brevo = Boolean(cleanEnvVal(process.env.BREVO_API_KEY));
-  const resend = Boolean(cleanEnvVal(process.env.RESEND_API_KEY));
-  const smtpUser = Boolean(cleanEnvVal(process.env.SMTP_USER));
-  const smtpPass = Boolean(cleanEnvVal(process.env.SMTP_PASS));
+  const brevoKey = cleanEnvVal(process.env.BREVO_API_KEY);
+  const resendKey = cleanEnvVal(process.env.RESEND_API_KEY);
+  const smtpUser = cleanEnvVal(process.env.SMTP_USER);
+  const smtpPass = cleanEnvVal(process.env.SMTP_PASS);
+  const brevo = Boolean(brevoKey);
+  const resend = Boolean(resendKey);
+  const smtp = Boolean(smtpUser && smtpPass);
+  const mockEnabled = isLoadTestMailMockEnabled();
+  const senderConfigured = hasExplicitSenderConfigured();
+
+  let activeProvider: 'staging-mock' | 'brevo-api' | 'resend-api' | 'smtp' | null = null;
+  if (mockEnabled) activeProvider = 'staging-mock';
+  else if (brevo) activeProvider = 'brevo-api';
+  else if (resend) activeProvider = 'resend-api';
+  else if (smtp) activeProvider = 'smtp';
+
+  const warnings: string[] = [];
+  if (brevoKey && brevoKey.startsWith('xsmtpsib-')) {
+    warnings.push('BREVO_API_KEY appears to be an SMTP key (xsmtpsib-) instead of a REST API key (xkeysib-).');
+  }
+  const emailFromRaw = cleanEnvVal(process.env.EMAIL_FROM);
+  if (emailFromRaw && !extractSenderEmail(emailFromRaw)) {
+    warnings.push('EMAIL_FROM is set but does not contain a valid email address.');
+  }
+  if ((brevo || resend) && !senderConfigured) {
+    warnings.push('EMAIL_FROM is not configured; set a verified sender address for reliable delivery.');
+  }
+  if (Boolean(smtpUser) !== Boolean(smtpPass)) {
+    warnings.push('Partial SMTP credentials detected; both SMTP_USER and SMTP_PASS are required.');
+  }
+  const smtpPortRaw = cleanEnvVal(process.env.SMTP_PORT);
+  if (smtpPortRaw) {
+    const p = Number(smtpPortRaw);
+    if (!Number.isInteger(p) || p < 1 || p > 65535) {
+      warnings.push('SMTP_PORT must be a valid TCP port number between 1 and 65535.');
+    }
+  }
+  if (!brevo && !resend && smtp && Boolean(process.env.RENDER)) {
+    warnings.push('Only SMTP is configured on Render; outbound SMTP ports are blocked on Render Free tier.');
+  }
+
   return {
     configured: isMailerConfigured(),
+    activeProvider,
+    senderConfigured,
     providers: {
       brevo,
       resend,
-      smtp: smtpUser && smtpPass,
+      smtp,
     },
     isRender: Boolean(process.env.RENDER),
     lastDeliveryErrorCode,
+    warnings,
   };
 }
 
 function parseFromHeader(rawFrom: string, fallbackEmail: string): { name: string; email: string } {
   const trimmed = cleanEnvVal(rawFrom);
   const match = trimmed.match(/^(?:"?([^"<]+)"?\s*)?<([^>\s]+@[^>\s]+)>$/);
-  if (match) {
+  if (match && isValidEmailAddress(match[2])) {
     return {
-      name: (match[1] || 'ScholarPress').trim(),
+      name: sanitizeHeaderValue(match[1] || '') || getConfiguredFromName('ScholarPress'),
       email: match[2].trim(),
     };
   }
-  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-    return { name: 'ScholarPress', email: trimmed };
+  if (isValidEmailAddress(trimmed)) {
+    return { name: getConfiguredFromName('ScholarPress'), email: trimmed };
   }
-  return { name: 'ScholarPress', email: fallbackEmail };
+  return { name: getConfiguredFromName('ScholarPress'), email: fallbackEmail };
 }
 
 function createTransporter() {
@@ -128,6 +240,26 @@ function createTransporter() {
   });
 }
 
+function classifyHttpProviderError(provider: 'BREVO' | 'RESEND', status: number): string {
+  if (provider === 'BREVO') {
+    if (status === 401) return 'BREVO_AUTH_FAILED';
+    if (status === 422) return 'BREVO_INVALID_SENDER_OR_RECIPIENT';
+    if (status === 429) return 'BREVO_RATE_LIMITED';
+    return `BREVO_HTTP_${status}`;
+  }
+  if (status === 401) return 'RESEND_AUTH_FAILED';
+  if (status === 422) return 'RESEND_INVALID_SENDER_OR_RECIPIENT';
+  if (status === 429) return 'RESEND_RATE_LIMITED';
+  return `RESEND_HTTP_${status}`;
+}
+
+function isTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = (err as { name?: string }).name || '';
+  const message = (err as { message?: string }).message || '';
+  return name === 'TimeoutError' || name === 'AbortError' || /timeout|timed out|ETIMEDOUT/i.test(message);
+}
+
 async function dispatchEmail(params: {
   from: string;
   to: string;
@@ -135,9 +267,23 @@ async function dispatchEmail(params: {
   text: string;
   html: string;
 }): Promise<EmailSendResult> {
+  const recipient = String(params.to || '').trim();
+  if (!isValidEmailAddress(recipient)) {
+    lastDeliveryErrorCode = 'INVALID_RECIPIENT';
+    return {
+      sent: false,
+      configured: isMailerConfigured(),
+      provider: 'none',
+      note: 'Recipient email address is invalid.',
+      errorCode: 'INVALID_RECIPIENT',
+    };
+  }
+
+  const safeSubject = sanitizeHeaderValue(params.subject) || 'ScholarPress Notification';
   const fallbackFromEmail =
-    cleanEnvVal(process.env.BREVO_SENDER_EMAIL) ||
-    cleanEnvVal(process.env.SMTP_USER) ||
+    extractSenderEmail(cleanEnvVal(process.env.EMAIL_FROM)) ||
+    extractSenderEmail(cleanEnvVal(process.env.BREVO_SENDER_EMAIL)) ||
+    extractSenderEmail(cleanEnvVal(process.env.SMTP_USER)) ||
     'mail.scholarpress@gmail.com';
   const parsedFrom = parseFromHeader(params.from, fallbackFromEmail);
 
@@ -156,6 +302,7 @@ async function dispatchEmail(params: {
         configured: true,
         provider: 'brevo-api',
         note: msg,
+        errorCode: 'BREVO_WRONG_KEY_TYPE_XSMTPSIB',
       };
     } else {
       try {
@@ -168,8 +315,8 @@ async function dispatchEmail(params: {
           },
           body: JSON.stringify({
             sender: { name: parsedFrom.name, email: parsedFrom.email },
-            to: [{ email: params.to }],
-            subject: params.subject,
+            to: [{ email: recipient }],
+            subject: safeSubject,
             htmlContent: params.html,
             textContent: params.text,
           }),
@@ -182,27 +329,30 @@ async function dispatchEmail(params: {
             sent: true,
             configured: true,
             provider: 'brevo-api',
-            note: `Email delivered to ${params.to} via Brevo API (Message ID: ${data.messageId || 'sent'}).`,
+            note: `Email accepted by Brevo API (Message ID: ${data.messageId || 'sent'}).`,
+            errorCode: null,
           };
         }
-        const errMsg = data?.message || `HTTP ${resp.status}`;
-        lastDeliveryErrorCode = `BREVO_HTTP_${resp.status}`;
-        console.error('Brevo API email error:', errMsg);
+        const brevoCode = classifyHttpProviderError('BREVO', resp.status);
+        lastDeliveryErrorCode = brevoCode;
+        console.error('Brevo API email error:', brevoCode);
         lastFailure = {
           sent: false,
           configured: true,
           provider: 'brevo-api',
-          note: `Brevo API error: ${errMsg}`,
+          note: `Brevo API error (${brevoCode}).`,
+          errorCode: brevoCode,
         };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Brevo API request failed';
-        lastDeliveryErrorCode = 'BREVO_NETWORK_ERROR';
-        console.error('Brevo API request failed:', msg);
+        const brevoCode = isTimeoutError(err) ? 'BREVO_TIMEOUT' : 'BREVO_NETWORK_ERROR';
+        lastDeliveryErrorCode = brevoCode;
+        console.error('Brevo API request failed:', brevoCode);
         lastFailure = {
           sent: false,
           configured: true,
           provider: 'brevo-api',
-          note: `Brevo API error: ${msg}`,
+          note: `Brevo API request failed (${brevoCode}).`,
+          errorCode: brevoCode,
         };
       }
     }
@@ -219,9 +369,9 @@ async function dispatchEmail(params: {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          from: params.from,
-          to: [params.to],
-          subject: params.subject,
+          from: getResendFromHeader(params.from),
+          to: [recipient],
+          subject: safeSubject,
           html: params.html,
           text: params.text,
         }),
@@ -234,27 +384,30 @@ async function dispatchEmail(params: {
           sent: true,
           configured: true,
           provider: 'resend-api',
-          note: `Email delivered to ${params.to} via Resend API (ID: ${data.id || 'sent'}).`,
+          note: `Email accepted by Resend API (ID: ${data.id || 'sent'}).`,
+          errorCode: null,
         };
       }
-      const errMsg = data?.message || `HTTP ${resp.status}`;
-      lastDeliveryErrorCode = `RESEND_HTTP_${resp.status}`;
-      console.error('Resend API email error:', errMsg);
+      const resendCode = classifyHttpProviderError('RESEND', resp.status);
+      lastDeliveryErrorCode = resendCode;
+      console.error('Resend API email error:', resendCode);
       lastFailure = {
         sent: false,
         configured: true,
         provider: 'resend-api',
-        note: `Resend API error: ${errMsg}`,
+        note: `Resend API error (${resendCode}).`,
+        errorCode: resendCode,
       };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Resend API request failed';
-      lastDeliveryErrorCode = 'RESEND_NETWORK_ERROR';
-      console.error('Resend API request failed:', msg);
+      const resendCode = isTimeoutError(err) ? 'RESEND_TIMEOUT' : 'RESEND_NETWORK_ERROR';
+      lastDeliveryErrorCode = resendCode;
+      console.error('Resend API request failed:', resendCode);
       lastFailure = {
         sent: false,
         configured: true,
         provider: 'resend-api',
-        note: `Resend API error: ${msg}`,
+        note: `Resend API request failed (${resendCode}).`,
+        errorCode: resendCode,
       };
     }
   }
@@ -269,15 +422,16 @@ async function dispatchEmail(params: {
         configured: false,
         provider: 'smtp',
         note: 'Email transport is not configured (set BREVO_API_KEY, RESEND_API_KEY, or SMTP_USER/SMTP_PASS).',
+        errorCode: 'NOT_CONFIGURED',
       }
     );
   }
 
   try {
     const info = await transporter.sendMail({
-      from: params.from,
-      to: params.to,
-      subject: params.subject,
+      from: getSmtpFromHeader(params.from),
+      to: recipient,
+      subject: safeSubject,
       text: params.text,
       html: params.html,
     });
@@ -286,32 +440,37 @@ async function dispatchEmail(params: {
       sent: true,
       configured: true,
       provider: 'smtp',
-      note: `Email delivered to ${params.to} (Message ID: ${info.messageId || 'sent'}).`,
+      note: `Email accepted by SMTP server (Message ID: ${info.messageId || 'sent'}).`,
+      errorCode: null,
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'SMTP delivery failed';
     const isTimeout = /timeout|ETIMEDOUT|Greeting never received|ECONNREFUSED/i.test(msg);
     const isBadAuth = /535|BadCredentials|Username and Password not accepted|EAUTH/i.test(msg);
+    const isRateLimited = /421|450|rate.?limit|too many/i.test(msg);
+    const smtpCode = isTimeout
+      ? 'SMTP_TIMEOUT'
+      : isBadAuth
+      ? 'SMTP_AUTH_535'
+      : isRateLimited
+      ? 'SMTP_RATE_LIMITED'
+      : 'SMTP_ERROR';
     if (!lastFailure) {
-      lastDeliveryErrorCode = isTimeout
-        ? 'SMTP_TIMEOUT'
-        : isBadAuth
-        ? 'SMTP_AUTH_535'
-        : 'SMTP_ERROR';
+      lastDeliveryErrorCode = smtpCode;
     }
     if (isTimeout && process.env.RENDER) {
       console.error(
-        'SMTP delivery timed out on Render. Note: Render Free web services block outbound SMTP ports 25, 465, and 587. Configure BREVO_API_KEY or RESEND_API_KEY (HTTPS port 443) or upgrade the Render instance.',
-        msg
+        'SMTP delivery timed out on Render. Outbound SMTP ports 25, 465, and 587 are blocked on Render Free web services; configure BREVO_API_KEY or RESEND_API_KEY (HTTPS port 443).'
       );
     } else {
-      console.error('SMTP delivery failed:', msg);
+      console.error('SMTP delivery failed:', smtpCode);
     }
     return lastFailure || {
       sent: false,
       configured: true,
       provider: 'smtp',
-      note: `SMTP error: ${msg}`,
+      note: `SMTP delivery failed (${smtpCode}).`,
+      errorCode: smtpCode,
     };
   }
 }
@@ -325,7 +484,7 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function getEmailBrandLogoHtml(urlOrOrigin?: string): string {
+function getTrustedOriginFromHint(urlOrOrigin?: string): string {
   let baseUrl = '';
   if (urlOrOrigin) {
     try {
@@ -334,13 +493,34 @@ function getEmailBrandLogoHtml(urlOrOrigin?: string): string {
     } catch {}
   }
   if (!baseUrl) baseUrl = getTrustedAppBaseUrl();
-  if (!baseUrl.startsWith('https://')) return '';
+  return baseUrl.startsWith('https://') ? baseUrl : '';
+}
+
+function getEmailBrandLogoHtml(urlOrOrigin?: string): string {
+  const baseUrl = getTrustedOriginFromHint(urlOrOrigin);
+  if (!baseUrl) return '';
   const logoUrl = escapeHtml(`${baseUrl}/scholarpress-app-icon.png`);
   return `
     <div style="margin: 0 auto 12px auto; width: 64px; height: 64px; border-radius: 50%; background-color: #FFFFFF; padding: 6px; box-shadow: 0 6px 16px rgba(10, 22, 71, 0.25); display: inline-block; overflow: hidden;">
       <img src="${logoUrl}" alt="ScholarPress" width="52" height="52" style="display: block; width: 52px; height: 52px; border-radius: 50%; object-fit: contain;" />
     </div>
   `;
+}
+
+function getEmailSupportText(urlOrOrigin?: string): string {
+  const baseUrl = getTrustedOriginFromHint(urlOrOrigin);
+  return baseUrl
+    ? `Need help? Visit ScholarPress Support at ${baseUrl}/contact`
+    : 'Need help? Contact ScholarPress Support through the Help & Contact page.';
+}
+
+function getEmailSupportHtml(urlOrOrigin?: string): string {
+  const baseUrl = getTrustedOriginFromHint(urlOrOrigin);
+  if (!baseUrl) {
+    return 'Need help? Contact ScholarPress Support through the Help &amp; Contact page.';
+  }
+  const supportUrl = escapeHtml(`${baseUrl}/contact`);
+  return `Need help? Visit <a href="${supportUrl}" style="color: #0F52FC; text-decoration: underline;">ScholarPress Support</a>.`;
 }
 
 export async function sendAccountDeletedEmail(params: {
@@ -490,6 +670,7 @@ export async function sendSignupOtpEmail(params: {
       configured: false,
       provider: 'smtp',
       note: 'Email credentials (BREVO_API_KEY, RESEND_API_KEY, or SMTP_USER/SMTP_PASS) are not configured on the server.',
+      errorCode: 'NOT_CONFIGURED',
     };
   }
 
@@ -508,6 +689,8 @@ export async function sendSignupOtpEmail(params: {
     'Security Warning: Do not share your OTP with anyone. ScholarPress will never ask you for this code.',
     '',
     'If you did not request a ScholarPress account, you can safely ignore this email.',
+    '',
+    getEmailSupportText(),
     '',
     '— ScholarPress Team',
   ].join('\n');
@@ -545,6 +728,9 @@ export async function sendSignupOtpEmail(params: {
           <p style="margin: 18px 0 0 0; font-size: 12.5px; line-height: 1.5; color: #64748B;">
             If you did not initiate this signup on ScholarPress, please disregard this email. No account will be created without OTP verification.
           </p>
+          <p style="margin: 10px 0 0 0; font-size: 12px; line-height: 1.5; color: #64748B;">
+            ${getEmailSupportHtml()}
+          </p>
         </div>
 
         <div style="background: #F8FAFC; border-top: 1px solid #E2E8F0; padding: 16px 28px; text-align: center; font-size: 12px; color: #64748B;">
@@ -575,6 +761,7 @@ export async function sendPasswordResetEmail(params: {
       configured: false,
       provider: 'smtp',
       note: 'Email credentials (BREVO_API_KEY, RESEND_API_KEY, or SMTP_USER/SMTP_PASS) are not configured on the server.',
+      errorCode: 'NOT_CONFIGURED',
     };
   }
 
@@ -583,17 +770,21 @@ export async function sendPasswordResetEmail(params: {
   const subject = 'Reset Your ScholarPress Password';
   const safeResetUrl = escapeHtml(params.resetUrl);
 
+  const greetingName = sanitizeHeaderValue(params.userName || '');
   const text = [
-    'Hello,',
+    greetingName ? `Hello ${greetingName},` : 'Hello,',
     '',
     'We received a request to reset your ScholarPress account password.',
     '',
     'Click the link below to create a new password:',
     params.resetUrl,
     '',
-    `This link will expire in ${expiresMinutes} minutes.`,
+    `This link will expire in ${expiresMinutes} minutes and can only be used once.`,
+    'Security Warning: Do not share this password reset link with anyone.',
     '',
     'If you did not request this password reset, you can safely ignore this email. Your existing password will remain unchanged.',
+    '',
+    getEmailSupportText(params.resetUrl),
     '',
     'Regards,',
     'ScholarPress Team',
@@ -610,7 +801,7 @@ export async function sendPasswordResetEmail(params: {
 
         <div style="padding: 32px 28px;">
           <h1 style="margin: 0 0 12px 0; font-size: 21px; font-weight: 700; color: #0A1647;">Reset Your Password</h1>
-          <p style="margin: 0 0 14px 0; font-size: 14.5px; line-height: 1.65; color: #334155;">Hello,</p>
+          <p style="margin: 0 0 14px 0; font-size: 14.5px; line-height: 1.65; color: #334155;">${greetingName ? `Hello <strong>${escapeHtml(greetingName)}</strong>,` : 'Hello,'}</p>
           <p style="margin: 0 0 14px 0; font-size: 14.5px; line-height: 1.65; color: #334155;">
             We received a request to reset your <strong>ScholarPress</strong> account password.
           </p>
@@ -631,12 +822,23 @@ export async function sendPasswordResetEmail(params: {
 
           <div style="background: #F0F6FF; border: 1px solid #BFDBFE; border-radius: 10px; padding: 12px 15px; margin: 20px 0; text-align: center;">
             <span style="font-size: 13px; font-weight: 600; color: #1E40AF;">
-              This link will expire in ${expiresMinutes} minutes.
+              This link will expire in ${expiresMinutes} minutes and can only be used once.
             </span>
+          </div>
+
+          <div style="background: #FEF2F2; border: 1px solid #FECACA; border-radius: 10px; padding: 12px 14px; margin: 18px 0;">
+            <div style="font-size: 12.5px; font-weight: 700; color: #991B1B; margin-bottom: 2px;">Security Warning</div>
+            <div style="font-size: 12.5px; line-height: 1.5; color: #7F1D1D;">
+              Do not share this reset link with anyone. ScholarPress staff will never ask you for your password or reset link.
+            </div>
           </div>
 
           <p style="margin: 18px 0 0 0; font-size: 13.5px; line-height: 1.6; color: #475569;">
             If you did not request this password reset, you can safely ignore this email. Your existing password will remain unchanged.
+          </p>
+
+          <p style="margin: 12px 0 0 0; font-size: 12.5px; line-height: 1.5; color: #64748B;">
+            ${getEmailSupportHtml(params.resetUrl)}
           </p>
 
           <p style="margin: 22px 0 0 0; font-size: 14px; line-height: 1.6; color: #0A1647;">
