@@ -193,6 +193,11 @@ describe('Monitoring redaction & task contract checks', () => {
     assert.ok(catalogRoute.includes('username: creatorUsername'));
 
     const readerJs = fs.readFileSync(path.resolve('src/js/pages-reader.js'), 'utf8');
+    assert.ok(readerJs.includes("'tutorial'"));
+    assert.ok(readerJs.includes("'video lectures'"));
+    assert.ok(readerJs.includes("'online tutorials'"));
+    assert.ok(readerJs.includes("'online course'"));
+    assert.ok(readerJs.includes("String(c.contentType || '').trim().toLowerCase()"));
     assert.ok(readerJs.includes("c.status === 'approved'"));
     assert.ok(readerJs.includes('Boolean(c.isFree)'));
     assert.ok(readerJs.includes("Number(c.priceInr || 0) <= 0"));

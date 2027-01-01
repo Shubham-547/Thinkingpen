@@ -266,16 +266,20 @@ export async function renderContentDetailPage(
     let reviewsList = Array.isArray(data.reviews) ? data.reviews.slice() : [];
     const creatorHandle = String(creator.username || '').trim().replace(/^@+/, '');
 
-    // Strict eligibility: ONLY published, free, public, authorized Video Lectures receive the YouTube-inspired watch page
+    // Strict eligibility: ONLY published, free, public, authorized video items receive the YouTube-inspired watch page
     const FREE_VIDEO_WATCH_TYPES = new Set([
-      'Video Lecture',
-      'YouTube Video',
-      'YouTube Playlist',
-      'Recorded Class',
+      'video lecture',
+      'video lectures',
+      'youtube video',
+      'youtube playlist',
+      'recorded class',
+      'tutorial',
+      'online tutorials',
+      'online course',
     ]);
     const isVideoWatchLayout =
       videoFiles.length > 0 &&
-      FREE_VIDEO_WATCH_TYPES.has(String(c.contentType || '').trim()) &&
+      FREE_VIDEO_WATCH_TYPES.has(String(c.contentType || '').trim().toLowerCase()) &&
       c.status === 'approved' &&
       Boolean(c.isFree) &&
       Number(c.priceInr || 0) <= 0 &&
