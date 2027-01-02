@@ -184,7 +184,8 @@ describe('Monitoring redaction & task contract checks', () => {
     const readerJs = fs.readFileSync(path.resolve('src/js/pages-reader.js'), 'utf8');
     assert.ok(!readerJs.includes('window.confirm('));
     assert.ok(!readerJs.includes('window.alert('));
-    assert.ok(!/id=["']rd-dislike-btn["']/.test(readerJs));
+    assert.ok(/id=["']rd-dislike-btn["']/.test(readerJs));
+    assert.ok(!/dislike-count|dislikesCount/i.test(readerJs));
   });
 
   it('enforces free-only Video Lecture watch eligibility and YouTube-inspired layout contracts', () => {

@@ -2874,9 +2874,10 @@ export async function pingContentViewSessionMongo(
     Math.min(maxPossibleActive, Number(sessionDoc.activeSeconds || 0) + acceptedDelta)
   );
 
+  const wallToleranceSec = params.thresholdSeconds <= 10 ? 0 : 2;
   const qualifiesForView =
     newActiveSeconds >= params.thresholdSeconds &&
-    totalWallSinceStartSec >= params.thresholdSeconds - 2;
+    totalWallSinceStartSec >= Math.max(0, params.thresholdSeconds - wallToleranceSec);
 
   if (!qualifiesForView) {
     await sessionsCol.updateOne(
@@ -2892,88 +2893,114 @@ export async function pingContentViewSessionMongo(
     };
   }
 
-  const txOutcome = await withMongoTransaction(
-    async (session) => {
-      const alreadyInVisit = await sessionsCol.findOne(
-        {
-          visitKey: sessionDoc.visitKey,
-          contentId: sessionDoc.contentId,
-          counted: true,
-        },
-        { session, projection: { id: 1 } }
-      );
-      if (alreadyInVisit) {
-        await sessionsCol.updateOne(
-          { id: safeSessionId },
-          { $set: { activeSeconds: newActiveSeconds, lastPingAt: now } },
+  let txOutcome: {
+    counted: boolean;
+    justCounted: boolean;
+    alreadyCountedInVisit: boolean;
+    viewsCount: number;
+  };
+  try {
+    txOutcome = await withMongoTransaction(
+      async (session) => {
+        const alreadyInVisit = await sessionsCol.findOne(
+          {
+            visitKey: sessionDoc.visitKey,
+            contentId: sessionDoc.contentId,
+            counted: true,
+          },
+          { session, projection: { id: 1 } }
+        );
+        if (alreadyInVisit) {
+          await sessionsCol.updateOne(
+            { id: safeSessionId },
+            { $set: { activeSeconds: newActiveSeconds, lastPingAt: now } },
+            { session }
+          );
+          const cDoc = await contentsCol.findOne(
+            { id: sessionDoc.contentId },
+            { session, projection: { viewsCount: 1 } }
+          );
+          return {
+            counted: true,
+            justCounted: false,
+            alreadyCountedInVisit: true,
+            viewsCount: Number(cDoc?.viewsCount || 0),
+          };
+        }
+
+        const marked = await sessionsCol.findOneAndUpdate(
+          { id: safeSessionId, counted: false },
+          {
+            $set: {
+              activeSeconds: newActiveSeconds,
+              lastPingAt: now,
+              counted: true,
+              countedAt: now,
+            },
+          },
+          { returnDocument: 'after', session }
+        );
+        if (!marked) {
+          const cDoc = await contentsCol.findOne(
+            { id: sessionDoc.contentId },
+            { session, projection: { viewsCount: 1 } }
+          );
+          return {
+            counted: true,
+            justCounted: false,
+            alreadyCountedInVisit: true,
+            viewsCount: Number(cDoc?.viewsCount || 0),
+          };
+        }
+
+        const updatedContent = await contentsCol.findOneAndUpdate(
+          { id: sessionDoc.contentId },
+          { $inc: { viewsCount: 1 } },
+          { returnDocument: 'after', session, projection: { viewsCount: 1 } }
+        );
+
+        const eventId = await getNextSequenceId(MONGO_COLLECTIONS.contentViewEvents, { db, session });
+        await eventsCol.insertOne(
+          {
+            id: eventId,
+            contentId: sessionDoc.contentId,
+            userId: sessionDoc.userId,
+            visitorHash: sessionDoc.visitorHash,
+            referrerSource: sessionDoc.referrerSource,
+            referrerLabel: sessionDoc.referrerLabel,
+            createdAt: now,
+          },
           { session }
         );
-        const cDoc = await contentsCol.findOne(
-          { id: sessionDoc.contentId },
-          { session, projection: { viewsCount: 1 } }
-        );
+
         return {
           counted: true,
-          justCounted: false,
-          alreadyCountedInVisit: true,
-          viewsCount: Number(cDoc?.viewsCount || 0),
+          justCounted: true,
+          alreadyCountedInVisit: false,
+          viewsCount: Number(updatedContent?.viewsCount || 0),
         };
-      }
-
-      const marked = await sessionsCol.findOneAndUpdate(
-        { id: safeSessionId, counted: false },
-        {
-          $set: {
-            activeSeconds: newActiveSeconds,
-            lastPingAt: now,
-            counted: true,
-            countedAt: now,
-          },
-        },
-        { returnDocument: 'after', session }
-      );
-      if (!marked) {
-        const cDoc = await contentsCol.findOne(
-          { id: sessionDoc.contentId },
-          { session, projection: { viewsCount: 1 } }
-        );
-        return {
-          counted: true,
-          justCounted: false,
-          alreadyCountedInVisit: true,
-          viewsCount: Number(cDoc?.viewsCount || 0),
-        };
-      }
-
-      const updatedContent = await contentsCol.findOneAndUpdate(
+      },
+      { client: deps.client }
+    );
+  } catch (err) {
+    const code = (err as { code?: unknown })?.code;
+    const category = (err as { category?: unknown })?.category;
+    if (code === 11000 || code === 11001 || category === 'DUPLICATE_KEY') {
+      const cDoc = await contentsCol.findOne(
         { id: sessionDoc.contentId },
-        { $inc: { viewsCount: 1 } },
-        { returnDocument: 'after', session, projection: { viewsCount: 1 } }
+        { projection: { viewsCount: 1 } }
       );
-
-      const eventId = await getNextSequenceId(MONGO_COLLECTIONS.contentViewEvents, { db, session });
-      await eventsCol.insertOne(
-        {
-          id: eventId,
-          contentId: sessionDoc.contentId,
-          userId: sessionDoc.userId,
-          visitorHash: sessionDoc.visitorHash,
-          referrerSource: sessionDoc.referrerSource,
-          referrerLabel: sessionDoc.referrerLabel,
-          createdAt: now,
-        },
-        { session }
-      );
-
       return {
+        kind: 'ok',
+        activeSeconds: newActiveSeconds,
         counted: true,
-        justCounted: true,
-        alreadyCountedInVisit: false,
-        viewsCount: Number(updatedContent?.viewsCount || 0),
+        justCounted: false,
+        alreadyCountedInVisit: true,
+        viewsCount: Number(cDoc?.viewsCount || 0),
       };
-    },
-    { client: deps.client }
-  );
+    }
+    throw err;
+  }
 
   return {
     kind: 'ok',

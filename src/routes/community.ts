@@ -21,6 +21,7 @@ import {
   listUserBookmarksMongo,
   listUserNotificationsMongo,
   markNotificationsReadMongo,
+  setContentReactionMongo,
   toggleBookmarkMongo,
   toggleFollowMongo,
   toggleLikeMongo,
@@ -87,6 +88,37 @@ router.post('/likes/:contentId', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+// Set mutually-exclusive Like / Dislike reaction (dislike count is never exposed publicly)
+router.post('/reactions/:contentId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const contentId = parsePositiveInt(req.params.contentId);
+    if (!contentId) return res.status(400).json({ error: 'Invalid content ID.' });
+    const rawReaction = String(req.body?.reaction || '').trim().toLowerCase();
+    if (rawReaction !== 'like' && rawReaction !== 'dislike') {
+      return res.status(400).json({ error: 'Reaction must be either "like" or "dislike".' });
+    }
+    const userId = req.user!.id;
+
+    const result = await setContentReactionMongo(
+      userId,
+      contentId,
+      rawReaction as 'like' | 'dislike'
+    );
+    if (!result.found) return res.status(404).json({ error: 'Publication not found.' });
+    invalidateCatalogCache();
+    return res.json({
+      reaction: result.reaction,
+      liked: result.liked,
+      disliked: result.disliked,
+      likesCount: result.likesCount,
+    });
+  } catch (error) {
+    if (handleMongoCommunityError(res, error)) return;
+    console.error('Reaction update error:', error);
+    return res.status(500).json({ error: 'Unable to update reaction.' });
+  }
+});
+
 // Toggle follow creator (race-safe atomic transaction)
 router.post('/follow/:creatorId', requireAuth, async (req: AuthRequest, res) => {
   try {
@@ -101,7 +133,7 @@ router.post('/follow/:creatorId', requireAuth, async (req: AuthRequest, res) => 
     const result = await toggleFollowMongo(followerId, creatorId, req.user!.name);
     if (!result.found) return res.status(404).json({ error: 'Creator not found.' });
     invalidateCatalogCache();
-    return res.json({ following: result.following });
+    return res.json({ following: result.following, followerCount: result.followerCount });
   } catch (error) {
     if (handleMongoCommunityError(res, error)) return;
     console.error('Follow toggle error:', error);
@@ -241,14 +273,21 @@ router.post('/reviews/:contentId', requireAuth, async (req: AuthRequest, res) =>
     if (!contentId) return res.status(400).json({ error: 'Invalid content ID.' });
     const rating = Number(req.body?.rating);
     const title = String(req.body?.title || '').trim().slice(0, 120);
-    const body = String(req.body?.body || '').trim();
+    const rawBody = String(req.body?.body || '').trim();
 
     if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
       return res.status(400).json({ error: 'Rating must be between 1 and 5 stars.' });
     }
-    if (body.length < 6 || body.length > 2000) {
-      return res.status(400).json({ error: 'Review text must be between 6 and 2000 characters.' });
+    if (rawBody.length > 0 && rawBody.length < 6) {
+      return res.status(400).json({
+        error: 'Written review must be at least 6 characters, or leave it blank for a star-only rating.',
+      });
     }
+    if (rawBody.length > 2000) {
+      return res.status(400).json({ error: 'Review text must not exceed 2000 characters.' });
+    }
+    // Satisfy existing strict MongoDB reviews.body minLength: 6 validator without altering live schema
+    const body = rawBody || `Rated ${rating} out of 5 stars.`;
 
     const content = await getContentMetaForReviewEligibilityMongo(contentId);
     if (!content || content.deletedAt) {
@@ -292,34 +331,74 @@ router.post('/reviews/:contentId', requireAuth, async (req: AuthRequest, res) =>
   }
 });
 
+const reportRateBuckets = new Map<number, number[]>();
+const REPORT_WINDOW_MS = 15 * 60_000;
+const REPORT_MAX_PER_WINDOW = 5;
+
+const REPORT_CATEGORY_MAP = new Map<
+  string,
+  { dbType: 'inappropriate' | 'copyright' | 'spam' | 'other'; label: string }
+>([
+  ['inappropriate', { dbType: 'inappropriate', label: 'Inappropriate content' }],
+  ['misleading', { dbType: 'inappropriate', label: 'Misleading information' }],
+  ['copyright', { dbType: 'copyright', label: 'Copyright concern' }],
+  ['spam', { dbType: 'spam', label: 'Spam' }],
+  ['harassment', { dbType: 'inappropriate', label: 'Harassment or abusive content' }],
+  ['other', { dbType: 'other', label: 'Other' }],
+]);
+
 // Report inappropriate or copyrighted content
 router.post('/reports/:contentId', requireAuth, async (req: AuthRequest, res) => {
   try {
     const contentId = parsePositiveInt(req.params.contentId);
     if (!contentId) return res.status(400).json({ error: 'Invalid content ID.' });
-    const reportType = ['inappropriate', 'copyright', 'spam', 'other'].includes(
-      req.body?.reportType
-    )
-      ? String(req.body.reportType)
-      : 'inappropriate';
-    const reason = String(req.body?.reason || '').trim();
-    const details = String(req.body?.details || '').trim();
-    const copyrightProof = String(req.body?.copyrightProof || '').trim();
+    const userId = req.user!.id;
 
-    if (reason.length < 4) {
-      return res.status(400).json({ error: 'Please provide a clear reason for this report.' });
+    // Lightweight per-user sliding-window rate limit (5 reports / 15 min)
+    const nowMs = Date.now();
+    const recent = (reportRateBuckets.get(userId) || []).filter((ts) => nowMs - ts < REPORT_WINDOW_MS);
+    if (recent.length >= REPORT_MAX_PER_WINDOW) {
+      reportRateBuckets.set(userId, recent);
+      return res.status(429).json({
+        error: 'You have submitted several reports recently. Please wait a few minutes before reporting again.',
+      });
     }
 
+    const rawType = String(req.body?.reportType || '').trim().toLowerCase();
+    const mapped = REPORT_CATEGORY_MAP.get(rawType);
+    if (!mapped) {
+      return res.status(400).json({ error: 'Please select a valid report reason.' });
+    }
+
+    const rawReason = String(req.body?.reason || '').trim().slice(0, 300);
+    const details = String(req.body?.details || '').trim().slice(0, 2000);
+    const copyrightProof = String(req.body?.copyrightProof || '').trim().slice(0, 500);
+
+    // Keep DB reportType strictly inside existing live MongoDB validator enum
+    const reason =
+      rawType === 'misleading' || rawType === 'harassment'
+        ? `[${mapped.label}] ${rawReason || mapped.label}`
+        : rawReason || mapped.label;
+
     const created = await createReportMongo({
-      reporterId: req.user!.id,
+      reporterId: userId,
       contentId,
-      reportType: reportType as 'inappropriate' | 'copyright' | 'spam' | 'other',
+      reportType: mapped.dbType,
       reason,
       details: details || null,
       copyrightProof: copyrightProof || null,
     });
+    recent.push(nowMs);
+    reportRateBuckets.set(userId, recent);
+
     return res.status(201).json({
-      report: created,
+      report: {
+        id: created.id,
+        contentId: created.contentId,
+        reportType: created.reportType,
+        status: created.status,
+        createdAt: created.createdAt,
+      },
       message: 'Your report has been logged for editorial review.',
     });
   } catch (error) {

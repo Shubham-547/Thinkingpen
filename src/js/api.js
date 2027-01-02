@@ -633,6 +633,13 @@ export function renderThumbsUpSvg(liked = false, cls = 'w-4 h-4 shrink-0') {
   return `<svg class="${esc(cls)}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10v10M4 10H2.8A.8.8 0 002 10.8v8.4a.8.8 0 00.8.8H7V10zm0 0l4.38-6.44a1.5 1.5 0 012.71.97L13.5 9H19.2a2 2 0 011.96 2.38l-1.35 7A2 2 0 0117.85 20H7"/></svg>`;
 }
 
+export function renderThumbsDownSvg(disliked = false, cls = 'w-4 h-4 shrink-0') {
+  if (disliked) {
+    return `<svg class="${esc(cls)}" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3H6c-.83 0-1.54.5-1.84 1.22l-3.02 7.05c-.09.23-.14.47-.14.73v2c0 1.1.9 2 2 2h6.31l-.95 4.57-.03.32c0 .41.17.79.44 1.06L9.83 23l6.59-6.59c.36-.36.58-.86.58-1.41V5c0-1.1-.9-2-2-2zm4 0v12h4V3h-4z"/></svg>`;
+  }
+  return `<svg class="${esc(cls)}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 14V4m3 10h1.2a.8.8 0 00.8-.8V4.8a.8.8 0 00-.8-.8H17v10zm0 0l-4.38 6.44a1.5 1.5 0 01-2.71-.97L10.5 15H4.8a2 2 0 01-1.96-2.38l1.35-7A2 2 0 016.15 4H17"/></svg>`;
+}
+
 export function renderEyeSvg(cls = 'w-4 h-4 shrink-0') {
   return `<svg class="${esc(cls)}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/><circle cx="12" cy="12" r="3"/></svg>`;
 }
@@ -659,11 +666,20 @@ export function syncContentLikeStateInDom(contentId, liked, likesCount) {
     rdBtn.dataset.liked = liked ? '1' : '0';
     rdBtn.dataset.likesCount = String(Math.max(0, Number(likesCount || 0)));
     rdBtn.setAttribute('aria-pressed', liked ? 'true' : 'false');
-    rdBtn.className = `inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
-      liked
-        ? 'border-slate-900 dark:border-white bg-slate-900/5 dark:bg-white/10 text-slate-900 dark:text-white'
-        : 'border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
-    }`;
+    if (rdBtn.dataset.pillStyle === '1') {
+      rdBtn.classList.toggle('text-[#0F2547]', liked);
+      rdBtn.classList.toggle('dark:text-sky-300', liked);
+      rdBtn.classList.toggle('bg-[#0F2547]/10', liked);
+      rdBtn.classList.toggle('dark:bg-sky-400/15', liked);
+      rdBtn.classList.toggle('text-slate-800', !liked);
+      rdBtn.classList.toggle('dark:text-slate-100', !liked);
+    } else {
+      rdBtn.className = `inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+        liked
+          ? 'border-slate-900 dark:border-white bg-slate-900/5 dark:bg-white/10 text-slate-900 dark:text-white'
+          : 'border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
+      }`;
+    }
     const rdSvg = rdBtn.querySelector('svg');
     if (rdSvg) {
       const svgCls = rdSvg.getAttribute('class') || 'w-4 h-4 shrink-0';
@@ -671,6 +687,28 @@ export function syncContentLikeStateInDom(contentId, liked, likesCount) {
     }
     const rdCount = document.getElementById('rd-like-count');
     if (rdCount) rdCount.textContent = formatted;
+  }
+}
+
+export function syncContentReactionStateInDom(contentId, reaction, likesCount) {
+  const isLiked = reaction === 'like';
+  const isDisliked = reaction === 'dislike';
+  syncContentLikeStateInDom(contentId, isLiked, likesCount);
+  const rdDislikeBtn = document.getElementById('rd-dislike-btn');
+  if (rdDislikeBtn && Number(rdDislikeBtn.dataset.contentId) === Number(contentId)) {
+    rdDislikeBtn.dataset.disliked = isDisliked ? '1' : '0';
+    rdDislikeBtn.setAttribute('aria-pressed', isDisliked ? 'true' : 'false');
+    rdDislikeBtn.classList.toggle('text-[#0F2547]', isDisliked);
+    rdDislikeBtn.classList.toggle('dark:text-sky-300', isDisliked);
+    rdDislikeBtn.classList.toggle('bg-[#0F2547]/10', isDisliked);
+    rdDislikeBtn.classList.toggle('dark:bg-sky-400/15', isDisliked);
+    rdDislikeBtn.classList.toggle('text-slate-700', !isDisliked);
+    rdDislikeBtn.classList.toggle('dark:text-slate-200', !isDisliked);
+    const svg = rdDislikeBtn.querySelector('svg');
+    if (svg) {
+      const svgCls = svg.getAttribute('class') || 'w-4 h-4 shrink-0';
+      svg.outerHTML = renderThumbsDownSvg(isDisliked, svgCls);
+    }
   }
 }
 

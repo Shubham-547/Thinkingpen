@@ -221,11 +221,11 @@ export async function getUserLikedContentIdsMongo(
   const docs = await likesCol
     .find(
       { userId: safeUserId, contentId: { $in: uniqueIds } },
-      { projection: { _id: 0, contentId: 1 } }
+      { projection: { _id: 0, contentId: 1, reaction: 1 } }
     )
     .toArray();
 
-  return new Set(docs.map((d) => d.contentId));
+  return new Set(docs.filter((d) => d.reaction !== 'dislike').map((d) => d.contentId));
 }
 
 export async function attachUserLikeStateMongo<T extends { id: number }>(
@@ -242,48 +242,106 @@ export async function attachUserLikeStateMongo<T extends { id: number }>(
   return items.map((item) => ({ ...item, isLiked: likedSet.has(item.id) }));
 }
 
-export async function toggleLikeMongo(
-  userId: number,
+export async function getUserContentReactionMongo(
+  userId: number | undefined | null,
   contentId: number,
   deps?: CommunityRepoDeps
-): Promise<{ found: boolean; liked: boolean; likesCount: number }> {
+): Promise<'like' | 'dislike' | null> {
+  if (!userId) return null;
   const safeUserId = assertPositiveIntId(userId, 'userId');
   const safeContentId = assertPositiveIntId(contentId, 'contentId');
+  const db = await resolveDb(deps);
+  const likesCol = getMongoCollection<LikeDoc>(MONGO_COLLECTIONS.likes, db);
+  const doc = await likesCol.findOne(
+    { userId: safeUserId, contentId: safeContentId },
+    { projection: { _id: 0, id: 1, reaction: 1 } }
+  );
+  if (!doc) return null;
+  return doc.reaction === 'dislike' ? 'dislike' : 'like';
+}
+
+export async function setContentReactionMongo(
+  userId: number,
+  contentId: number,
+  targetReaction: 'like' | 'dislike',
+  deps?: CommunityRepoDeps
+): Promise<{
+  found: boolean;
+  reaction: 'like' | 'dislike' | null;
+  liked: boolean;
+  disliked: boolean;
+  likesCount: number;
+}> {
+  const safeUserId = assertPositiveIntId(userId, 'userId');
+  const safeContentId = assertPositiveIntId(contentId, 'contentId');
+  if (targetReaction !== 'like' && targetReaction !== 'dislike') {
+    throw makeHttpError(400, 'Reaction must be either "like" or "dislike".');
+  }
 
   return runTx(deps, async (db, session) => {
     const likesCol = getMongoCollection<LikeDoc>(MONGO_COLLECTIONS.likes, db);
     const contentsCol = getMongoCollection<ContentDoc>(MONGO_COLLECTIONS.contents, db);
-
-    const existing = await likesCol.findOne(
-      { userId: safeUserId, contentId: safeContentId },
-      { session, projection: { _id: 0, id: 1 } }
-    );
-
-    if (existing) {
-      await likesCol.deleteOne({ id: existing.id, userId: safeUserId }, { session });
-      const contentDoc = await contentsCol.findOne(
-        { id: safeContentId },
-        { session, projection: { _id: 0, likesCount: 1 } }
-      );
-      const nextCount = Math.max(0, Number(contentDoc?.likesCount ?? 0) - 1);
-      if (contentDoc) {
-        await contentsCol.updateOne(
-          { id: safeContentId },
-          { $set: { likesCount: nextCount } },
-          { session }
-        );
-      }
-      return { found: true, liked: false, likesCount: nextCount };
-    }
 
     const contentDoc = await contentsCol.findOne(
       { id: safeContentId },
       { session, projection: { _id: 0, id: 1, likesCount: 1, deletedAt: 1 } }
     );
     if (!contentDoc || contentDoc.deletedAt) {
-      return { found: false, liked: false, likesCount: 0 };
+      return { found: false, reaction: null, liked: false, disliked: false, likesCount: 0 };
     }
 
+    const currentLikes = Math.max(0, Number(contentDoc.likesCount ?? 0));
+    const existing = await likesCol.findOne(
+      { userId: safeUserId, contentId: safeContentId },
+      { session, projection: { _id: 0, id: 1, reaction: 1 } }
+    );
+
+    const existingReaction: 'like' | 'dislike' | null = existing
+      ? existing.reaction === 'dislike'
+        ? 'dislike'
+        : 'like'
+      : null;
+
+    if (existing && existingReaction === targetReaction) {
+      // Toggle off the active reaction
+      await likesCol.deleteOne({ id: existing.id, userId: safeUserId }, { session });
+      const nextCount = targetReaction === 'like' ? Math.max(0, currentLikes - 1) : currentLikes;
+      if (nextCount !== currentLikes) {
+        await contentsCol.updateOne(
+          { id: safeContentId },
+          { $set: { likesCount: nextCount } },
+          { session }
+        );
+      }
+      return { found: true, reaction: null, liked: false, disliked: false, likesCount: nextCount };
+    }
+
+    if (existing && existingReaction !== targetReaction) {
+      // Switch mutually exclusively between like and dislike
+      await likesCol.updateOne(
+        { id: existing.id, userId: safeUserId },
+        { $set: { reaction: targetReaction } },
+        { session }
+      );
+      const nextCount =
+        targetReaction === 'like' ? currentLikes + 1 : Math.max(0, currentLikes - 1);
+      if (nextCount !== currentLikes) {
+        await contentsCol.updateOne(
+          { id: safeContentId },
+          { $set: { likesCount: nextCount } },
+          { session }
+        );
+      }
+      return {
+        found: true,
+        reaction: targetReaction,
+        liked: targetReaction === 'like',
+        disliked: targetReaction === 'dislike',
+        likesCount: nextCount,
+      };
+    }
+
+    // Fresh reaction insert
     const id = await getNextSequenceId(MONGO_COLLECTIONS.likes, { db, session });
     try {
       await likesCol.insertOne(
@@ -291,29 +349,54 @@ export async function toggleLikeMongo(
           id,
           userId: safeUserId,
           contentId: safeContentId,
+          reaction: targetReaction,
           createdAt: new Date(),
         },
         { session }
       );
     } catch (err) {
       if (isDuplicateKeyError(err)) {
+        const raced = await likesCol.findOne(
+          { userId: safeUserId, contentId: safeContentId },
+          { session, projection: { _id: 0, reaction: 1 } }
+        );
+        const racedReaction: 'like' | 'dislike' = raced?.reaction === 'dislike' ? 'dislike' : 'like';
         return {
           found: true,
-          liked: true,
-          likesCount: Number(contentDoc.likesCount ?? 0),
+          reaction: racedReaction,
+          liked: racedReaction === 'like',
+          disliked: racedReaction === 'dislike',
+          likesCount: currentLikes,
         };
       }
       throw err;
     }
 
-    const nextCount = Number(contentDoc.likesCount ?? 0) + 1;
-    await contentsCol.updateOne(
-      { id: safeContentId },
-      { $set: { likesCount: nextCount } },
-      { session }
-    );
-    return { found: true, liked: true, likesCount: nextCount };
+    const nextCount = targetReaction === 'like' ? currentLikes + 1 : currentLikes;
+    if (nextCount !== currentLikes) {
+      await contentsCol.updateOne(
+        { id: safeContentId },
+        { $set: { likesCount: nextCount } },
+        { session }
+      );
+    }
+    return {
+      found: true,
+      reaction: targetReaction,
+      liked: targetReaction === 'like',
+      disliked: targetReaction === 'dislike',
+      likesCount: nextCount,
+    };
   });
+}
+
+export async function toggleLikeMongo(
+  userId: number,
+  contentId: number,
+  deps?: CommunityRepoDeps
+): Promise<{ found: boolean; liked: boolean; likesCount: number }> {
+  const res = await setContentReactionMongo(userId, contentId, 'like', deps);
+  return { found: res.found, liked: res.liked, likesCount: res.likesCount };
 }
 
 // =====================================================================
@@ -1336,6 +1419,21 @@ export async function createReportMongo(
   );
   if (!content) throw makeHttpError(404, 'Publication not found.');
 
+  const existingActive = await reportsCol.findOne(
+    {
+      reporterId: safeReporterId,
+      contentId: safeContentId,
+      status: { $in: ['open', 'reviewing'] },
+    },
+    { projection: { _id: 0, id: 1, status: 1 } }
+  );
+  if (existingActive) {
+    throw makeHttpError(
+      409,
+      'You already have an active report for this content. Our team is reviewing it.'
+    );
+  }
+
   const id = await getNextSequenceId(MONGO_COLLECTIONS.reports, { db });
   const now = new Date();
   const doc: ReportDoc = {
@@ -1406,7 +1504,7 @@ export async function getContentSocialStateMongo(
     ),
     likesCol.findOne(
       { userId: safeUserId, contentId: safeContentId },
-      { projection: { _id: 0, id: 1 } }
+      { projection: { _id: 0, id: 1, reaction: 1 } }
     ),
     followersCol.findOne(
       { followerId: safeUserId, creatorId: safeCreatorId },
@@ -1416,7 +1514,7 @@ export async function getContentSocialStateMongo(
 
   return {
     isBookmarked: Boolean(bm),
-    isLiked: Boolean(lk),
+    isLiked: Boolean(lk && lk.reaction !== 'dislike'),
     isFollowingCreator: Boolean(fl),
   };
 }

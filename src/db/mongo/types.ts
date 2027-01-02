@@ -454,6 +454,7 @@ export interface BookmarkDoc extends MongoBaseDoc {
 export interface LikeDoc extends MongoBaseDoc {
   userId: number;
   contentId: number;
+  reaction?: 'like' | 'dislike';
   createdAt: Date;
 }
 

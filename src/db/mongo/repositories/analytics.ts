@@ -416,7 +416,8 @@ async function computeCreatorAnalyticsDataMongo(
             contentId: { $in: contentIds },
             createdAt: { $gte: range.prevStartUtc, $lte: range.endUtc },
           })
-          .toArray(),
+          .toArray()
+          .then((rows) => rows.filter((r) => r.reaction !== 'dislike')),
         downloadsCol
           .find({
             contentId: { $in: contentIds },

@@ -15,11 +15,13 @@ import {
   renderCoverImage,
   renderEyeSvg,
   renderRecoveryCardHtml,
+  renderThumbsDownSvg,
   renderThumbsUpSvg,
   resolveVideoEmbed,
   showToast,
   store,
   syncContentLikeStateInDom,
+  syncContentReactionStateInDom,
   syncContentViewCountInDom,
   updatePageSeo,
 } from './api.js';
@@ -268,8 +270,10 @@ export async function renderContentDetailPage(
 
     let isBookmarked = Boolean(data.userState?.isBookmarked);
     let isLiked = Boolean(data.userState?.isLiked);
+    let isDisliked = Boolean(data.userState?.isDisliked);
     let likesCount = Number(c.likesCount || 0);
     let isFollowing = Boolean(data.userState?.isFollowingCreator);
+    const isSelfCreator = Boolean(store.user && Number(store.user.id) === Number(creator.id));
     let followerCount = Number(creator.followerCount || 0);
     let avgRating = Number(c.avgRating || 0);
     let reviewsCount = Number(c.reviewsCount || 0);
@@ -438,47 +442,80 @@ export async function renderContentDetailPage(
         })
         .join('');
 
-    const renderWatchActionButtonsHtml = () => `
-      <div class="flex items-center gap-2 flex-wrap sm:flex-nowrap shrink-0">
-        <button
-          type="button"
-          id="rd-like-btn"
-          data-content-id="${esc(c.id)}"
-          data-liked="${isLiked ? '1' : '0'}"
-          data-likes-count="${esc(likesCount)}"
-          aria-pressed="${isLiked ? 'true' : 'false'}"
-          aria-label="${isLiked ? 'Unlike' : 'Like'} ${esc(c.title)}"
-          class="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-1.5 text-xs font-semibold rounded-full border transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2547]/40 dark:focus-visible:ring-sky-400/50 ${
-            isLiked
-              ? 'border-[#0F2547] dark:border-sky-400 bg-[#0F2547]/10 dark:bg-sky-400/15 text-[#0F2547] dark:text-sky-300'
-              : 'border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/70 text-slate-900 dark:text-white hover:bg-slate-200/80 dark:hover:bg-slate-700/80'
-          }"
-        >
-          ${renderThumbsUpSvg(isLiked, 'w-4 h-4 shrink-0')}
-          <span id="rd-like-count" class="tabular-nums">${esc(formatEngagementCount(likesCount))}</span>
-        </button>
+    const renderWatchActionButtonsHtml = () => {
+      const canDownloadNow = Boolean(allowDownload && downloadableAsset);
+      const downloadLabel = downloadableAsset?.label || (allowDownload ? 'Download unavailable' : 'Download disabled');
+      return `
+      <div class="flex items-center gap-2 max-w-full min-w-0" role="toolbar" aria-label="Content actions">
+        <div class="flex items-center gap-2 flex-nowrap overflow-x-auto no-scrollbar min-w-0 py-0.5 -my-0.5">
+          <!-- 1. Combined Like / Dislike Pill (Dislike count is NEVER shown publicly) -->
+          <div class="inline-flex items-center rounded-full border border-slate-200 dark:border-slate-700 bg-slate-100/90 dark:bg-slate-800/80 overflow-hidden shrink-0">
+            <button
+              type="button"
+              id="rd-like-btn"
+              data-content-id="${esc(c.id)}"
+              data-pill-style="1"
+              data-liked="${isLiked ? '1' : '0'}"
+              data-likes-count="${esc(likesCount)}"
+              aria-pressed="${isLiked ? 'true' : 'false'}"
+              aria-label="${isLiked ? 'Remove like' : 'Like'} ${esc(c.title)}"
+              class="inline-flex items-center justify-center gap-1.5 min-h-[38px] pl-3.5 pr-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F2547]/40 dark:focus-visible:ring-sky-400/50 ${
+                isLiked
+                  ? 'bg-[#0F2547]/10 dark:bg-sky-400/15 text-[#0F2547] dark:text-sky-300'
+                  : 'text-slate-800 dark:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-slate-700/70'
+              }"
+            >
+              ${renderThumbsUpSvg(isLiked, 'w-4 h-4 shrink-0')}
+              <span id="rd-like-count" class="tabular-nums">${esc(formatEngagementCount(likesCount))}</span>
+            </button>
+            <span class="w-px h-5 bg-slate-300/80 dark:bg-slate-600/80 shrink-0" aria-hidden="true"></span>
+            <button
+              type="button"
+              id="rd-dislike-btn"
+              data-content-id="${esc(c.id)}"
+              data-disliked="${isDisliked ? '1' : '0'}"
+              aria-pressed="${isDisliked ? 'true' : 'false'}"
+              aria-label="${isDisliked ? 'Remove dislike' : 'Dislike'} ${esc(c.title)}"
+              class="inline-flex items-center justify-center min-h-[38px] pl-2.5 pr-3.5 py-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F2547]/40 dark:focus-visible:ring-sky-400/50 ${
+                isDisliked
+                  ? 'bg-[#0F2547]/10 dark:bg-sky-400/15 text-[#0F2547] dark:text-sky-300'
+                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-700/70'
+              }"
+            >
+              ${renderThumbsDownSvg(isDisliked, 'w-4 h-4 shrink-0')}
+            </button>
+          </div>
 
-        <button
-          type="button"
-          id="rd-share-btn"
-          data-share-url="${esc(shareUrl)}"
-          aria-label="Share lecture"
-          class="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-full border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/70 text-xs font-semibold text-slate-900 dark:text-white hover:bg-slate-200/80 dark:hover:bg-slate-700/80 transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2547]/40 dark:focus-visible:ring-sky-400/50"
-        >
-          <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M7.217 10.907a2.25 2.25 0 100 2.186m0-2.186c.18.324.283.696.283 1.093s-.103.77-.283 1.093m0-2.186l9.566-5.314m-9.566 7.5l9.566 5.314m0 0a2.25 2.25 0 103.935 2.186 2.25 2.25 0 00-3.935-2.186zm0-12.814a2.25 2.25 0 103.933-2.185 2.25 2.25 0 00-3.933 2.185z"/></svg>
-          <span>Share</span>
-        </button>
+          <!-- 2. Share -->
+          <button
+            type="button"
+            id="rd-share-btn"
+            data-share-url="${esc(shareUrl)}"
+            aria-label="Share content"
+            class="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-full border border-slate-200 dark:border-slate-700 bg-slate-100/90 dark:bg-slate-800/80 text-xs font-semibold text-slate-900 dark:text-white hover:bg-slate-200/80 dark:hover:bg-slate-700/80 transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2547]/40 dark:focus-visible:ring-sky-400/50"
+          >
+            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M7.217 10.907a2.25 2.25 0 100 2.186m0-2.186c.18.324.283.696.283 1.093s-.103.77-.283 1.093m0-2.186l9.566-5.314m-9.566 7.5l9.566 5.314m0 0a2.25 2.25 0 103.935 2.186 2.25 2.25 0 00-3.935-2.186zm0-12.814a2.25 2.25 0 103.933-2.185 2.25 2.25 0 00-3.933 2.185z"/></svg>
+            <span>Share</span>
+          </button>
 
-        <button
-          type="button"
-          id="rd-star-rating-btn"
-          aria-label="Rate and review this lecture"
-          class="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-full border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/70 text-xs font-semibold text-slate-900 dark:text-white hover:bg-slate-200/80 dark:hover:bg-slate-700/80 transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2547]/40 dark:focus-visible:ring-sky-400/50"
-        >
-          <svg class="w-4 h-4 shrink-0 text-amber-500" fill="${avgRating > 0 ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z"/></svg>
-          <span id="rd-star-rating-label" class="tabular-nums">${avgRating > 0 ? `${avgRating.toFixed(1)}` : 'Rate'}${reviewsCount > 0 ? ` (${reviewsCount})` : ''}</span>
-        </button>
+          <!-- 3. Save -->
+          <button
+            type="button"
+            id="rd-bookmark-btn"
+            aria-pressed="${isBookmarked ? 'true' : 'false'}"
+            aria-label="${isBookmarked ? 'Remove from saved' : 'Save content'}"
+            class="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-full border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2547]/40 dark:focus-visible:ring-sky-400/50 ${
+              isBookmarked
+                ? 'border-[#0F2547] dark:border-sky-400 bg-[#0F2547]/10 dark:bg-sky-400/15 text-[#0F2547] dark:text-sky-300'
+                : 'border-slate-200 dark:border-slate-700 bg-slate-100/90 dark:bg-slate-800/80 text-slate-900 dark:text-white hover:bg-slate-200/80 dark:hover:bg-slate-700/80'
+            }"
+          >
+            <svg class="w-4 h-4 shrink-0" fill="${isBookmarked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M17.593 3.322c1.1.128 1.907 1.077 1.907 2.185V21L12 17.25 4.5 21V5.507c0-1.108.806-2.057 1.907-2.185a48.507 48.507 0 0111.186 0z"/></svg>
+            <span id="rd-bookmark-label">${isBookmarked ? 'Saved' : 'Save'}</span>
+          </button>
+        </div>
 
+        <!-- 4. More Options (Outside overflow container so menu is never clipped; ONLY: Download, Rate Content, Report Content) -->
         <div class="relative shrink-0">
           <button
             type="button"
@@ -486,49 +523,61 @@ export async function renderContentDetailPage(
             aria-haspopup="menu"
             aria-expanded="false"
             aria-label="More options"
-            class="inline-flex items-center justify-center w-[38px] h-[38px] rounded-full border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/70 text-slate-900 dark:text-white hover:bg-slate-200/80 dark:hover:bg-slate-700/80 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2547]/40 dark:focus-visible:ring-sky-400/50"
+            class="inline-flex items-center justify-center w-[38px] h-[38px] rounded-full border border-slate-200 dark:border-slate-700 bg-slate-100/90 dark:bg-slate-800/80 text-slate-900 dark:text-white hover:bg-slate-200/80 dark:hover:bg-slate-700/80 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2547]/40 dark:focus-visible:ring-sky-400/50"
           >
             <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>
           </button>
           <div
             id="rd-more-menu"
             role="menu"
-            class="hidden absolute right-0 mt-2 w-48 rounded-xl bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-700 shadow-lg py-1.5 z-40"
+            class="hidden absolute right-0 mt-2 w-52 rounded-xl bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-700 shadow-lg py-1.5 z-40"
           >
-            <button
-              type="button"
-              id="rd-bookmark-btn"
-              role="menuitem"
-              class="w-full px-3.5 py-2.5 text-left text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
-            >
-              <svg class="w-4 h-4 shrink-0 ${isBookmarked ? 'text-[#0F2547] dark:text-sky-400' : 'text-slate-500'}" fill="${isBookmarked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M17.593 3.322c1.1.128 1.907 1.077 1.907 2.185V21L12 17.25 4.5 21V5.507c0-1.108.806-2.057 1.907-2.185a48.507 48.507 0 0111.186 0z"/></svg>
-              <span id="rd-bookmark-label">${isBookmarked ? 'Saved' : 'Save'}</span>
-            </button>
             ${
-              downloadableAsset
+              canDownloadNow
                 ? `<a
                     href="${esc(downloadableAsset.url)}"
+                    id="rd-download-item"
                     role="menuitem"
                     class="w-full px-3.5 py-2.5 text-left text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
                   >
-                    <svg class="w-4 h-4 shrink-0 text-slate-500" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3"/></svg>
-                    <span>${esc(downloadableAsset.label)}</span>
+                    <svg class="w-4 h-4 shrink-0 text-slate-500 dark:text-slate-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3"/></svg>
+                    <span>${esc(downloadLabel)}</span>
                   </a>`
-                : ''
+                : `<button
+                    type="button"
+                    id="rd-download-item"
+                    role="menuitem"
+                    disabled
+                    aria-disabled="true"
+                    class="w-full px-3.5 py-2.5 text-left text-xs font-medium text-slate-400 dark:text-slate-500 cursor-not-allowed flex items-center gap-2.5 opacity-60"
+                  >
+                    <svg class="w-4 h-4 shrink-0 text-slate-400 dark:text-slate-500" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3"/></svg>
+                    <span>${esc(allowDownload ? 'Download unavailable' : 'Download')}</span>
+                  </button>`
             }
+            <button
+              type="button"
+              id="rd-star-rating-btn"
+              role="menuitem"
+              class="w-full px-3.5 py-2.5 text-left text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
+            >
+              <svg class="w-4 h-4 shrink-0 text-amber-500" fill="${avgRating > 0 ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z"/></svg>
+              <span id="rd-star-rating-label">Rate Content${avgRating > 0 ? ` (${avgRating.toFixed(1)})` : ''}</span>
+            </button>
             <button
               type="button"
               id="rd-report-btn"
               role="menuitem"
               class="w-full px-3.5 py-2.5 text-left text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-950/30 dark:hover:text-red-300 flex items-center gap-2.5"
             >
-              <svg class="w-4 h-4 shrink-0 text-slate-500" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 3v1.5M3 21v-6m0 0l2.77-.693a9 9 0 016.208.682l.108.054a9 9 0 006.086.71l3.114-.732a48.524 48.524 0 01-.005-10.499l-3.11.732a9 9 0 01-6.085-.711l-.108-.054a9 9 0 00-6.208-.682L3 4.5M3 15V4.5"/></svg>
-              <span>Report</span>
+              <svg class="w-4 h-4 shrink-0 text-slate-500 dark:text-slate-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 3v1.5M3 21v-6m0 0l2.77-.693a9 9 0 016.208.682l.108.054a9 9 0 006.086.71l3.114-.732a48.524 48.524 0 01-.005-10.499l-3.11.732a9 9 0 01-6.085-.711l-.108-.054a9 9 0 00-6.208-.682L3 4.5M3 15V4.5"/></svg>
+              <span>Report Content</span>
             </button>
           </div>
         </div>
       </div>
     `;
+    };
 
     const buildCommentPreviewBodyHtml = () => {
       if (!allowComments) {
@@ -927,27 +976,11 @@ export async function renderContentDetailPage(
       container.innerHTML = `
         <div class="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-3 sm:py-5">
           <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-7 items-start">
-            <!-- Primary Free Video Watch Column (No breadcrumb above player) -->
-            <div class="lg:col-span-8 space-y-3.5 min-w-0">
+            <!-- Primary Free Video Watch Column (YouTube Mobile-First Layout, no resume banner) -->
+            <div class="lg:col-span-8 space-y-3 min-w-0">
               <!-- Video Player -->
               <section id="rd-video-section" class="space-y-2.5">
                 ${renderVideoPlayersHtml()}
-                ${
-                  store.user &&
-                  data.userState?.watchProgress &&
-                  !data.userState.watchProgress.completed &&
-                  Number(data.userState.watchProgress.lastPositionSeconds || 0) >= 8
-                    ? `<div id="rd-video-resume-banner" class="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg bg-slate-50 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800 text-xs">
-                        <span class="text-slate-700 dark:text-slate-300">
-                          Paused previously at <strong class="font-mono text-slate-900 dark:text-white">${esc(formatSecondsClock(data.userState.watchProgress.lastPositionSeconds))}</strong> (${Number(data.userState.watchProgress.progressPercent || 0)}% watched)
-                        </span>
-                        <div class="flex items-center gap-2">
-                          <button type="button" id="rd-resume-seek-btn" data-seek-sec="${Number(data.userState.watchProgress.lastPositionSeconds || 0)}" class="px-3 py-1 font-semibold rounded bg-[#0F2547] dark:bg-sky-500 text-white dark:text-slate-950">Resume</button>
-                          <button type="button" id="rd-restart-video-btn" class="px-2.5 py-1 font-medium rounded border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300">Start Over</button>
-                        </div>
-                      </div>`
-                    : ''
-                }
                 <div id="rd-video-complete-card" class="hidden rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 p-4 sm:p-5 space-y-4">
                   <div class="flex flex-wrap items-center justify-between gap-3">
                     <div>
@@ -963,10 +996,10 @@ export async function renderContentDetailPage(
                 </div>
               </section>
 
-              <!-- YouTube-style Title + Info Row + Creator & Action Bar -->
-              <header class="space-y-2.5">
+              <!-- YouTube-style Title + Info Row + Creator Row + Action Row -->
+              <header class="space-y-2.5 pt-0.5">
                 <div class="space-y-1">
-                  <h1 id="rd-video-title" class="text-lg sm:text-xl lg:text-[22px] font-bold tracking-[-0.015em] leading-[1.3] text-slate-900 dark:text-white line-clamp-2 break-words">
+                  <h1 id="rd-video-title" class="text-[18px] sm:text-xl lg:text-[22px] font-bold tracking-[-0.015em] leading-[1.3] text-slate-900 dark:text-white line-clamp-2 break-words">
                     ${esc(c.title)}
                   </h1>
                   <button type="button" id="rd-title-toggle-btn" class="hidden text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white">
@@ -975,7 +1008,7 @@ export async function renderContentDetailPage(
                 </div>
 
                 <!-- Compact Info Line: @username · views · date -->
-                <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-[13px] text-slate-600 dark:text-slate-400 tabular-nums">
+                <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs sm:text-[13px] text-slate-600 dark:text-slate-400 tabular-nums">
                   ${
                     creatorHandle
                       ? `<a href="/creator-profile/${creator.id}" class="font-medium text-slate-800 dark:text-slate-200 hover:underline">@${esc(creatorHandle)}</a><span aria-hidden="true">·</span>`
@@ -984,21 +1017,14 @@ export async function renderContentDetailPage(
                   <span class="font-medium text-slate-700 dark:text-slate-300"><span id="rd-view-count" data-content-id="${esc(c.id)}">${esc(formatEngagementCount(c.viewsCount))}</span> views</span>
                   <span aria-hidden="true">·</span>
                   <time title="${esc(pubDateFull)}">${esc(pubDateCompact)}</time>
-                  <span id="rd-watch-status-text" class="hidden sm:inline ml-auto text-[11px] font-medium text-emerald-700 dark:text-emerald-400">${
-                    data.userState?.watchProgress?.completed
-                      ? 'Completed'
-                      : Number(data.userState?.watchProgress?.progressPercent || 0) > 0
-                      ? `${data.userState.watchProgress.progressPercent}% watched`
-                      : ''
-                  }</span>
                 </div>
 
-                <!-- Creator Profile & Action Bar -->
-                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                <!-- Creator Profile Row -->
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-0.5">
                   <div class="flex items-center justify-between sm:justify-start gap-3 min-w-0">
                     <div class="flex items-center gap-2.5 min-w-0">
                       <a href="/creator-profile/${creator.id}" class="shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2547]/40 rounded-full" aria-label="View ${esc(creator.name)} profile">
-                        ${renderCreatorAvatarHtml('w-10 h-10 text-sm')}
+                        ${renderCreatorAvatarHtml('w-9 h-9 sm:w-10 sm:h-10 text-sm')}
                       </a>
                       <div class="min-w-0">
                         <a href="/creator-profile/${creator.id}" class="font-semibold text-sm sm:text-[15px] text-slate-900 dark:text-white hover:underline block truncate leading-tight">${esc(displayAuthorName)}</a>
@@ -1007,19 +1033,23 @@ export async function renderContentDetailPage(
                         </div>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      id="rd-follow-btn"
-                      class="rd-follow-btn min-h-[38px] px-4 py-1.5 text-xs font-semibold rounded-full border transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2547]/40 dark:focus-visible:ring-sky-400/50 ${
-                        isFollowing
-                          ? 'border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white hover:bg-slate-200 dark:hover:bg-slate-700'
-                          : 'bg-[#0F2547] border-[#0F2547] text-white dark:bg-sky-500 dark:border-sky-500 dark:text-slate-950 hover:bg-[#1B3B6F]'
-                      }"
-                    >
-                      ${isFollowing ? 'Following' : 'Follow'}
-                    </button>
+                    ${
+                      isSelfCreator
+                        ? ''
+                        : `<button
+                            type="button"
+                            id="rd-follow-btn"
+                            class="rd-follow-btn min-h-[36px] sm:min-h-[38px] px-4 py-1.5 text-xs font-semibold rounded-full border transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2547]/40 dark:focus-visible:ring-sky-400/50 ${
+                              isFollowing
+                                ? 'border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white hover:bg-slate-200 dark:hover:bg-slate-700'
+                                : 'bg-[#0F2547] border-[#0F2547] text-white dark:bg-sky-500 dark:border-sky-500 dark:text-slate-950 hover:bg-[#1B3B6F]'
+                            }"
+                          >
+                            ${isFollowing ? 'Following' : 'Follow'}
+                          </button>`
+                    }
                   </div>
-                  <div class="flex items-center sm:justify-end shrink-0">
+                  <div class="flex items-center sm:justify-end min-w-0">
                     ${renderWatchActionButtonsHtml()}
                   </div>
                 </div>
@@ -1028,16 +1058,25 @@ export async function renderContentDetailPage(
               <!-- Compact Expandable Description -->
               <section id="rd-video-desc-box" class="bg-slate-100/80 dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 sm:p-4 space-y-2">
                 <p id="rd-video-desc-preview" class="text-xs sm:text-sm text-slate-700 dark:text-slate-200 leading-relaxed line-clamp-2">${esc(c.shortDescription || '')}</p>
-                ${
-                  hasExpandableVideoDetails || (c.shortDescription && c.shortDescription.length > 140)
-                    ? `<div id="rd-video-desc-extra" class="hidden pt-3 mt-1 border-t border-slate-200 dark:border-slate-800 space-y-4">
-                        ${c.detailedDescriptionHtml ? `<div class="reading-prose text-sm">${c.detailedDescriptionHtml}</div>` : ''}
-                        ${processedBody ? `<div class="reading-prose text-sm">${processedBody}</div>` : ''}
-                        ${renderAttachmentsHtml()}
-                      </div>
-                      <button type="button" id="rd-desc-toggle-btn" aria-expanded="false" class="text-xs font-semibold text-slate-900 dark:text-white hover:underline">more</button>`
-                    : ''
-                }
+                <div id="rd-video-desc-extra" class="hidden pt-3 mt-1 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                  <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                    <span class="font-medium text-slate-700 dark:text-slate-200">${esc(formatEngagementCount(c.viewsCount))} views</span>
+                    <span aria-hidden="true">·</span>
+                    <span>Published ${esc(pubDateFull)}</span>
+                    ${c.categoryName ? `<span aria-hidden="true">·</span><span>${esc(c.categoryName)}</span>` : ''}
+                    ${c.subjectName ? `<span aria-hidden="true">·</span><span>${esc(c.subjectName)}</span>` : ''}
+                    ${c.contentType ? `<span aria-hidden="true">·</span><span>${esc(c.contentType)}</span>` : ''}
+                  </div>
+                  ${
+                    Array.isArray(c.tags) && c.tags.length > 0
+                      ? `<div class="flex flex-wrap gap-1.5">${c.tags.slice(0, 12).map((t) => `<span class="text-[11px] font-medium text-[#0F2547] dark:text-sky-300 bg-slate-200/70 dark:bg-slate-800 px-2 py-0.5 rounded">#${esc(t)}</span>`).join('')}</div>`
+                      : ''
+                  }
+                  ${c.detailedDescriptionHtml ? `<div class="reading-prose text-sm">${c.detailedDescriptionHtml}</div>` : ''}
+                  ${processedBody ? `<div class="reading-prose text-sm">${processedBody}</div>` : ''}
+                  ${renderAttachmentsHtml()}
+                </div>
+                <button type="button" id="rd-desc-toggle-btn" aria-expanded="false" class="text-xs font-semibold text-slate-900 dark:text-white hover:underline">more</button>
               </section>
 
               <!-- Compact Comment Preview Box (opens full drawer/panel) -->
@@ -1117,34 +1156,8 @@ export async function renderContentDetailPage(
                     <span>★ ${Number(c.avgRating || 0) > 0 ? Number(c.avgRating).toFixed(1) : 'Unrated'} (${c.reviewsCount})</span>
                   </div>
 
-                  <div class="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      id="rd-like-btn"
-                      data-content-id="${esc(c.id)}"
-                      data-liked="${isLiked ? '1' : '0'}"
-                      data-likes-count="${esc(likesCount)}"
-                      aria-pressed="${isLiked ? 'true' : 'false'}"
-                      aria-label="${isLiked ? 'Unlike' : 'Like'} ${esc(c.title)}"
-                      class="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                        isLiked
-                          ? 'border-slate-900 dark:border-white bg-slate-900/5 dark:bg-white/10 text-slate-900 dark:text-white'
-                          : 'border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                      }"
-                    >
-                      ${renderThumbsUpSvg(isLiked, 'w-4 h-4 shrink-0')}
-                      <span id="rd-like-count" class="tabular-nums">${esc(formatEngagementCount(likesCount))}</span>
-                    </button>
-                    <button type="button" id="rd-bookmark-btn" class="min-h-[40px] px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                      isBookmarked
-                        ? 'border-[#0F2547] text-[#0F2547] dark:border-sky-400 dark:text-sky-400'
-                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                    }">
-                      ${isBookmarked ? 'Bookmarked' : 'Bookmark'}
-                    </button>
-                    <button type="button" id="rd-report-btn" class="min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 whitespace-nowrap shrink-0">
-                      Report
-                    </button>
+                  <div class="w-full sm:w-auto min-w-0">
+                    ${renderWatchActionButtonsHtml()}
                   </div>
                 </div>
               </div>
@@ -1192,32 +1205,8 @@ export async function renderContentDetailPage(
                         ? `<section id="rd-video-section" class="bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-6 space-y-4">
                             <div class="flex flex-wrap items-center justify-between gap-2">
                               <h2 class="font-display text-xl font-semibold text-slate-900 dark:text-white">Video Lecture</h2>
-                              <span id="rd-watch-status-text" class="text-xs font-medium text-emerald-700 dark:text-emerald-400">${
-                                data.userState?.watchProgress?.completed
-                                  ? 'Completed'
-                                  : Number(data.userState?.watchProgress?.progressPercent || 0) > 0
-                                  ? `${data.userState.watchProgress.progressPercent}% watched`
-                                  : isPaidContent
-                                  ? 'Protected Stream'
-                                  : 'Ready to Watch'
-                              }</span>
+                              ${isPaidContent ? `<span class="text-xs font-medium text-amber-700 dark:text-amber-400">Protected Stream</span>` : ''}
                             </div>
-                            ${
-                              store.user &&
-                              data.userState?.watchProgress &&
-                              !data.userState.watchProgress.completed &&
-                              Number(data.userState.watchProgress.lastPositionSeconds || 0) >= 8
-                                ? `<div id="rd-video-resume-banner" class="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg bg-slate-50 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800 text-xs">
-                                    <span class="text-slate-700 dark:text-slate-300">
-                                      Paused previously at <strong class="font-mono text-slate-900 dark:text-white">${esc(formatSecondsClock(data.userState.watchProgress.lastPositionSeconds))}</strong> (${Number(data.userState.watchProgress.progressPercent || 0)}% watched)
-                                    </span>
-                                    <div class="flex items-center gap-2">
-                                      <button type="button" id="rd-resume-seek-btn" data-seek-sec="${Number(data.userState.watchProgress.lastPositionSeconds || 0)}" class="px-3 py-1 font-semibold rounded bg-[#0F2547] dark:bg-sky-500 text-white dark:text-slate-950">Resume</button>
-                                      <button type="button" id="rd-restart-video-btn" class="px-2.5 py-1 font-medium rounded border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300">Start Over</button>
-                                    </div>
-                                  </div>`
-                                : ''
-                            }
                             ${videoFiles
                               .map((vf, vIdx) => {
                                 if (vf.externalVideoUrl) {
@@ -1778,28 +1767,66 @@ export async function renderContentDetailPage(
     document.getElementById('sidebar-buy-btn')?.addEventListener('click', startCheckout);
     document.getElementById('mobile-buy-btn')?.addEventListener('click', startCheckout);
 
-    // Wire Like (YouTube-style Thumbs-Up toggle synced across all DOM cards)
-    document.getElementById('rd-like-btn')?.addEventListener('click', async () => {
+    // Wire mutually-exclusive Like / Dislike reaction with optimistic UI + rollback
+    const handleReactionClick = async (targetReaction) => {
       if (!store.user) {
-        showToast('Please sign in to like publications.', 'info');
+        showToast('Please sign in to react to publications.', 'info');
         window.location.hash = '#/login';
         return;
       }
-      const btn = document.getElementById('rd-like-btn');
-      if (!btn || btn.dataset.loading === '1') return;
-      btn.dataset.loading = '1';
+      const likeBtn = document.getElementById('rd-like-btn');
+      const dislikeBtn = document.getElementById('rd-dislike-btn');
+      if (likeBtn?.dataset.loading === '1' || dislikeBtn?.dataset.loading === '1') return;
+      if (likeBtn) likeBtn.dataset.loading = '1';
+      if (dislikeBtn) dislikeBtn.dataset.loading = '1';
+
+      const prevLiked = isLiked;
+      const prevDisliked = isDisliked;
+      const prevLikesCount = likesCount;
+      const prevReaction = prevLiked ? 'like' : prevDisliked ? 'dislike' : null;
+
+      // Optimistic state update
+      let nextReaction = null;
+      let nextLikesCount = prevLikesCount;
+      if (prevReaction === targetReaction) {
+        nextReaction = null;
+        if (targetReaction === 'like') nextLikesCount = Math.max(0, prevLikesCount - 1);
+      } else {
+        nextReaction = targetReaction;
+        if (targetReaction === 'like') nextLikesCount = prevLikesCount + 1;
+        else if (prevReaction === 'like') nextLikesCount = Math.max(0, prevLikesCount - 1);
+      }
+      isLiked = nextReaction === 'like';
+      isDisliked = nextReaction === 'dislike';
+      likesCount = nextLikesCount;
+      syncContentReactionStateInDom(c.id, nextReaction, nextLikesCount);
+
       try {
-        const res = await apiFetch(`/api/community/likes/${c.id}`, { method: 'POST' });
-        isLiked = Boolean(res.liked);
-        likesCount = Number(res.likesCount ?? Math.max(0, likesCount + (isLiked ? 1 : -1)));
-        syncContentLikeStateInDom(c.id, isLiked, likesCount);
+        const res = await apiFetch(`/api/community/reactions/${c.id}`, {
+          method: 'POST',
+          body: { reaction: targetReaction },
+        });
+        const serverReaction =
+          res.reaction === 'like' || res.reaction === 'dislike' ? res.reaction : null;
+        isLiked = serverReaction === 'like';
+        isDisliked = serverReaction === 'dislike';
+        likesCount = Math.max(0, Number(res.likesCount ?? nextLikesCount));
+        syncContentReactionStateInDom(c.id, serverReaction, likesCount);
         invalidateClientCache();
       } catch (err) {
-        showToast(err.message || 'Unable to update like.', 'error');
+        // Rollback on failure
+        isLiked = prevLiked;
+        isDisliked = prevDisliked;
+        likesCount = prevLikesCount;
+        syncContentReactionStateInDom(c.id, prevReaction, prevLikesCount);
+        showToast(err.message || 'Unable to update reaction.', 'error');
       } finally {
-        if (btn) delete btn.dataset.loading;
+        if (likeBtn) delete likeBtn.dataset.loading;
+        if (dislikeBtn) delete dislikeBtn.dataset.loading;
       }
-    });
+    };
+    document.getElementById('rd-like-btn')?.addEventListener('click', () => handleReactionClick('like'));
+    document.getElementById('rd-dislike-btn')?.addEventListener('click', () => handleReactionClick('dislike'));
 
     // Wire Bookmark / Save
     const closeMoreMenu = () => {
@@ -1822,7 +1849,7 @@ export async function renderContentDetailPage(
     document.getElementById('rd-bookmark-btn')?.addEventListener('click', async () => {
       closeMoreMenu();
       if (!store.user) {
-        showToast('Sign in to save bookmarks.', 'info');
+        showToast('Sign in to save content.', 'info');
         window.location.hash = '#/login';
         return;
       }
@@ -1832,17 +1859,23 @@ export async function renderContentDetailPage(
       try {
         const res = await apiFetch(`/api/community/bookmarks/${c.id}`, { method: 'POST' });
         isBookmarked = Boolean(res.bookmarked);
+        btn.setAttribute('aria-pressed', isBookmarked ? 'true' : 'false');
+        btn.setAttribute('aria-label', isBookmarked ? 'Remove from saved' : 'Save content');
+        btn.classList.toggle('border-[#0F2547]', isBookmarked);
+        btn.classList.toggle('dark:border-sky-400', isBookmarked);
+        btn.classList.toggle('bg-[#0F2547]/10', isBookmarked);
+        btn.classList.toggle('dark:bg-sky-400/15', isBookmarked);
+        btn.classList.toggle('text-[#0F2547]', isBookmarked);
+        btn.classList.toggle('dark:text-sky-300', isBookmarked);
+        btn.classList.toggle('border-slate-200', !isBookmarked);
+        btn.classList.toggle('dark:border-slate-700', !isBookmarked);
+        btn.classList.toggle('bg-slate-100/90', !isBookmarked);
+        btn.classList.toggle('dark:bg-slate-800/80', !isBookmarked);
         const lbl = document.getElementById('rd-bookmark-label');
-        if (lbl) {
-          lbl.textContent = isBookmarked ? 'Saved' : 'Save';
-        } else if (btn) {
-          btn.textContent = isBookmarked ? 'Bookmarked' : 'Bookmark';
-        }
+        if (lbl) lbl.textContent = isBookmarked ? 'Saved' : 'Save';
         const svg = btn.querySelector('svg');
-        if (svg) {
-          svg.setAttribute('fill', isBookmarked ? 'currentColor' : 'none');
-        }
-        showToast(isBookmarked ? 'Saved to bookmarks.' : 'Removed from bookmarks.', 'success');
+        if (svg) svg.setAttribute('fill', isBookmarked ? 'currentColor' : 'none');
+        showToast(isBookmarked ? 'Saved to your library.' : 'Removed from saved.', 'success');
       } catch (err) {
         showToast(err.message, 'error');
       } finally {
@@ -1850,29 +1883,71 @@ export async function renderContentDetailPage(
       }
     });
 
-    // Wire Share button (native Web Share API with Share Dialog + Copy Link fallback)
-    document.getElementById('rd-share-btn')?.addEventListener('click', async (e) => {
+    // Wire Share button -> Share Modal with Copy Link, WhatsApp, Telegram, and optional Native Share
+    document.getElementById('rd-share-btn')?.addEventListener('click', (e) => {
       const url = e.currentTarget?.dataset?.shareUrl || shareUrl;
-      if (navigator.share) {
-        try {
-          await navigator.share({ title: c.title, text: c.shortDescription || c.title, url });
-          return;
-        } catch (shareErr) {
-          if (shareErr?.name === 'AbortError') return;
-        }
-      }
+      const shareText = `${c.title} — ScholarPress`;
+      const whatsappHref = `https://wa.me/?text=${encodeURIComponent(`${shareText}\n${url}`)}`;
+      const telegramHref = `https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(shareText)}`;
+      const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
       openModal({
-        title: 'Share Lecture',
+        title: 'Share',
         bodyHtml: `
           <div class="space-y-4">
-            <p class="text-xs text-slate-600 dark:text-slate-300">Share this public ScholarPress lecture link:</p>
-            <div class="flex items-center gap-2">
-              <input id="sp-share-url-input" type="text" readonly value="${esc(url)}" class="flex-1 min-w-0 px-3 py-2 text-xs sm:text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-800 dark:text-slate-100" />
-              <button type="button" id="sp-share-copy-btn" class="px-4 py-2 text-xs font-semibold rounded-lg bg-[#0F2547] hover:bg-[#1B3B6F] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 whitespace-nowrap shrink-0">Copy Link</button>
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              <a
+                href="${esc(whatsappHref)}"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="flex flex-col items-center justify-center gap-1.5 p-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 transition-colors text-xs font-semibold text-slate-800 dark:text-slate-100"
+              >
+                <span class="w-9 h-9 rounded-full bg-emerald-600 text-white flex items-center justify-center">
+                  <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38a9.9 9.9 0 004.74 1.2h.01c5.46 0 9.91-4.45 9.91-9.91S17.5 2 12.04 2zm5.82 14.12c-.25.7-1.45 1.34-2 1.42-.51.07-1.15.11-1.86-.12-.43-.14-.98-.32-1.69-.63-2.98-1.29-4.92-4.29-5.07-4.49-.15-.2-1.21-1.61-1.21-3.07s.77-2.18 1.04-2.48c.27-.3.59-.37.79-.37h.57c.18 0 .43-.07.67.51.25.6.84 2.05.91 2.2.07.15.12.33.02.53-.1.2-.15.33-.3.5-.15.17-.31.38-.44.51-.15.15-.3.31-.13.61.17.3.76 1.25 1.63 2.02 1.12 1 2.06 1.31 2.36 1.46.3.15.47.12.64-.07.17-.2.74-.86.94-1.16.2-.3.4-.25.67-.15.27.1 1.74.82 2.04.97.3.15.5.22.57.34.07.12.07.72-.18 1.42z"/></svg>
+                </span>
+                <span>WhatsApp</span>
+              </a>
+              <a
+                href="${esc(telegramHref)}"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="flex flex-col items-center justify-center gap-1.5 p-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-sky-50 dark:hover:bg-sky-950/30 transition-colors text-xs font-semibold text-slate-800 dark:text-slate-100"
+              >
+                <span class="w-9 h-9 rounded-full bg-sky-500 text-white flex items-center justify-center">
+                  <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z"/></svg>
+                </span>
+                <span>Telegram</span>
+              </a>
+              ${
+                canNativeShare
+                  ? `<button
+                      type="button"
+                      id="sp-share-native-btn"
+                      class="col-span-2 sm:col-span-1 flex flex-col items-center justify-center gap-1.5 p-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-xs font-semibold text-slate-800 dark:text-slate-100"
+                    >
+                      <span class="w-9 h-9 rounded-full bg-[#0F2547] dark:bg-sky-600 text-white flex items-center justify-center">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M7.217 10.907a2.25 2.25 0 100 2.186m0-2.186c.18.324.283.696.283 1.093s-.103.77-.283 1.093m0-2.186l9.566-5.314m-9.566 7.5l9.566 5.314m0 0a2.25 2.25 0 103.935 2.186 2.25 2.25 0 00-3.935-2.186zm0-12.814a2.25 2.25 0 103.933-2.185 2.25 2.25 0 00-3.933 2.185z"/></svg>
+                      </span>
+                      <span>More</span>
+                    </button>`
+                  : ''
+              }
+            </div>
+            <div class="space-y-1.5">
+              <label for="sp-share-url-input" class="block text-xs font-medium text-slate-500 dark:text-slate-400">Copy link</label>
+              <div class="flex items-center gap-2">
+                <input id="sp-share-url-input" type="text" readonly value="${esc(url)}" class="flex-1 min-w-0 px-3 py-2 text-xs sm:text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-800 dark:text-slate-100" />
+                <button type="button" id="sp-share-copy-btn" class="px-4 py-2 text-xs font-semibold rounded-lg bg-[#0F2547] hover:bg-[#1B3B6F] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 whitespace-nowrap shrink-0">Copy</button>
+              </div>
             </div>
           </div>
         `,
-        onMount: () => {
+        onMount: (close) => {
+          document.getElementById('sp-share-native-btn')?.addEventListener('click', async () => {
+            try {
+              await navigator.share({ title: c.title, text: shareText, url });
+              close();
+            } catch {}
+          });
           document.getElementById('sp-share-copy-btn')?.addEventListener('click', async () => {
             const input = document.getElementById('sp-share-url-input');
             try {
@@ -1894,23 +1969,28 @@ export async function renderContentDetailPage(
       });
     });
 
-    // Wire Star Rating & Reviews modal (reuses existing POST /api/community/reviews/:id without reloading video)
+    // Wire Star Rating & Reviews modal (moved inside More menu; optional written review)
     const updateStarRatingButton = () => {
       const lbl = document.getElementById('rd-star-rating-label');
       if (lbl) {
-        lbl.textContent = `${avgRating > 0 ? avgRating.toFixed(1) : 'Rate'}${reviewsCount > 0 ? ` (${reviewsCount})` : ''}`;
+        lbl.textContent = `Rate Content${avgRating > 0 ? ` (${avgRating.toFixed(1)})` : ''}`;
       }
       const svg = document.getElementById('rd-star-rating-btn')?.querySelector('svg');
       if (svg) svg.setAttribute('fill', avgRating > 0 ? 'currentColor' : 'none');
     };
 
     document.getElementById('rd-star-rating-btn')?.addEventListener('click', () => {
+      closeMoreMenu();
       const myReview = store.user
         ? reviewsList.find((r) => Number(r.userId) === Number(store.user.id)) || null
         : null;
       const initialRating = Number(myReview?.rating || 5);
+      const existingCustomBody =
+        myReview?.body && !/^Rated [1-5] out of 5 stars\.$/i.test(String(myReview.body).trim())
+          ? myReview.body
+          : '';
       openModal({
-        title: 'Ratings & Reviews',
+        title: 'Rate Content',
         widthClass: 'max-w-xl',
         bodyHtml: `
           <div class="space-y-5">
@@ -1923,11 +2003,11 @@ export async function renderContentDetailPage(
             </div>
             ${
               !allowReviews
-                ? `<p class="text-xs text-slate-500">Reviews have been disabled by the creator for this lecture.</p>`
+                ? `<p class="text-xs text-slate-500">Ratings have been disabled by the creator for this content.</p>`
                 : c.canReview
                 ? `<form id="rd-modal-review-form" class="space-y-3" novalidate>
                     <div class="flex items-center justify-between gap-2">
-                      <span class="text-xs font-semibold text-slate-800 dark:text-slate-200">${myReview ? 'Update your rating' : 'Rate this lecture'}</span>
+                      <span class="text-xs font-semibold text-slate-800 dark:text-slate-200">${myReview ? 'Update your rating' : 'Select a rating (1–5 stars)'}</span>
                       <div class="flex items-center gap-1" id="rd-modal-star-picker">
                         ${[1, 2, 3, 4, 5]
                           .map(
@@ -1938,11 +2018,11 @@ export async function renderContentDetailPage(
                       </div>
                     </div>
                     <input type="hidden" name="rating" id="rd-modal-rating-input" value="${initialRating}" />
-                    <input name="title" maxlength="160" value="${esc(myReview?.title || '')}" placeholder="Headline (optional)" class="w-full px-3.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
-                    <textarea name="body" rows="3" maxlength="2000" required placeholder="Share what was helpful about this lecture..." class="w-full px-3.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]">${esc(myReview?.body || '')}</textarea>
+                    <input name="title" maxlength="120" value="${esc(myReview?.title || '')}" placeholder="Headline (optional)" class="w-full px-3.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
+                    <textarea name="body" rows="3" maxlength="2000" placeholder="Optional written review (leave blank for a star-only rating, or write at least 6 characters)" class="w-full px-3.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]">${esc(existingCustomBody)}</textarea>
                     <div id="rd-modal-review-err" class="hidden text-xs text-red-600 dark:text-red-400"></div>
                     <button type="submit" id="rd-modal-review-submit" class="px-4 py-2 text-xs font-semibold rounded-lg bg-[#0F2547] hover:bg-[#1B3B6F] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 disabled:opacity-60">
-                      ${myReview ? 'Update Rating & Review' : 'Submit Rating & Review'}
+                      ${myReview ? 'Update Rating' : 'Submit Rating'}
                     </button>
                   </form>`
                 : !store.user
@@ -1995,9 +2075,9 @@ export async function renderContentDetailPage(
             const rating = Number(fd.get('rating') || 5);
             const title = String(fd.get('title') || '').trim();
             const body = String(fd.get('body') || '').trim();
-            if (body.length < 2) {
+            if (body.length > 0 && body.length < 6) {
               if (errEl) {
-                errEl.textContent = 'Please write a brief review (at least 2 characters).';
+                errEl.textContent = 'Write at least 6 characters, or leave blank for a star-only rating.';
                 errEl.classList.remove('hidden');
               }
               return;
@@ -2150,57 +2230,74 @@ export async function renderContentDetailPage(
       });
     });
 
-    // Wire Report / Copyright Modal
+    // Wire Report Content Modal (6 reasons + optional description + privacy-safe submission)
     document.getElementById('rd-report-btn')?.addEventListener('click', () => {
       closeMoreMenu();
       if (!store.user) {
-        showToast('Please sign in to submit a report or copyright complaint.', 'info');
+        showToast('Please sign in to report content.', 'info');
         window.location.hash = '#/login';
         return;
       }
       openModal({
-        title: 'Report Content or Copyright Infringement',
+        title: 'Report Content',
         bodyHtml: `
           <form id="report-modal-form" class="space-y-4">
             <div>
-              <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Report Category</label>
-              <select name="reportType" class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]">
-                <option value="copyright">Copyright / Plagiarism Takedown</option>
-                <option value="inappropriate">Inappropriate or Harmful Content</option>
-                <option value="spam">Misleading / Spam Resource</option>
-                <option value="other">Other Policy Violation</option>
+              <label for="rd-report-type" class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Reason</label>
+              <select id="rd-report-type" name="reportType" class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]">
+                <option value="inappropriate">Inappropriate content</option>
+                <option value="misleading">Misleading information</option>
+                <option value="copyright">Copyright concern</option>
+                <option value="spam">Spam</option>
+                <option value="harassment">Harassment or abusive content</option>
+                <option value="other">Other</option>
               </select>
             </div>
             <div>
-              <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Reason Summary</label>
-              <input name="reason" required placeholder="Brief summary of the issue" class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
+              <label for="rd-report-summary" class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Short summary (optional)</label>
+              <input id="rd-report-summary" name="reason" maxlength="300" placeholder="Brief summary of the issue" class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
             </div>
             <div>
-              <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Detailed Explanation</label>
-              <textarea name="details" rows="3" class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]"></textarea>
+              <label for="rd-report-details" class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Additional details (optional)</label>
+              <textarea id="rd-report-details" name="details" rows="3" maxlength="2000" placeholder="Share any helpful context for our moderation team" class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]"></textarea>
             </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Proof of Original Ownership (optional, for copyright claims)</label>
-              <input name="copyrightProof" placeholder="URL, ISBN, publication reference, or registration ID" class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
+            <div id="rd-report-proof-wrap" class="hidden">
+              <label for="rd-report-proof" class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Proof of ownership (optional)</label>
+              <input id="rd-report-proof" name="copyrightProof" maxlength="500" placeholder="URL, ISBN, publication reference, or registration ID" class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120]" />
             </div>
             <div class="flex justify-end gap-2 pt-2">
-              <button type="submit" class="px-4 py-2 text-xs font-semibold rounded-lg bg-red-700 hover:bg-red-800 text-white">Submit Report</button>
+              <button type="submit" id="rd-report-submit-btn" class="px-4 py-2 text-xs font-semibold rounded-lg bg-red-700 hover:bg-red-800 text-white disabled:opacity-60">Submit Report</button>
             </div>
           </form>
         `,
         onMount: (close) => {
+          const typeSel = document.getElementById('rd-report-type');
+          const proofWrap = document.getElementById('rd-report-proof-wrap');
+          typeSel?.addEventListener('change', () => {
+            proofWrap?.classList.toggle('hidden', typeSel.value !== 'copyright');
+          });
           document.getElementById('report-modal-form')?.addEventListener('submit', async (e) => {
             e.preventDefault();
+            const submitBtn = document.getElementById('rd-report-submit-btn');
+            if (submitBtn?.disabled) return;
+            if (submitBtn) {
+              submitBtn.disabled = true;
+              submitBtn.textContent = 'Submitting…';
+            }
             const fd = new FormData(e.target);
             try {
               const res = await apiFetch(`/api/community/reports/${c.id}`, {
                 method: 'POST',
                 body: Object.fromEntries(fd.entries()),
               });
-              showToast(res.message, 'success');
+              showToast(res.message || 'Your report has been submitted.', 'success');
               close();
             } catch (err) {
-              showToast(err.message, 'error');
+              showToast(err.message || 'Unable to submit report.', 'error');
+              if (submitBtn) {
+                submitBtn.disabled = false;
+                submitBtn.textContent = 'Submit Report';
+              }
             }
           });
         },
@@ -2545,8 +2642,8 @@ export async function renderContentDetailPage(
       }
     });
 
-    // Shared active playback flag for 5-minute active view counting + video progress tracking
-    const playbackState = { isVideoPlaying: false };
+    // Shared active playback flag for 3-second qualified view counting + backend video progress tracking
+    const playbackState = { isVideoPlaying: false, videoStarted: false };
     if (c.hasAccess && videoFiles.length > 0) {
       activeVideoProgressCleanup = attachVideoWatchTracking({
         contentId: c.id,
@@ -2554,6 +2651,7 @@ export async function renderContentDetailPage(
         isLoggedIn: Boolean(store.user),
         onPlaybackChange: (playing) => {
           playbackState.isVideoPlaying = Boolean(playing);
+          if (playing) playbackState.videoStarted = true;
         },
       });
     }
@@ -2561,6 +2659,7 @@ export async function renderContentDetailPage(
       contentId: c.id,
       src: prevUrl,
       playbackState,
+      isVideoContent: videoFiles.length > 0,
     });
     loadReaderRecommendations(c.id, data.related || [], {
       signal: readerController.signal,
@@ -2683,15 +2782,12 @@ function attachVideoWatchTracking({ contentId, savedProgress, isLoggedIn, onPlay
   let ytPlayer = null;
   let ytPollTimer = null;
 
-  const statusTextEl = document.getElementById('rd-watch-status-text');
   const completeCard = document.getElementById('rd-video-complete-card');
-  const resumeBanner = document.getElementById('rd-video-resume-banner');
 
   const showCompletePanel = () => {
     if (completionShown) return;
     completionShown = true;
     if (completeCard) completeCard.classList.remove('hidden');
-    if (statusTextEl) statusTextEl.textContent = 'Completed';
   };
 
   const sendProgress = async ({ position, duration, completedEvent = false, force = false } = {}) => {
@@ -2703,9 +2799,6 @@ function attachVideoWatchTracking({ contentId, savedProgress, isLoggedIn, onPlay
     if (pos > maxWatched) maxWatched = pos;
 
     const pct = dur > 0 ? Math.min(100, Math.round((pos / dur) * 100)) : 0;
-    if (statusTextEl && (pos > 0 || completedEvent)) {
-      statusTextEl.textContent = completedEvent || pct >= 90 ? 'Completed' : `${pct}% watched`;
-    }
 
     if (completedEvent || (dur > 0 && pct >= 90 && maxWatched >= 5)) {
       showCompletePanel();
@@ -2919,6 +3012,7 @@ function attachVideoWatchTracking({ contentId, savedProgress, isLoggedIn, onPlay
     iframe.allowFullscreen = true;
 
     containerEl.replaceChildren(iframe);
+    onPlaybackChange?.(true);
     if (idx === '0' && videoId) {
       initYouTubeTracking(iframe);
     }
@@ -2934,11 +3028,16 @@ function attachVideoWatchTracking({ contentId, savedProgress, isLoggedIn, onPlay
   const existingYtIframe = document.querySelector('iframe[id^="sp-yt-player-"][data-yt-video-id]');
   if (existingYtIframe) {
     initYouTubeTracking(existingYtIframe);
+  } else {
+    const genericVideoIframe = document.querySelector('iframe[id^="sp-yt-player-"]');
+    if (genericVideoIframe) {
+      genericVideoIframe.addEventListener('load', () => onPlaybackChange?.(true), { once: true });
+      onPlaybackChange?.(true);
+    }
   }
 
   const seekAndPlay = (seconds) => {
     const target = Math.max(0, Number(seconds || 0));
-    if (resumeBanner) resumeBanner.classList.add('hidden');
     if (completeCard && target === 0) {
       completeCard.classList.add('hidden');
       completionShown = false;
@@ -2966,10 +3065,6 @@ function attachVideoWatchTracking({ contentId, savedProgress, isLoggedIn, onPlay
     }
   };
 
-  document.getElementById('rd-resume-seek-btn')?.addEventListener('click', (e) => {
-    seekAndPlay(Number(e.currentTarget.dataset.seekSec || 0));
-  });
-  document.getElementById('rd-restart-video-btn')?.addEventListener('click', () => seekAndPlay(0));
   document.getElementById('rd-replay-video-btn')?.addEventListener('click', () => seekAndPlay(0));
 
   const onVisChange = () => {
@@ -3177,12 +3272,17 @@ function storeVisitTokenAcrossOpenSite(visitToken) {
   } catch {}
 }
 
-function attachActiveViewCounter({ contentId, src = '', playbackState = { isVideoPlaying: false } }) {
+function attachActiveViewCounter({
+  contentId,
+  src = '',
+  playbackState = { isVideoPlaying: false, videoStarted: false },
+  isVideoContent = false,
+}) {
   let cleanedUp = false;
   let sessionId = null;
   let sessionToken = null;
   let alreadyCounted = false;
-  let thresholdSeconds = 300;
+  let thresholdSeconds = 3;
   let serverConfirmedActive = 0;
   let pendingActiveMs = 0;
   let lastTickMs = Date.now();
@@ -3327,7 +3427,9 @@ function attachActiveViewCounter({ contentId, src = '', playbackState = { isVide
         lastTickMs = now;
 
         const isVisible = document.visibilityState === 'visible';
-        const isUserActive = playbackState.isVideoPlaying || now - lastActivityAt <= ACTIVE_GRACE_MS;
+        const isUserActive = isVideoContent
+          ? Boolean(playbackState.isVideoPlaying)
+          : playbackState.isVideoPlaying || now - lastActivityAt <= ACTIVE_GRACE_MS;
 
         if (isVisible && isUserActive) {
           pendingActiveMs += elapsedMs;

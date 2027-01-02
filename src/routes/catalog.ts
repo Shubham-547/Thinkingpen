@@ -21,6 +21,7 @@ import {
 import {
   attachUserLikeStateMongo,
   getContentSocialStateMongo,
+  getUserContentReactionMongo,
   isMongoCommunityUnavailableError,
   isUserFollowingCreatorMongo,
   listContentCommentsMongo,
@@ -73,8 +74,45 @@ import {
 import { optionalAuth, type AuthRequest } from '../middleware/auth.ts';
 
 const router = Router();
-const VIEW_THRESHOLD_SECONDS = 300;
+const VIEW_THRESHOLD_SECONDS = 3;
 const VISIT_COOKIE_NAME = 'sp_visit';
+
+const viewRateBuckets = new Map<string, number[]>();
+const VIEW_RATE_WINDOW_MS = 60_000;
+const VIEW_START_MAX_PER_WINDOW = 60;
+const VIEW_PING_MAX_PER_WINDOW = 120;
+
+const BOT_UA_RE = /bot|crawler|spider|slurp|headlesschrome|lighthouse|pingdom|uptimerobot|curl\/|wget\/|python-requests/i;
+
+function isLikelyPrefetchOrBot(req: import('express').Request): boolean {
+  const purpose = String(req.headers.purpose || req.headers['x-purpose'] || '').toLowerCase();
+  const secPurpose = String(req.headers['sec-purpose'] || req.headers['sec-moz'] || '').toLowerCase();
+  if (purpose.includes('prefetch') || purpose.includes('preview') || secPurpose.includes('prefetch')) {
+    return true;
+  }
+  const ua = String(req.headers['user-agent'] || '');
+  if (ua && BOT_UA_RE.test(ua)) return true;
+  return false;
+}
+
+function checkViewRateLimit(key: string, maxRequests: number): boolean {
+  const now = Date.now();
+  const existing = (viewRateBuckets.get(key) || []).filter((ts) => now - ts < VIEW_RATE_WINDOW_MS);
+  if (existing.length >= maxRequests) {
+    viewRateBuckets.set(key, existing);
+    return false;
+  }
+  existing.push(now);
+  viewRateBuckets.set(key, existing);
+  if (viewRateBuckets.size > 5000) {
+    for (const [k, list] of viewRateBuckets.entries()) {
+      if (!list.length || now - list[list.length - 1] >= VIEW_RATE_WINDOW_MS) {
+        viewRateBuckets.delete(k);
+      }
+    }
+  }
+  return true;
+}
 
 function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
@@ -522,7 +560,7 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
     );
 
     const userStart = performance.now();
-    const [creatorUsername, hasPurchased, commentRows, reviewRows, socialState, watchProgressDoc, relatedMapped] =
+    const [creatorUsername, hasPurchased, commentRows, reviewRows, socialState, userReaction, watchProgressDoc, relatedMapped] =
       isAuthenticated
         ? await Promise.all([
             creatorHandlePromise,
@@ -532,6 +570,7 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
             listContentCommentsMongo(item.id, { limit: 200 }),
             listContentReviewsMongo(item.id, { limit: 100 }),
             getContentSocialStateMongo(req.user!.id, item.id, item.creatorId),
+            getUserContentReactionMongo(req.user!.id, item.id),
             getWatchProgressMongo(req.user!.id, item.id),
             attachUserLikeStateMongo(baseRelated, req.user!.id),
           ])
@@ -541,6 +580,7 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
             Promise.resolve([] as Awaited<ReturnType<typeof listContentCommentsMongo>>),
             Promise.resolve([] as Awaited<ReturnType<typeof listContentReviewsMongo>>),
             Promise.resolve({ isBookmarked: false, isLiked: false, isFollowingCreator: false }),
+            Promise.resolve(null as 'like' | 'dislike' | null),
             Promise.resolve(null),
             Promise.resolve(baseRelated.map((r) => ({ ...r, isLiked: false }))),
           ]);
@@ -667,7 +707,9 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
       related: relatedMapped,
       userState: {
         isBookmarked: socialState.isBookmarked,
-        isLiked: socialState.isLiked,
+        isLiked: userReaction === 'like' || (!userReaction && socialState.isLiked),
+        isDisliked: userReaction === 'dislike',
+        reaction: userReaction,
         isFollowingCreator: socialState.isFollowingCreator,
         watchProgress,
       },
@@ -704,12 +746,29 @@ router.get('/contents/:slugOrId', optionalAuth, async (req: AuthRequest, res) =>
   }
 });
 
-// POST /api/catalog/views/start (Begin a server-tracked active viewing session; 5 minutes required to count)
+// POST /api/catalog/views/start (Begin a server-tracked qualified viewing session; ~3s active engagement required)
 router.post('/views/start', optionalAuth, async (req: AuthRequest, res) => {
   try {
+    if (isLikelyPrefetchOrBot(req)) {
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({
+        sessionId: null,
+        sessionToken: null,
+        activeSeconds: 0,
+        alreadyCountedInVisit: true,
+        skipped: true,
+        thresholdSeconds: VIEW_THRESHOLD_SECONDS,
+      });
+    }
+
     const contentId = Number(req.body?.contentId);
     if (!Number.isInteger(contentId) || contentId <= 0) {
       return res.status(400).json({ error: 'Valid contentId is required.' });
+    }
+
+    const rateKey = `start:${req.user?.id ? `u:${req.user.id}` : req.ip || 'anon'}`;
+    if (!checkViewRateLimit(rateKey, VIEW_START_MAX_PER_WINDOW)) {
+      return res.status(429).json({ error: 'Too many view session requests.' });
     }
 
     const cookies = parseCookieHeader(req.headers.cookie);
@@ -775,13 +834,18 @@ router.post('/views/start', optionalAuth, async (req: AuthRequest, res) => {
   }
 });
 
-// POST /api/catalog/views/ping (Server-validated active engagement ping; counts view ONLY once >= 300s active & wall-clock)
+// POST /api/catalog/views/ping (Server-validated active engagement ping; counts view ONLY once >= threshold active & wall-clock)
 router.post('/views/ping', optionalAuth, async (req: AuthRequest, res) => {
   try {
     const sessionId = Number(req.body?.sessionId);
     const rawSessionToken = typeof req.body?.sessionToken === 'string' ? req.body.sessionToken.trim() : '';
     if (!Number.isInteger(sessionId) || sessionId <= 0 || rawSessionToken.length < 16) {
       return res.status(400).json({ error: 'Invalid view session parameters.' });
+    }
+
+    const rateKey = `ping:${req.user?.id ? `u:${req.user.id}` : req.ip || 'anon'}`;
+    if (!checkViewRateLimit(rateKey, VIEW_PING_MAX_PER_WINDOW)) {
+      return res.status(429).json({ error: 'Too many view ping requests.' });
     }
 
     const isVisible = req.body?.isVisible === true;
