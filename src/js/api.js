@@ -630,14 +630,14 @@ export function renderThumbsUpSvg(liked = false, cls = 'w-4 h-4 shrink-0') {
   if (liked) {
     return `<svg class="${esc(cls)}" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 20h2c.55 0 1-.45 1-1v-9c0-.55-.45-1-1-1H2v11zm19.83-7.12c.11-.25.17-.52.17-.8V11c0-1.1-.9-2-2-2h-5.5l.92-4.65c.05-.22.02-.46-.08-.66a4.8 4.8 0 00-.88-1.22L14 2 7.59 8.41C7.21 8.79 7 9.3 7 9.83v7.84C7 18.95 8.05 20 9.34 20h8.11c.7 0 1.36-.37 1.72-.97l2.66-6.15z"/></svg>`;
   }
-  return `<svg class="${esc(cls)}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10v10M4 10H2.8A.8.8 0 002 10.8v8.4a.8.8 0 00.8.8H7V10zm0 0l4.38-6.44a1.5 1.5 0 012.71.97L13.5 9H19.2a2 2 0 011.96 2.38l-1.35 7A2 2 0 0117.85 20H7"/></svg>`;
+  return `<svg class="${esc(cls)}" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10v10M4 10H2.8A.8.8 0 002 10.8v8.4a.8.8 0 00.8.8H7V10zm0 0l4.38-6.44a1.5 1.5 0 012.71.97L13.5 9H19.2a2 2 0 011.96 2.38l-1.35 7A2 2 0 0117.85 20H7"/></svg>`;
 }
 
 export function renderThumbsDownSvg(disliked = false, cls = 'w-4 h-4 shrink-0') {
   if (disliked) {
     return `<svg class="${esc(cls)}" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3H6c-.83 0-1.54.5-1.84 1.22l-3.02 7.05c-.09.23-.14.47-.14.73v2c0 1.1.9 2 2 2h6.31l-.95 4.57-.03.32c0 .41.17.79.44 1.06L9.83 23l6.59-6.59c.36-.36.58-.86.58-1.41V5c0-1.1-.9-2-2-2zm4 0v12h4V3h-4z"/></svg>`;
   }
-  return `<svg class="${esc(cls)}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 14V4m3 10h1.2a.8.8 0 00.8-.8V4.8a.8.8 0 00-.8-.8H17v10zm0 0l-4.38 6.44a1.5 1.5 0 01-2.71-.97L10.5 15H4.8a2 2 0 01-1.96-2.38l1.35-7A2 2 0 016.15 4H17"/></svg>`;
+  return `<svg class="${esc(cls)}" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 14V4m3 10h1.2a.8.8 0 00.8-.8V4.8a.8.8 0 00-.8-.8H17v10zm0 0l-4.38 6.44a1.5 1.5 0 01-2.71-.97L10.5 15H4.8a2 2 0 01-1.96-2.38l1.35-7A2 2 0 016.15 4H17"/></svg>`;
 }
 
 export function renderEyeSvg(cls = 'w-4 h-4 shrink-0') {
@@ -667,12 +667,12 @@ export function syncContentLikeStateInDom(contentId, liked, likesCount) {
     rdBtn.dataset.likesCount = String(Math.max(0, Number(likesCount || 0)));
     rdBtn.setAttribute('aria-pressed', liked ? 'true' : 'false');
     if (rdBtn.dataset.pillStyle === '1') {
-      rdBtn.classList.toggle('text-[#0F2547]', liked);
-      rdBtn.classList.toggle('dark:text-sky-300', liked);
-      rdBtn.classList.toggle('bg-[#0F2547]/10', liked);
-      rdBtn.classList.toggle('dark:bg-sky-400/15', liked);
-      rdBtn.classList.toggle('text-slate-800', !liked);
-      rdBtn.classList.toggle('dark:text-slate-100', !liked);
+      rdBtn.classList.toggle('bg-black/10', liked);
+      rdBtn.classList.toggle('dark:bg-white/[0.16]', liked);
+      rdBtn.classList.toggle('hover:bg-black/[0.06]', !liked);
+      rdBtn.classList.toggle('dark:hover:bg-white/[0.08]', !liked);
+      rdBtn.classList.remove('text-[#0F2547]', 'dark:text-sky-300', 'bg-[#0F2547]/10', 'dark:bg-sky-400/15', 'text-slate-800', 'dark:text-slate-100');
+      rdBtn.classList.add('text-[#0F0F0F]', 'dark:text-white');
     } else {
       rdBtn.className = `inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
         liked
@@ -682,7 +682,7 @@ export function syncContentLikeStateInDom(contentId, liked, likesCount) {
     }
     const rdSvg = rdBtn.querySelector('svg');
     if (rdSvg) {
-      const svgCls = rdSvg.getAttribute('class') || 'w-4 h-4 shrink-0';
+      const svgCls = rdSvg.getAttribute('class') || 'w-[17px] h-[17px] shrink-0';
       rdSvg.outerHTML = renderThumbsUpSvg(liked, svgCls);
     }
     const rdCount = document.getElementById('rd-like-count');
@@ -698,15 +698,15 @@ export function syncContentReactionStateInDom(contentId, reaction, likesCount) {
   if (rdDislikeBtn && Number(rdDislikeBtn.dataset.contentId) === Number(contentId)) {
     rdDislikeBtn.dataset.disliked = isDisliked ? '1' : '0';
     rdDislikeBtn.setAttribute('aria-pressed', isDisliked ? 'true' : 'false');
-    rdDislikeBtn.classList.toggle('text-[#0F2547]', isDisliked);
-    rdDislikeBtn.classList.toggle('dark:text-sky-300', isDisliked);
-    rdDislikeBtn.classList.toggle('bg-[#0F2547]/10', isDisliked);
-    rdDislikeBtn.classList.toggle('dark:bg-sky-400/15', isDisliked);
-    rdDislikeBtn.classList.toggle('text-slate-700', !isDisliked);
-    rdDislikeBtn.classList.toggle('dark:text-slate-200', !isDisliked);
+    rdDislikeBtn.classList.toggle('bg-black/10', isDisliked);
+    rdDislikeBtn.classList.toggle('dark:bg-white/[0.16]', isDisliked);
+    rdDislikeBtn.classList.toggle('hover:bg-black/[0.06]', !isDisliked);
+    rdDislikeBtn.classList.toggle('dark:hover:bg-white/[0.08]', !isDisliked);
+    rdDislikeBtn.classList.remove('text-[#0F2547]', 'dark:text-sky-300', 'bg-[#0F2547]/10', 'dark:bg-sky-400/15', 'text-slate-700', 'dark:text-slate-200');
+    rdDislikeBtn.classList.add('text-[#0F0F0F]', 'dark:text-white');
     const svg = rdDislikeBtn.querySelector('svg');
     if (svg) {
-      const svgCls = svg.getAttribute('class') || 'w-4 h-4 shrink-0';
+      const svgCls = svg.getAttribute('class') || 'w-[17px] h-[17px] shrink-0';
       svg.outerHTML = renderThumbsDownSvg(isDisliked, svgCls);
     }
   }

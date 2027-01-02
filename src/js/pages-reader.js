@@ -442,45 +442,49 @@ export async function renderContentDetailPage(
         })
         .join('');
 
-    const renderUnifiedCreatorActionRowHtml = () => {
+    const renderCreatorAndEngagementRowsHtml = () => {
       const canDownloadNow = Boolean(allowDownload && downloadableAsset);
       const downloadLabel = downloadableAsset?.label || (allowDownload ? 'Download unavailable' : 'Download disabled');
+      const pillBase =
+        "border-0 bg-[#F2F2F2] hover:bg-[#E5E5E5] active:bg-[#DCDCDC] dark:bg-[#212124] dark:hover:bg-[#2E2E32] dark:active:bg-[#38383C] text-[#0F0F0F] dark:text-white transition-colors font-['Roboto','Inter',system-ui,-apple-system,sans-serif] text-[13px] font-medium leading-none tracking-[-0.005em] whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2547]/40 dark:focus-visible:ring-white/40";
       return `
-      <div id="rd-unified-creator-action-row" class="relative flex items-center gap-1.5 sm:gap-2 max-w-full min-w-0 pt-0.5" role="group" aria-label="Creator and content actions">
-        <!-- Single Unified Horizontal Row: [Creator Avatar + Name + Followers + Follow] [Like | Dislike] [Share] [Save] -->
-        <div class="flex items-center flex-nowrap gap-2 sm:gap-2.5 overflow-x-auto no-scrollbar touch-scroll-x flex-1 min-w-0 py-0.5">
-          <!-- LEFT: Creator Profile + Follow -->
-          <div class="flex items-center gap-2 shrink-0 min-w-0">
-            <a href="/creator-profile/${creator.id}" class="shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2547]/40 rounded-full" aria-label="View ${esc(creator.name)} profile">
-              ${renderCreatorAvatarHtml('w-8 h-8 sm:w-9 sm:h-9 text-xs sm:text-sm')}
+      <div id="rd-creator-engagement-stack" class="space-y-[10px] w-full max-w-full min-w-0 font-['Roboto','Inter',system-ui,-apple-system,sans-serif]">
+        <!-- Row 1: Creator Profile Row (Avatar, Name + Follower count, crisp pill Follow button) -->
+        <div id="rd-creator-profile-row" class="flex items-center justify-between gap-3 w-full min-w-0">
+          <div class="flex items-center gap-[11px] min-w-0">
+            <a href="/creator-profile/${creator.id}" class="shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2547]/40 dark:focus-visible:ring-white/40 rounded-full" aria-label="View ${esc(creator.name)} profile">
+              ${renderCreatorAvatarHtml('w-[36px] h-[36px] text-[13px]')}
             </a>
-            <div class="min-w-0 leading-[1.15]">
-              <a href="/creator-profile/${creator.id}" class="font-semibold text-[13px] sm:text-sm text-slate-900 dark:text-white hover:underline block truncate max-w-[104px] sm:max-w-[160px] leading-tight">${esc(displayAuthorName)}</a>
-              <div id="rd-creator-follower-meta" class="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+            <div class="min-w-0">
+              <a href="/creator-profile/${creator.id}" class="font-semibold text-[14px] leading-[1.25] tracking-[-0.01em] text-[#0F0F0F] dark:text-[#F1F1F1] hover:underline block truncate">${esc(displayAuthorName)}</a>
+              <div id="rd-creator-follower-meta" class="text-[12px] font-normal leading-[1.25] text-[#606060] dark:text-[#AAAAAA] tabular-nums whitespace-nowrap">
                 <span id="rd-creator-follower-count">${esc(formatEngagementCount(followerCount))}</span> ${followerCount === 1 ? 'follower' : 'followers'}
               </div>
             </div>
-            ${
-              isSelfCreator
-                ? ''
-                : `<button
-                    type="button"
-                    id="rd-follow-btn"
-                    class="rd-follow-btn h-8 sm:h-9 px-3 sm:px-3.5 text-xs font-semibold rounded-full border transition-colors whitespace-nowrap shrink-0 ml-0.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2547]/40 dark:focus-visible:ring-sky-400/50 ${
-                      isFollowing
-                        ? 'border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white hover:bg-slate-200 dark:hover:bg-slate-700'
-                        : 'bg-[#0F2547] border-[#0F2547] text-white dark:bg-sky-500 dark:border-sky-500 dark:text-slate-950 hover:bg-[#1B3B6F]'
-                    }"
-                  >
-                    ${isFollowing ? 'Following' : 'Follow'}
-                  </button>`
-            }
           </div>
+          ${
+            isSelfCreator
+              ? ''
+              : `<button
+                  type="button"
+                  id="rd-follow-btn"
+                  class="rd-follow-btn inline-flex items-center justify-center h-[30px] sm:h-[32px] px-[16px] text-[13px] font-semibold leading-none tracking-[-0.005em] rounded-full border-0 transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2547]/40 dark:focus-visible:ring-white/40 ${
+                    isFollowing
+                      ? 'bg-[#F2F2F2] text-[#0F0F0F] hover:bg-[#E5E5E5] dark:bg-[#212124] dark:text-[#F1F1F1] dark:hover:bg-[#2E2E32]'
+                      : 'bg-[#0F0F0F] text-white hover:bg-[#272727] dark:bg-[#F5F5F5] dark:text-[#080607] dark:hover:bg-[#E2E2E2]'
+                  }"
+                >
+                  ${isFollowing ? 'Following' : 'Follow'}
+                </button>`
+          }
+        </div>
 
-          <!-- RIGHT: Engagement Controls (Always on the SAME horizontal row) -->
-          <div class="flex items-center flex-nowrap gap-1.5 sm:gap-2 shrink-0 ml-auto" role="toolbar" aria-label="Content actions">
-            <!-- 1. Combined Like / Dislike Pill (Dislike count is NEVER shown publicly) -->
-            <div class="inline-flex items-center h-8 sm:h-9 rounded-full border border-slate-200 dark:border-slate-700 bg-slate-100/90 dark:bg-slate-800/80 overflow-hidden shrink-0">
+        <!-- Row 2: Engagement Row directly below Creator Profile Row (pixel-matched to reference screenshot) -->
+        <div id="rd-engagement-row" class="relative flex items-center gap-[8px] sm:gap-[9px] w-full max-w-full min-w-0" role="toolbar" aria-label="Content actions">
+          <!-- Scrollable wrapper ONLY kicks in below ~375px; fits flush edge-to-edge on 390px/412px without scrolling -->
+          <div class="flex items-center flex-nowrap gap-[8px] sm:gap-[9px] overflow-x-auto no-scrollbar touch-scroll-x min-w-0">
+            <!-- 1. Combined Like / Dislike Pill (ratio ~3.8:1–4.0:1, height 33px mobile / 35px sm+, flat #212124 dark / #F2F2F2 light, zero border, NO dislike count) -->
+            <div class="inline-flex items-center h-[33px] sm:h-[35px] rounded-full border-0 bg-[#F2F2F2] dark:bg-[#212124] overflow-hidden shrink-0">
               <button
                 type="button"
                 id="rd-like-btn"
@@ -490,16 +494,16 @@ export async function renderContentDetailPage(
                 data-likes-count="${esc(likesCount)}"
                 aria-pressed="${isLiked ? 'true' : 'false'}"
                 aria-label="${isLiked ? 'Remove like' : 'Like'} ${esc(c.title)}"
-                class="inline-flex items-center justify-center gap-1 h-full pl-2.5 sm:pl-3 pr-2 sm:pr-2.5 text-xs font-semibold transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F2547]/40 dark:focus-visible:ring-sky-400/50 ${
+                class="inline-flex items-center justify-center gap-[8px] h-full pl-[15px] sm:pl-[16px] pr-[13px] sm:pr-[14px] text-[13px] font-medium leading-none tracking-[-0.005em] text-[#0F0F0F] dark:text-white transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F2547]/40 dark:focus-visible:ring-white/40 ${
                   isLiked
-                    ? 'bg-[#0F2547]/10 dark:bg-sky-400/15 text-[#0F2547] dark:text-sky-300'
-                    : 'text-slate-800 dark:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-slate-700/70'
+                    ? 'bg-black/10 dark:bg-white/[0.16]'
+                    : 'hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
                 }"
               >
-                ${renderThumbsUpSvg(isLiked, 'w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0')}
+                ${renderThumbsUpSvg(isLiked, 'w-[17px] h-[17px] shrink-0')}
                 <span id="rd-like-count" class="tabular-nums">${esc(formatEngagementCount(likesCount))}</span>
               </button>
-              <span class="w-px h-4 bg-slate-300/80 dark:bg-slate-600/80 shrink-0" aria-hidden="true"></span>
+              <span class="w-px h-[19px] bg-black/15 dark:bg-white/[0.14] shrink-0" aria-hidden="true"></span>
               <button
                 type="button"
                 id="rd-dislike-btn"
@@ -507,104 +511,102 @@ export async function renderContentDetailPage(
                 data-disliked="${isDisliked ? '1' : '0'}"
                 aria-pressed="${isDisliked ? 'true' : 'false'}"
                 aria-label="${isDisliked ? 'Remove dislike' : 'Dislike'} ${esc(c.title)}"
-                class="inline-flex items-center justify-center h-full pl-2 pr-2.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F2547]/40 dark:focus-visible:ring-sky-400/50 ${
+                class="inline-flex items-center justify-center h-full pl-[13px] sm:pl-[14px] pr-[15px] sm:pr-[16px] text-[#0F0F0F] dark:text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F2547]/40 dark:focus-visible:ring-white/40 ${
                   isDisliked
-                    ? 'bg-[#0F2547]/10 dark:bg-sky-400/15 text-[#0F2547] dark:text-sky-300'
-                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-700/70'
+                    ? 'bg-black/10 dark:bg-white/[0.16]'
+                    : 'hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
                 }"
               >
-                ${renderThumbsDownSvg(isDisliked, 'w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0')}
+                ${renderThumbsDownSvg(isDisliked, 'w-[17px] h-[17px] shrink-0')}
               </button>
             </div>
 
-            <!-- 2. Share -->
+            <!-- 2. Share Pill (ratio ~2.8:1, curved forward arrow matching reference screenshot) -->
             <button
               type="button"
               id="rd-share-btn"
               data-share-url="${esc(shareUrl)}"
               aria-label="Share content"
-              class="inline-flex items-center justify-center gap-1.5 h-8 sm:h-9 px-2.5 sm:px-3 rounded-full border border-slate-200 dark:border-slate-700 bg-slate-100/90 dark:bg-slate-800/80 text-xs font-semibold text-slate-900 dark:text-white hover:bg-slate-200/80 dark:hover:bg-slate-700/80 transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2547]/40 dark:focus-visible:ring-sky-400/50"
+              class="inline-flex items-center justify-center gap-[8px] h-[33px] sm:h-[35px] pl-[15px] pr-[16px] rounded-full ${pillBase}"
             >
-              <svg class="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M7.217 10.907a2.25 2.25 0 100 2.186m0-2.186c.18.324.283.696.283 1.093s-.103.77-.283 1.093m0-2.186l9.566-5.314m-9.566 7.5l9.566 5.314m0 0a2.25 2.25 0 103.935 2.186 2.25 2.25 0 00-3.935-2.186zm0-12.814a2.25 2.25 0 103.933-2.185 2.25 2.25 0 00-3.933 2.185z"/></svg>
+              <svg class="w-[17px] h-[17px] shrink-0" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l6 6.5-6 6.5v-4C9.5 14 5.8 15.8 3.5 19.5c.8-5.5 4.2-10 11.5-10.5V5z"/></svg>
               <span>Share</span>
             </button>
 
-            <!-- 3. Save -->
+            <!-- 3. Save Pill (ratio ~2.6:1, tall vertical bookmark ribbon matching reference screenshot) -->
             <button
               type="button"
               id="rd-bookmark-btn"
               aria-pressed="${isBookmarked ? 'true' : 'false'}"
               aria-label="${isBookmarked ? 'Remove from saved' : 'Save content'}"
-              class="inline-flex items-center justify-center gap-1.5 h-8 sm:h-9 px-2.5 sm:px-3 rounded-full border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2547]/40 dark:focus-visible:ring-sky-400/50 ${
-                isBookmarked
-                  ? 'border-[#0F2547] dark:border-sky-400 bg-[#0F2547]/10 dark:bg-sky-400/15 text-[#0F2547] dark:text-sky-300'
-                  : 'border-slate-200 dark:border-slate-700 bg-slate-100/90 dark:bg-slate-800/80 text-slate-900 dark:text-white hover:bg-slate-200/80 dark:hover:bg-slate-700/80'
+              class="inline-flex items-center justify-center gap-[8px] h-[33px] sm:h-[35px] pl-[15px] pr-[16px] rounded-full ${pillBase} ${
+                isBookmarked ? 'bg-[#E2E2E2] dark:bg-[#323236]' : ''
               }"
             >
-              <svg class="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" fill="${isBookmarked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M17.593 3.322c1.1.128 1.907 1.077 1.907 2.185V21L12 17.25 4.5 21V5.507c0-1.108.806-2.057 1.907-2.185a48.507 48.507 0 0111.186 0z"/></svg>
+              <svg class="w-[15px] h-[16px] shrink-0" fill="${isBookmarked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3.75h11a1 1 0 011 1v15.5l-6.5-4.3-6.5 4.3V4.75a1 1 0 011-1z"/></svg>
               <span id="rd-bookmark-label">${isBookmarked ? 'Saved' : 'Save'}</span>
             </button>
           </div>
-        </div>
 
-        <!-- 4. More Options (Pinned far-right on the SAME row, outside overflow container so menu is never clipped; ONLY: Download, Rate Content, Report Content) -->
-        <div class="relative shrink-0">
-          <button
-            type="button"
-            id="rd-more-menu-btn"
-            aria-haspopup="menu"
-            aria-expanded="false"
-            aria-label="More options"
-            class="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-full border border-slate-200 dark:border-slate-700 bg-slate-100/90 dark:bg-slate-800/80 text-slate-900 dark:text-white hover:bg-slate-200/80 dark:hover:bg-slate-700/80 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2547]/40 dark:focus-visible:ring-sky-400/50"
-          >
-            <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>
-          </button>
-          <div
-            id="rd-more-menu"
-            role="menu"
-            class="hidden absolute right-0 mt-2 w-52 rounded-xl bg-white dark:bg-[#111A2E] border border-slate-200 dark:border-slate-700 shadow-lg py-1.5 z-50"
-          >
-            ${
-              canDownloadNow
-                ? `<a
-                    href="${esc(downloadableAsset.url)}"
-                    id="rd-download-item"
-                    role="menuitem"
-                    class="w-full px-3.5 py-2.5 text-left text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
-                  >
-                    <svg class="w-4 h-4 shrink-0 text-slate-500 dark:text-slate-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3"/></svg>
-                    <span>${esc(downloadLabel)}</span>
-                  </a>`
-                : `<button
-                    type="button"
-                    id="rd-download-item"
-                    role="menuitem"
-                    disabled
-                    aria-disabled="true"
-                    class="w-full px-3.5 py-2.5 text-left text-xs font-medium text-slate-400 dark:text-slate-500 cursor-not-allowed flex items-center gap-2.5 opacity-60"
-                  >
-                    <svg class="w-4 h-4 shrink-0 text-slate-400 dark:text-slate-500" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3"/></svg>
-                    <span>${esc(allowDownload ? 'Download unavailable' : 'Download')}</span>
-                  </button>`
-            }
+          <!-- 4. More Options Pill (40x33px -> ratio 1.21:1 matching reference 77x64, horizontal 3 dots, outside overflow container so dropdown is never clipped) -->
+          <div class="relative shrink-0">
             <button
               type="button"
-              id="rd-star-rating-btn"
-              role="menuitem"
-              class="w-full px-3.5 py-2.5 text-left text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
+              id="rd-more-menu-btn"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-label="More options"
+              class="inline-flex items-center justify-center w-[40px] h-[33px] sm:w-[42px] sm:h-[35px] rounded-full ${pillBase}"
             >
-              <svg class="w-4 h-4 shrink-0 text-amber-500" fill="${avgRating > 0 ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z"/></svg>
-              <span id="rd-star-rating-label">Rate Content${avgRating > 0 ? ` (${avgRating.toFixed(1)})` : ''}</span>
+              <svg class="w-[18px] h-[18px] shrink-0" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5.5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18.5" cy="12" r="1.8"/></svg>
             </button>
-            <button
-              type="button"
-              id="rd-report-btn"
-              role="menuitem"
-              class="w-full px-3.5 py-2.5 text-left text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-950/30 dark:hover:text-red-300 flex items-center gap-2.5"
+            <div
+              id="rd-more-menu"
+              role="menu"
+              class="hidden absolute right-0 mt-2 w-52 rounded-xl bg-white dark:bg-[#212124] border border-slate-200 dark:border-white/10 shadow-xl py-1.5 z-50"
             >
-              <svg class="w-4 h-4 shrink-0 text-slate-500 dark:text-slate-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 3v1.5M3 21v-6m0 0l2.77-.693a9 9 0 016.208.682l.108.054a9 9 0 006.086.71l3.114-.732a48.524 48.524 0 01-.005-10.499l-3.11.732a9 9 0 01-6.085-.711l-.108-.054a9 9 0 00-6.208-.682L3 4.5M3 15V4.5"/></svg>
-              <span>Report Content</span>
-            </button>
+              ${
+                canDownloadNow
+                  ? `<a
+                      href="${esc(downloadableAsset.url)}"
+                      id="rd-download-item"
+                      role="menuitem"
+                      class="w-full px-3.5 py-2.5 text-left text-xs font-medium text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-black/5 dark:hover:bg-white/10 flex items-center gap-2.5"
+                    >
+                      <svg class="w-4 h-4 shrink-0 text-slate-500 dark:text-[#AAAAAA]" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3"/></svg>
+                      <span>${esc(downloadLabel)}</span>
+                    </a>`
+                  : `<button
+                      type="button"
+                      id="rd-download-item"
+                      role="menuitem"
+                      disabled
+                      aria-disabled="true"
+                      class="w-full px-3.5 py-2.5 text-left text-xs font-medium text-slate-400 dark:text-[#717175] cursor-not-allowed flex items-center gap-2.5 opacity-60"
+                    >
+                      <svg class="w-4 h-4 shrink-0 text-slate-400 dark:text-[#717175]" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3"/></svg>
+                      <span>${esc(allowDownload ? 'Download unavailable' : 'Download')}</span>
+                    </button>`
+              }
+              <button
+                type="button"
+                id="rd-star-rating-btn"
+                role="menuitem"
+                class="w-full px-3.5 py-2.5 text-left text-xs font-medium text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-black/5 dark:hover:bg-white/10 flex items-center gap-2.5"
+              >
+                <svg class="w-4 h-4 shrink-0 text-amber-500" fill="${avgRating > 0 ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z"/></svg>
+                <span id="rd-star-rating-label">Rate Content${avgRating > 0 ? ` (${avgRating.toFixed(1)})` : ''}</span>
+              </button>
+              <button
+                type="button"
+                id="rd-report-btn"
+                role="menuitem"
+                class="w-full px-3.5 py-2.5 text-left text-xs font-medium text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-950/40 dark:hover:text-red-300 flex items-center gap-2.5"
+              >
+                <svg class="w-4 h-4 shrink-0 text-slate-500 dark:text-[#AAAAAA]" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 3v1.5M3 21v-6m0 0l2.77-.693a9 9 0 016.208.682l.108.054a9 9 0 006.086.71l3.114-.732a48.524 48.524 0 01-.005-10.499l-3.11.732a9 9 0 01-6.085-.711l-.108-.054a9 9 0 00-6.208-.682L3 4.5M3 15V4.5"/></svg>
+                <span>Report Content</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -1028,10 +1030,10 @@ export async function renderContentDetailPage(
                 </div>
               </section>
 
-              <!-- YouTube-style Title + Info Row + Creator Row + Action Row -->
-              <header class="space-y-2.5 pt-0.5">
+              <!-- YouTube-style Title + Creator Profile Row + Engagement Row + Description Box (matching reference screenshot) -->
+              <header class="space-y-[10px] pt-0.5">
                 <div class="space-y-1">
-                  <h1 id="rd-video-title" class="text-[18px] sm:text-xl lg:text-[22px] font-bold tracking-[-0.015em] leading-[1.3] text-slate-900 dark:text-white line-clamp-2 break-words">
+                  <h1 id="rd-video-title" class="font-['Roboto','Inter',system-ui,-apple-system,sans-serif] text-[17px] sm:text-xl lg:text-[22px] font-bold tracking-[-0.015em] leading-[1.3] text-[#0F0F0F] dark:text-[#F1F1F1] line-clamp-2 break-words">
                     ${esc(c.title)}
                   </h1>
                   <button type="button" id="rd-title-toggle-btn" class="hidden text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white">
@@ -1039,29 +1041,27 @@ export async function renderContentDetailPage(
                   </button>
                 </div>
 
-                <!-- Compact Info Line: @username · views · date -->
-                <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs sm:text-[13px] text-slate-600 dark:text-slate-400 tabular-nums">
-                  ${
-                    creatorHandle
-                      ? `<a href="/creator-profile/${creator.id}" class="font-medium text-slate-800 dark:text-slate-200 hover:underline">@${esc(creatorHandle)}</a><span aria-hidden="true">·</span>`
-                      : ''
-                  }
-                  <span class="font-medium text-slate-700 dark:text-slate-300"><span id="rd-view-count" data-content-id="${esc(c.id)}">${esc(formatEngagementCount(c.viewsCount))}</span> views</span>
-                  <span aria-hidden="true">·</span>
-                  <time title="${esc(pubDateFull)}">${esc(pubDateCompact)}</time>
-                </div>
-
-                <!-- Single Unified Creator Profile + Engagement Action Row (No separate second row) -->
-                ${renderUnifiedCreatorActionRowHtml()}
+                <!-- Creator Profile Row + Engagement Row directly underneath -->
+                ${renderCreatorAndEngagementRowsHtml()}
               </header>
 
-              <!-- Compact Expandable Description -->
-              <section id="rd-video-desc-box" class="bg-slate-100/80 dark:bg-[#111A2E] border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 sm:p-4 space-y-2">
-                <p id="rd-video-desc-preview" class="text-xs sm:text-sm text-slate-700 dark:text-slate-200 leading-relaxed line-clamp-2">${esc(c.shortDescription || '')}</p>
-                <div id="rd-video-desc-extra" class="hidden pt-3 mt-1 border-t border-slate-200 dark:border-slate-800 space-y-3">
-                  <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                    <span class="font-medium text-slate-700 dark:text-slate-200">${esc(formatEngagementCount(c.viewsCount))} views</span>
-                    <span aria-hidden="true">·</span>
+              <!-- Compact Expandable Description Box (views · date · #tags on top line, matching reference screenshot) -->
+              <section id="rd-video-desc-box" class="bg-[#F2F2F2] dark:bg-[#212124] border-0 rounded-xl px-3.5 py-3 space-y-1.5 font-['Roboto','Inter',system-ui,-apple-system,sans-serif]">
+                <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px] sm:text-[13px] text-[#0F0F0F] dark:text-[#F1F1F1] tabular-nums">
+                  <span class="font-semibold"><span id="rd-view-count" data-content-id="${esc(c.id)}">${esc(formatEngagementCount(c.viewsCount))}</span> views</span>
+                  <time class="font-semibold" title="${esc(pubDateFull)}">${esc(pubDateCompact)}</time>
+                  ${
+                    Array.isArray(c.tags) && c.tags.length > 0
+                      ? c.tags.slice(0, 3).map((t) => `<span class="text-[#606060] dark:text-[#AAAAAA] font-normal">#${esc(t)}</span>`).join('')
+                      : creatorHandle
+                      ? `<a href="/creator-profile/${creator.id}" class="text-[#606060] dark:text-[#AAAAAA] hover:underline">@${esc(creatorHandle)}</a>`
+                      : ''
+                  }
+                </div>
+                <p id="rd-video-desc-preview" class="text-[12.5px] sm:text-[13.5px] text-[#0F0F0F]/90 dark:text-[#F1F1F1]/90 leading-[1.4] line-clamp-2">${esc(c.shortDescription || '')}</p>
+                <div id="rd-video-desc-extra" class="hidden pt-2.5 mt-1 border-t border-black/10 dark:border-white/10 space-y-3">
+                  <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#606060] dark:text-[#AAAAAA] tabular-nums">
+                    ${creatorHandle ? `<a href="/creator-profile/${creator.id}" class="font-medium text-[#0F0F0F] dark:text-[#F1F1F1] hover:underline">@${esc(creatorHandle)}</a><span aria-hidden="true">·</span>` : ''}
                     <span>Published ${esc(pubDateFull)}</span>
                     ${c.categoryName ? `<span aria-hidden="true">·</span><span>${esc(c.categoryName)}</span>` : ''}
                     ${c.subjectName ? `<span aria-hidden="true">·</span><span>${esc(c.subjectName)}</span>` : ''}
@@ -1069,14 +1069,14 @@ export async function renderContentDetailPage(
                   </div>
                   ${
                     Array.isArray(c.tags) && c.tags.length > 0
-                      ? `<div class="flex flex-wrap gap-1.5">${c.tags.slice(0, 12).map((t) => `<span class="text-[11px] font-medium text-[#0F2547] dark:text-sky-300 bg-slate-200/70 dark:bg-slate-800 px-2 py-0.5 rounded">#${esc(t)}</span>`).join('')}</div>`
+                      ? `<div class="flex flex-wrap gap-1.5">${c.tags.slice(0, 12).map((t) => `<span class="text-[11px] font-medium text-[#0F0F0F] dark:text-[#F1F1F1] bg-black/5 dark:bg-white/10 px-2 py-0.5 rounded">#${esc(t)}</span>`).join('')}</div>`
                       : ''
                   }
                   ${c.detailedDescriptionHtml ? `<div class="reading-prose text-sm">${c.detailedDescriptionHtml}</div>` : ''}
                   ${processedBody ? `<div class="reading-prose text-sm">${processedBody}</div>` : ''}
                   ${renderAttachmentsHtml()}
                 </div>
-                <button type="button" id="rd-desc-toggle-btn" aria-expanded="false" class="text-xs font-semibold text-slate-900 dark:text-white hover:underline">more</button>
+                <button type="button" id="rd-desc-toggle-btn" aria-expanded="false" class="text-[12.5px] font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] hover:underline">more</button>
               </section>
 
               <!-- Compact Comment Preview Box (opens full drawer/panel) -->
@@ -1157,7 +1157,7 @@ export async function renderContentDetailPage(
                     <span aria-hidden="true">·</span>
                     <span>★ ${Number(c.avgRating || 0) > 0 ? Number(c.avgRating).toFixed(1) : 'Unrated'} (${c.reviewsCount})</span>
                   </div>
-                  ${renderUnifiedCreatorActionRowHtml()}
+                  ${renderCreatorAndEngagementRowsHtml()}
                 </div>
               </div>
             </header>
@@ -1860,16 +1860,12 @@ export async function renderContentDetailPage(
         isBookmarked = Boolean(res.bookmarked);
         btn.setAttribute('aria-pressed', isBookmarked ? 'true' : 'false');
         btn.setAttribute('aria-label', isBookmarked ? 'Remove from saved' : 'Save content');
-        btn.classList.toggle('border-[#0F2547]', isBookmarked);
-        btn.classList.toggle('dark:border-sky-400', isBookmarked);
-        btn.classList.toggle('bg-[#0F2547]/10', isBookmarked);
-        btn.classList.toggle('dark:bg-sky-400/15', isBookmarked);
-        btn.classList.toggle('text-[#0F2547]', isBookmarked);
-        btn.classList.toggle('dark:text-sky-300', isBookmarked);
-        btn.classList.toggle('border-slate-200', !isBookmarked);
-        btn.classList.toggle('dark:border-slate-700', !isBookmarked);
-        btn.classList.toggle('bg-slate-100/90', !isBookmarked);
-        btn.classList.toggle('dark:bg-slate-800/80', !isBookmarked);
+        btn.classList.toggle('bg-[#E2E2E2]', isBookmarked);
+        btn.classList.toggle('dark:bg-[#323236]', isBookmarked);
+        btn.classList.toggle('bg-[#F2F2F2]', !isBookmarked);
+        btn.classList.toggle('dark:bg-[#212124]', !isBookmarked);
+        btn.classList.remove('border-[#0F2547]', 'dark:border-sky-400', 'bg-[#0F2547]/10', 'dark:bg-sky-400/15', 'text-[#0F2547]', 'dark:text-sky-300', 'border-slate-200', 'dark:border-slate-700', 'bg-slate-100/90', 'dark:bg-slate-800/80');
+        btn.classList.add('text-[#0F0F0F]', 'dark:text-white');
         const lbl = document.getElementById('rd-bookmark-label');
         if (lbl) lbl.textContent = isBookmarked ? 'Saved' : 'Save';
         const svg = btn.querySelector('svg');
@@ -2217,12 +2213,11 @@ export async function renderContentDetailPage(
           container.querySelectorAll('.rd-follow-btn, #rd-follow-btn').forEach((b) => {
             b.textContent = isFollowing ? 'Following' : 'Follow';
             if (isFollowing) {
-              b.classList.remove('bg-[#0F2547]', 'border-[#0F2547]', 'text-white', 'dark:bg-sky-500', 'dark:border-sky-500', 'dark:text-slate-950');
-              b.classList.add('border-slate-300', 'dark:border-slate-700', 'text-slate-900', 'dark:text-white');
-              if (isVideoWatchLayout) b.classList.add('bg-slate-100', 'dark:bg-slate-800');
+              b.classList.remove('bg-[#0F0F0F]', 'text-white', 'hover:bg-[#272727]', 'dark:bg-[#F5F5F5]', 'dark:text-[#080607]', 'dark:hover:bg-[#E2E2E2]');
+              b.classList.add('bg-[#F2F2F2]', 'text-[#0F0F0F]', 'hover:bg-[#E5E5E5]', 'dark:bg-[#212124]', 'dark:text-[#F1F1F1]', 'dark:hover:bg-[#2E2E32]');
             } else {
-              b.classList.add('bg-[#0F2547]', 'border-[#0F2547]', 'text-white', 'dark:bg-sky-500', 'dark:border-sky-500', 'dark:text-slate-950');
-              b.classList.remove('border-slate-300', 'dark:border-slate-700', 'text-slate-900', 'dark:text-white', 'bg-slate-100', 'dark:bg-slate-800');
+              b.classList.remove('bg-[#F2F2F2]', 'text-[#0F0F0F]', 'hover:bg-[#E5E5E5]', 'dark:bg-[#212124]', 'dark:text-[#F1F1F1]', 'dark:hover:bg-[#2E2E32]');
+              b.classList.add('bg-[#0F0F0F]', 'text-white', 'hover:bg-[#272727]', 'dark:bg-[#F5F5F5]', 'dark:text-[#080607]', 'dark:hover:bg-[#E2E2E2]');
             }
           });
           showToast(isFollowing ? `Following ${creator.name}.` : `Unfollowed ${creator.name}.`, 'success');

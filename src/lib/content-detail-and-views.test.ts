@@ -428,9 +428,10 @@ describe('Content Detail UI & Route Security Contracts', () => {
     assert.equal(readerSrc.includes('rd-watch-status-text'), false);
   });
 
-  it('enforces single unified Creator + Action row, exact order, unclipped More menu with 3 items, WhatsApp/Telegram share, and no public dislike count', () => {
-    const idxRow = readerSrc.indexOf('id="rd-unified-creator-action-row"');
+  it('enforces Creator Profile Row followed by pixel-matched Engagement Row, exact order, unclipped More menu with 3 items, WhatsApp/Telegram share, and no public dislike count', () => {
+    const idxCreatorRow = readerSrc.indexOf('id="rd-creator-profile-row"');
     const idxFollow = readerSrc.indexOf('id="rd-follow-btn"');
+    const idxEngagementRow = readerSrc.indexOf('id="rd-engagement-row"');
     const idxLike = readerSrc.indexOf('id="rd-like-btn"');
     const idxDislike = readerSrc.indexOf('id="rd-dislike-btn"');
     const idxShare = readerSrc.indexOf('id="rd-share-btn"');
@@ -440,20 +441,22 @@ describe('Content Detail UI & Route Security Contracts', () => {
     const idxRate = readerSrc.indexOf('id="rd-star-rating-btn"');
     const idxReport = readerSrc.indexOf('id="rd-report-btn"');
 
-    assert.ok(idxRow > 0 && idxFollow > idxRow);
-    assert.ok(idxLike > idxFollow && idxDislike > idxLike);
+    assert.ok(idxCreatorRow > 0 && idxFollow > idxCreatorRow);
+    assert.ok(idxEngagementRow > idxFollow);
+    assert.ok(idxLike > idxEngagementRow && idxDislike > idxLike);
     assert.ok(idxShare > idxDislike);
     assert.ok(idxSave > idxShare);
     assert.ok(idxMoreBtn > idxSave);
     assert.ok(idxDownload > idxMoreBtn && idxRate > idxDownload && idxReport > idxRate);
 
-    // Ensure no stacked mobile flex-col layout splits creator from engagement buttons
-    const unifiedSlice = readerSrc.slice(idxRow, idxMoreBtn);
-    assert.ok(unifiedSlice.includes('flex-nowrap'));
-    assert.equal(unifiedSlice.includes('flex-col sm:flex-row'), false);
-
-    // Ensure More menu is placed outside the overflow-x-auto wrapper so dropdown is never clipped
-    assert.ok(unifiedSlice.includes('</div>\n        </div>\n\n        <!-- 4. More Options'));
+    // Ensure Engagement Row stays strictly single-line horizontal, borderless dark #212124 / light #F2F2F2, with More menu outside overflow-x-auto
+    const engSlice = readerSrc.slice(idxEngagementRow, idxDownload);
+    assert.ok(engSlice.includes('flex-nowrap'));
+    assert.ok(engSlice.includes('dark:bg-[#212124]'));
+    assert.ok(engSlice.includes('bg-[#F2F2F2]'));
+    assert.ok(engSlice.includes('border-0'));
+    assert.ok(engSlice.includes('<circle cx="5.5" cy="12" r="1.8"/>'));
+    assert.ok(engSlice.includes('</div>\n\n          <!-- 4. More Options Pill'));
 
     // WhatsApp & Telegram share options
     assert.ok(readerSrc.includes('https://wa.me/?text='));
