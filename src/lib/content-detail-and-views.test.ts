@@ -428,7 +428,9 @@ describe('Content Detail UI & Route Security Contracts', () => {
     assert.equal(readerSrc.includes('rd-watch-status-text'), false);
   });
 
-  it('enforces exact action order, unclipped More menu with only 3 items, WhatsApp/Telegram share, and no public dislike count', () => {
+  it('enforces single unified Creator + Action row, exact order, unclipped More menu with 3 items, WhatsApp/Telegram share, and no public dislike count', () => {
+    const idxRow = readerSrc.indexOf('id="rd-unified-creator-action-row"');
+    const idxFollow = readerSrc.indexOf('id="rd-follow-btn"');
     const idxLike = readerSrc.indexOf('id="rd-like-btn"');
     const idxDislike = readerSrc.indexOf('id="rd-dislike-btn"');
     const idxShare = readerSrc.indexOf('id="rd-share-btn"');
@@ -438,15 +440,20 @@ describe('Content Detail UI & Route Security Contracts', () => {
     const idxRate = readerSrc.indexOf('id="rd-star-rating-btn"');
     const idxReport = readerSrc.indexOf('id="rd-report-btn"');
 
-    assert.ok(idxLike > 0 && idxDislike > idxLike);
+    assert.ok(idxRow > 0 && idxFollow > idxRow);
+    assert.ok(idxLike > idxFollow && idxDislike > idxLike);
     assert.ok(idxShare > idxDislike);
     assert.ok(idxSave > idxShare);
     assert.ok(idxMoreBtn > idxSave);
     assert.ok(idxDownload > idxMoreBtn && idxRate > idxDownload && idxReport > idxRate);
 
+    // Ensure no stacked mobile flex-col layout splits creator from engagement buttons
+    const unifiedSlice = readerSrc.slice(idxRow, idxMoreBtn);
+    assert.ok(unifiedSlice.includes('flex-nowrap'));
+    assert.equal(unifiedSlice.includes('flex-col sm:flex-row'), false);
+
     // Ensure More menu is placed outside the overflow-x-auto wrapper so dropdown is never clipped
-    const actionBarSlice = readerSrc.slice(idxLike - 500, idxMoreBtn);
-    assert.ok(actionBarSlice.includes('</div>\n\n        <!-- 4. More Options'));
+    assert.ok(unifiedSlice.includes('</div>\n        </div>\n\n        <!-- 4. More Options'));
 
     // WhatsApp & Telegram share options
     assert.ok(readerSrc.includes('https://wa.me/?text='));
