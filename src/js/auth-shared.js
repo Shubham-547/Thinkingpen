@@ -1,5 +1,18 @@
 import { apiFetch, esc, notifyStore, setSessionToken, showToast, store } from './api.js';
-import { formatFirebaseAuthError, signOutFirebase } from './firebase.js';
+import { formatFirebaseAuthError, isFirebaseCancellationError, signOutFirebase } from './firebase.js';
+
+let socialAuthInFlight = false;
+
+function setSocialAuthInFlight(active) {
+  socialAuthInFlight = Boolean(active);
+  try {
+    globalThis.__spSocialAuthInFlight = socialAuthInFlight;
+  } catch {}
+}
+
+export function isSocialAuthInFlight() {
+  return socialAuthInFlight;
+}
 
 export function formatRemainingDuration(untilIso) {
   if (!untilIso) return null;
@@ -121,9 +134,21 @@ export async function handleFirebaseSocialAuth({
   restrictionBanner = null,
   showStatus = null,
 }) {
-  if (!buttonEl || buttonEl.disabled) return;
+  if (!buttonEl || buttonEl.disabled || socialAuthInFlight) return;
+  setSocialAuthInFlight(true);
   const originalHtml = buttonEl.innerHTML;
   const group = allButtons.filter(Boolean);
+  let redirected = false;
+
+  const restoreButtons = () => {
+    setSocialAuthInFlight(false);
+    buttonEl.removeAttribute('aria-busy');
+    buttonEl.innerHTML = originalHtml;
+    group.forEach((btn) => {
+      btn.disabled = false;
+    });
+  };
+
   group.forEach((btn) => {
     btn.disabled = true;
   });
@@ -133,13 +158,27 @@ export async function handleFirebaseSocialAuth({
 
   try {
     const authRes = await providerFn();
-    if (authRes?.redirected) return;
-    const { idToken } = authRes;
+    if (authRes?.redirected) {
+      redirected = true;
+      buttonEl.innerHTML = `<span class="inline-block w-4 h-4 rounded-full border-2 border-current border-t-transparent animate-spin shrink-0" aria-hidden="true"></span><span>Redirecting to ${esc(providerLabel)}...</span>`;
+      // Safety reset in case the browser blocks or cancels the redirect navigation.
+      setTimeout(() => {
+        if (socialAuthInFlight) restoreButtons();
+      }, 15_000);
+      return;
+    }
+    const idToken = authRes?.idToken;
+    if (!idToken) {
+      throw new Error(`${providerLabel} did not return a valid sign-in token. Please try again.`);
+    }
     setSessionToken(null);
     const res = await apiFetch('/api/auth/firebase-sync', {
       method: 'POST',
       headers: { Authorization: `Bearer ${idToken}` },
     });
+    if (!res?.user) {
+      throw new Error(`Unable to load your ScholarPress account after ${providerLabel} sign-in. Please try again.`);
+    }
     store.user = res.user;
     notifyStore();
     showToast(`Signed in as ${res.user.name}.`, 'success');
@@ -155,16 +194,21 @@ export async function handleFirebaseSocialAuth({
       await signOutFirebase();
       renderAccountRestrictionBanner(restrictionBanner, err.data);
       showToast(err.message || `${providerLabel} sign-in blocked.`, 'error');
+    } else if (isFirebaseCancellationError(err)) {
+      const msg = formatFirebaseAuthError(err, providerLabel);
+      showStatus?.('info', msg);
+      showToast(msg, 'info');
     } else {
+      if (err?.status === 401) {
+        await signOutFirebase();
+      }
       const friendlyMsg = formatFirebaseAuthError(err, providerLabel);
       showStatus?.('error', friendlyMsg);
       showToast(friendlyMsg, 'error');
     }
   } finally {
-    buttonEl.removeAttribute('aria-busy');
-    buttonEl.innerHTML = originalHtml;
-    group.forEach((btn) => {
-      btn.disabled = false;
-    });
+    if (!redirected) {
+      restoreButtons();
+    }
   }
 }

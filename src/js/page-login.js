@@ -165,7 +165,9 @@ export function renderLoginPage(container) {
     const toneClasses =
       tone === 'success'
         ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800 text-sky-900 dark:text-sky-200'
-        : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900/70 text-red-800 dark:text-red-200';
+        : tone === 'info'
+          ? 'bg-slate-50 dark:bg-slate-900/60 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200'
+          : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900/70 text-red-800 dark:text-red-200';
     loginStatusBox.className = `mb-5 rounded-xl px-4 py-3 text-[13px] leading-relaxed border ${toneClasses}`;
     loginStatusBox.textContent = message;
   };

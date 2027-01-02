@@ -10,7 +10,9 @@ import {
 } from '../db/mongo/repositories/auth.ts';
 import {
   FirebaseAdminUnavailableError,
-  verifyFirebaseIdTokenSafe,
+  FirebaseAuthProviderUnavailableError,
+  FirebaseTokenInvalidError,
+  verifyFirebaseTokenForAuth,
 } from '../lib/firebase-admin.ts';
 import {
   getConfiguredSuperAdminEmail,
@@ -258,15 +260,20 @@ export async function resolveUserFromToken(token: string, expectedFileId?: numbe
   }
 
   // 2. Firebase Auth ID Token (Google, Facebook, Twitter Sign-In)
-  // Separate Admin SDK unavailability (503) from token verification failure (401)
-  let decoded: Awaited<ReturnType<typeof verifyFirebaseIdTokenSafe>>;
+  // Uses Admin SDK when configured, or verifies RS256 signatures against Google's official public X.509 certs.
+  // Separates temporary provider/config unavailability (503) from invalid/expired/unverified tokens (401).
+  let decoded: Awaited<ReturnType<typeof verifyFirebaseTokenForAuth>>;
   try {
-    decoded = await verifyFirebaseIdTokenSafe(token);
+    decoded = await verifyFirebaseTokenForAuth(token);
   } catch (err) {
-    if (err instanceof FirebaseAdminUnavailableError) {
+    if (
+      err instanceof FirebaseAdminUnavailableError ||
+      err instanceof FirebaseAuthProviderUnavailableError ||
+      err instanceof FirebaseTokenInvalidError
+    ) {
       throw err;
     }
-    const code = (err as { code?: string; message?: string })?.code || (err as { message?: string })?.message || 'unknown';
+    const code = (err as { code?: string; message?: string })?.code || 'unknown';
     console.warn('Firebase ID token verification failed:', code);
     return null;
   }
@@ -274,8 +281,25 @@ export async function resolveUserFromToken(token: string, expectedFileId?: numbe
   const providerRaw = String(decoded.firebase?.sign_in_provider || 'social')
     .replace(/[^a-z0-9]/gi, '')
     .toLowerCase();
+  const tokenEmail = decoded.email?.trim() || '';
+
+  // Account-takeover protection: never link a social login to an existing account by email unless verified.
+  if (providerRaw === 'googlecom') {
+    if (!tokenEmail || decoded.email_verified !== true) {
+      throw new FirebaseTokenInvalidError(
+        'UNVERIFIED_EMAIL',
+        'Your Google account email must be verified before signing in.'
+      );
+    }
+  } else if (tokenEmail && decoded.email_verified === false) {
+    throw new FirebaseTokenInvalidError(
+      'UNVERIFIED_EMAIL',
+      'Your social account email must be verified before linking with ScholarPress.'
+    );
+  }
+
   const resolvedEmail =
-    decoded.email?.trim() || `${decoded.uid.toLowerCase()}@${providerRaw || 'social'}.scholarpress.local`;
+    tokenEmail || `${decoded.uid.toLowerCase()}@${providerRaw || 'social'}.scholarpress.local`;
   try {
     return await getOrCreateFirebaseUser({
       uid: decoded.uid,
@@ -317,7 +341,11 @@ export const optionalAuth = async (req: AuthRequest, _res: Response, next: NextF
       req.user = user;
     }
   } catch (err) {
-    if (err instanceof FirebaseAdminUnavailableError) {
+    if (
+      err instanceof FirebaseAdminUnavailableError ||
+      err instanceof FirebaseAuthProviderUnavailableError ||
+      err instanceof FirebaseTokenInvalidError
+    ) {
       return next();
     }
     console.warn('optionalAuth warning:', err instanceof Error ? err.message : err);
@@ -341,6 +369,28 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
     req.user = user;
     return next();
   } catch (err) {
+    if (err instanceof FirebaseTokenInvalidError) {
+      console.warn('Social ID token rejected:', err.code);
+      if (!res.headersSent) {
+        return res.status(err.httpStatus).json({
+          error: err.message,
+          code: err.code,
+          retryable: true,
+        });
+      }
+      return undefined;
+    }
+    if (err instanceof FirebaseAuthProviderUnavailableError) {
+      console.warn('Social ID token provider unavailable:', err.code);
+      if (!res.headersSent) {
+        return res.status(err.httpStatus).json({
+          error: err.message,
+          code: err.code,
+          retryable: err.retryable,
+        });
+      }
+      return undefined;
+    }
     if (err instanceof FirebaseAdminUnavailableError) {
       if (!res.headersSent) {
         return res.status(err.httpStatus).json({

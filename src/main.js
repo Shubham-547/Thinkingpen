@@ -23,9 +23,18 @@ import {
   formatFirebaseAuthError,
   hasPendingFirebaseRedirect,
   hasStoredFirebaseHint,
+  isFirebaseCancellationError,
   signOutFirebase,
   subscribeFirebaseAuth,
 } from './js/firebase.js';
+
+import {
+  getFriendlyChunkErrorMessage,
+  importChunkWithRecovery,
+  installGlobalChunkErrorHandlers,
+  isChunkLoadError,
+  wireChunkRecoveryActions,
+} from './js/chunk-loader.js';
 
 // Route-level dynamic code splitting caches (loads Admin, Creator Studio, Reader, Auth, Login, Search, Tracker strictly on demand)
 let loadedPublicMod = null;
@@ -35,52 +44,53 @@ let loadedLoginMod = null;
 let loadedTrackerMod = null;
 let trackerPromise = null;
 
-async function importChunkWithRetry(loader) {
-  try {
-    return await loader();
-  } catch (firstErr) {
-    await new Promise((r) => setTimeout(r, 250));
-    try {
-      return await loader();
-    } catch {
-      const err = new Error('A page module could not be downloaded. Please retry or reload.');
-      err.cause = firstErr;
-      err.code = 'CHUNK_LOAD_FAILED';
-      throw err;
-    }
-  }
-}
-
 const loadPublicPages = () =>
   loadedPublicMod
     ? Promise.resolve(loadedPublicMod)
-    : importChunkWithRetry(() => import('./js/pages-public.js')).then((m) => (loadedPublicMod = m));
+    : importChunkWithRecovery(() => import('./js/pages-public.js'), { moduleName: 'pages-public' }).then(
+        (m) => (loadedPublicMod = m)
+      );
 const loadReaderPages = () =>
   loadedReaderMod
     ? Promise.resolve(loadedReaderMod)
-    : importChunkWithRetry(() => import('./js/pages-reader.js')).then((m) => (loadedReaderMod = m));
+    : importChunkWithRecovery(() => import('./js/pages-reader.js'), { moduleName: 'pages-reader' }).then(
+        (m) => (loadedReaderMod = m)
+      );
 const loadAuthUserPages = () =>
   loadedAuthMod
     ? Promise.resolve(loadedAuthMod)
-    : importChunkWithRetry(() => import('./js/pages-auth-user.js')).then((m) => (loadedAuthMod = m));
+    : importChunkWithRecovery(() => import('./js/pages-auth-user.js'), { moduleName: 'pages-auth-user' }).then(
+        (m) => (loadedAuthMod = m)
+      );
 const loadLoginPages = () =>
   loadedLoginMod
     ? Promise.resolve(loadedLoginMod)
-    : importChunkWithRetry(() => import('./js/page-login.js')).then((m) => (loadedLoginMod = m));
-const loadCreatorPages = () => importChunkWithRetry(() => import('./js/pages-creator.js'));
-const loadAdminPages = () => importChunkWithRetry(() => import('./js/pages-admin.js'));
+    : importChunkWithRecovery(() => import('./js/page-login.js'), { moduleName: 'page-login' }).then(
+        (m) => (loadedLoginMod = m)
+      );
+const loadCreatorPages = () =>
+  importChunkWithRecovery(() => import('./js/pages-creator.js'), { moduleName: 'pages-creator' });
+const loadAdminPages = () =>
+  importChunkWithRecovery(() => import('./js/pages-admin.js'), { moduleName: 'pages-admin' });
 
 function ensureTrackerStarted() {
   if (!store.user) return null;
   if (loadedTrackerMod) return Promise.resolve(loadedTrackerMod);
   if (!trackerPromise) {
-    trackerPromise = import('./js/tracker.js')
+    trackerPromise = importChunkWithRecovery(() => import('./js/tracker.js'), {
+      moduleName: 'tracker',
+      maxRetries: 1,
+      allowAutoReload: false,
+    })
       .then((m) => {
         loadedTrackerMod = m;
         m.startActivityTracker();
         return m;
       })
-      .catch(() => null);
+      .catch(() => {
+        trackerPromise = null;
+        return null;
+      });
   }
   return trackerPromise;
 }
@@ -100,7 +110,11 @@ function attachLazySmartSearch({ formEl, inputEl, dropdownAlign, minDropdownWidt
   const activate = () => {
     if (!active || bound) return;
     bound = true;
-    import('./js/smart-search.js')
+    importChunkWithRecovery(() => import('./js/smart-search.js'), {
+      moduleName: 'smart-search',
+      maxRetries: 1,
+      allowAutoReload: false,
+    })
       .then(({ attachSmartSearch }) => {
         if (!active || !formEl.isConnected || !inputEl.isConnected) return;
         cleanup = attachSmartSearch({ formEl, inputEl, dropdownAlign, minDropdownWidthClass });
@@ -1491,23 +1505,41 @@ async function routeCurrentView() {
     }
   } catch (err) {
     if (isStale() || err?.name === 'AbortError') return;
-    console.error('Navigation route render error:', err);
+    const chunkFailure = isChunkLoadError(err);
+    const safeMsg = chunkFailure
+      ? getFriendlyChunkErrorMessage(err)
+      : err?.message || 'Unexpected navigation error.';
+    if (!chunkFailure) {
+      console.error('Navigation route render error:', err);
+    }
+    const reloadBtnHtml = chunkFailure
+      ? `<button type="button" id="sp-route-reload" class="min-h-[42px] inline-flex items-center justify-center px-5 py-2 text-xs sm:text-sm font-semibold rounded-lg bg-[#0F2547] hover:bg-[#1B3B6F] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 transition-colors">Reload Latest Version</button>`
+      : '';
     main.innerHTML = renderRecoveryCardHtml({
-      title: 'Unable to load page',
-      message: err?.message || 'Unexpected navigation error.',
+      title: chunkFailure ? 'Update or Connection Required' : 'Unable to load page',
+      message: safeMsg,
       retryId: 'sp-route-retry',
+      retryLabel: 'Try Again',
       showRetry: true,
       showBack: true,
       catalogHref: '/explore',
       catalogLabel: 'Browse Catalog',
       homeHref: '/',
       requestId: err?.requestId || '',
+      extraHtml: reloadBtnHtml,
     });
-    document.getElementById('sp-route-retry')?.addEventListener('click', () => routeCurrentView());
+    wireChunkRecoveryActions(main, {
+      retryId: 'sp-route-retry',
+      reloadId: 'sp-route-reload',
+      moduleName: err?.moduleName || 'route',
+      error: err,
+      onRetry: () => routeCurrentView(),
+    });
   }
 }
 
 async function bootstrap() {
+  installGlobalChunkErrorHandlers();
   initGlobalNavigation();
   initHardLoadWebVitals();
   renderShell();
@@ -1586,13 +1618,17 @@ async function bootstrap() {
     if (hasPendingFirebaseRedirect()) {
       const redirectRes = await consumeFirebaseRedirectResult();
       if (redirectRes?.error) {
-        showToast(formatFirebaseAuthError(redirectRes.error, redirectRes.providerLabel), 'error');
+        const msg = formatFirebaseAuthError(redirectRes.error, redirectRes.providerLabel);
+        showToast(msg, isFirebaseCancellationError(redirectRes.error) ? 'info' : 'error');
       } else if (redirectRes?.idToken) {
         try {
           const syncRes = await apiFetch('/api/auth/firebase-sync', {
             method: 'POST',
             headers: { Authorization: `Bearer ${redirectRes.idToken}` },
           });
+          if (!syncRes?.user) {
+            throw new Error(`Unable to load your ScholarPress account after ${redirectRes.providerLabel || 'Google'} sign-in.`);
+          }
           store.user = syncRes.user;
           notifyStore();
           showToast(`Signed in as ${syncRes.user.name}.`, 'success');
@@ -1611,6 +1647,13 @@ async function bootstrap() {
             store.user = null;
             notifyStore();
             window.location.hash = '#/login';
+          } else {
+            if (err?.status === 401) {
+              await signOutFirebase();
+              store.user = null;
+              notifyStore();
+            }
+            showToast(formatFirebaseAuthError(err, redirectRes.providerLabel || 'Google'), 'error');
           }
         }
       }
@@ -1618,15 +1661,18 @@ async function bootstrap() {
 
     subscribeFirebaseAuth(async (firebaseUser) => {
       const prevUserId = store.user?.id || null;
-      if (firebaseUser && !store.sessionToken) {
+      if (firebaseUser && !store.sessionToken && !globalThis.__spSocialAuthInFlight) {
         try {
           const idToken = await firebaseUser.getIdToken();
+          if (globalThis.__spSocialAuthInFlight) return;
           const res = await apiFetch('/api/auth/firebase-sync', {
             method: 'POST',
             headers: { Authorization: `Bearer ${idToken}` },
           });
-          store.user = res.user;
-          notifyStore();
+          if (res?.user) {
+            store.user = res.user;
+            notifyStore();
+          }
         } catch (err) {
           if (err?.data?.accountBlocked || err?.data?.accountDeleted) {
             try {
@@ -1638,6 +1684,8 @@ async function bootstrap() {
             window.location.hash = '#/login';
           } else if (err?.status === 401) {
             await signOutFirebase();
+            store.user = null;
+            notifyStore();
           }
         }
       }

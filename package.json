@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node server.ts",
-    "build": "vite build && npm run build:server",
+    "build": "vite build && node scripts/verify-build.mjs && npm run build:server",
+    "verify:build": "node scripts/verify-build.mjs",
     "build:server": "esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server.mjs",
     "start:prod": "node --max-old-space-size=384 dist/server.mjs",
     "preview": "vite preview",

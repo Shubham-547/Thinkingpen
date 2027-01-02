@@ -2426,8 +2426,12 @@ async function startServer() {
       maxAge: '30d',
       etag: true,
       setHeaders: (res, filePath) => {
-        setModernImageMime(res, filePath);
-        res.setHeader('Vary', 'Accept');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        const isImage = /\.(?:png|webp|avif|svg|jpe?g|gif|ico)$/i.test(filePath);
+        if (isImage) {
+          setModernImageMime(res, filePath);
+          res.setHeader('Vary', 'Accept');
+        }
         const base = path.basename(filePath);
         const isImmutableAsset =
           /-(?:\d+w)\.(?:avif|webp)$/i.test(base) || /_[a-f0-9]{6,}\./i.test(base);
@@ -2485,11 +2489,34 @@ async function startServer() {
     if (reqPath.startsWith('/assets/') || reqPath.startsWith('/src/assets/') || reqPath.startsWith('/.well-known/')) {
       return true;
     }
-    return /\.(?:json|webmanifest|xml)$/i.test(reqPath);
+    return /\.(?:js|mjs|css|map|json|webmanifest|xml|woff2?|avif|webp|png|jpe?g|gif|svg|ico)$/i.test(reqPath);
+  };
+
+  const sendMissingAsset404 = (res: express.Response) => {
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    return res.status(404).end('Asset not found');
+  };
+
+  const setNoStoreHtmlHeaders = (res: express.Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
   };
 
   // Frontend delivery: Vite dev middleware in development, static dist/ in production
   if (!isProd) {
+    app.get('/build-meta.json', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.json({ buildId: 'dev', builtAt: null, dev: true });
+    });
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -2504,7 +2531,7 @@ async function startServer() {
       if (isViteFirebaseConfigImport) {
         return next();
       }
-      if (isMissingMachineFileRequest(req.path)) return res.status(404).end();
+      if (isMissingMachineFileRequest(req.path)) return sendMissingAsset404(res);
 
       const accept = String(req.headers.accept || '');
       const hasViteModuleQuery =
@@ -2533,8 +2560,7 @@ async function startServer() {
         const viteHtml = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
         const { html: finalHtml, statusCode } = await transformHtmlForRequest(req, res, viteHtml, { isProd: false });
         res.status(statusCode);
-        res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-cache');
+        setNoStoreHtmlHeaders(res);
         return req.method === 'HEAD' ? res.end() : res.send(finalHtml);
       } catch (err) {
         vite.ssrFixStacktrace(err as Error);
@@ -2546,7 +2572,24 @@ async function startServer() {
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     const distAssetsDir = path.join(distDir, 'assets');
+    const buildMetaFilePath = path.join(distDir, 'build-meta.json');
     const prodTemplatePromise = fs.promises.readFile(path.join(distDir, 'index.html'), 'utf8');
+    const prodBuildMetaPromise = fs.promises
+      .readFile(buildMetaFilePath, 'utf8')
+      .then((raw) => JSON.parse(raw) as { buildId?: string })
+      .catch(() => null);
+
+    app.get('/build-meta.json', async (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      const meta = await prodBuildMetaPromise;
+      if (!meta) {
+        return res.status(404).json({ error: 'Build metadata unavailable.' });
+      }
+      return res.json(meta);
+    });
 
     app.use(
       express.static(distDir, {
@@ -2554,11 +2597,19 @@ async function startServer() {
         maxAge: '30d',
         etag: true,
         setHeaders: (res, filePath) => {
+          res.setHeader('X-Content-Type-Options', 'nosniff');
           setModernImageMime(res, filePath);
+          if (/\.(?:js|mjs)$/i.test(filePath)) {
+            res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          } else if (/\.css$/i.test(filePath)) {
+            res.setHeader('Content-Type', 'text/css; charset=utf-8');
+          }
           if (filePath.includes(`${path.sep}assets${path.sep}`)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-          } else if (filePath.endsWith('index.html')) {
-            res.setHeader('Cache-Control', 'no-cache');
+          } else if (filePath.endsWith('index.html') || filePath.endsWith('build-meta.json')) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
           } else if (/\.(?:png|webp|avif|svg|jpe?g|ico|woff2)$/i.test(filePath)) {
             res.setHeader('Cache-Control', 'public, max-age=2592000, stale-while-revalidate=86400');
           }
@@ -2568,7 +2619,7 @@ async function startServer() {
 
     app.get('*', async (req, res) => {
       if (isMissingMachineFileRequest(req.path)) {
-        return res.status(404).end();
+        return sendMissingAsset404(res);
       }
       try {
         const rawHtml = await prodTemplatePromise;
@@ -2577,9 +2628,8 @@ async function startServer() {
           distAssetsDir,
         });
         res.status(statusCode);
-        res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-cache');
-        return res.send(finalHtml);
+        setNoStoreHtmlHeaders(res);
+        return req.method === 'HEAD' ? res.end() : res.send(finalHtml);
       } catch (err) {
         console.error('SSR HTML transform error:', err);
         if (!res.headersSent) return res.status(500).end();

@@ -1,7 +1,12 @@
 import { getActiveFirebaseIdToken, signOutFirebase } from './firebase.js';
+import { importChunkWithRecovery } from './chunk-loader.js';
 
 export async function openImageLightbox(opts) {
-  const mod = await import('./image-viewer.js');
+  const mod = await importChunkWithRecovery(() => import('./image-viewer.js'), {
+    moduleName: 'image-viewer',
+    maxRetries: 1,
+    allowAutoReload: false,
+  });
   return mod.openImageLightbox(opts);
 }
 
@@ -196,6 +201,7 @@ export function renderRecoveryCardHtml({
   title = 'Unable to load content',
   message = 'The server encountered a temporary issue. Please try again or return home.',
   retryId = 'sp-recovery-retry',
+  retryLabel = 'Retry',
   showRetry = true,
   backId = 'sp-recovery-back',
   showBack = true,
@@ -224,7 +230,7 @@ export function renderRecoveryCardHtml({
           ${extraHtml || ''}
           ${
             showRetry
-              ? `<button type="button" id="${esc(retryId)}" class="min-h-[42px] inline-flex items-center justify-center px-5 py-2 text-xs sm:text-sm font-semibold rounded-lg bg-[#5a1fd8] hover:bg-[#4c1d95] text-white transition-colors">Retry</button>`
+              ? `<button type="button" id="${esc(retryId)}" class="min-h-[42px] inline-flex items-center justify-center px-5 py-2 text-xs sm:text-sm font-semibold rounded-lg bg-[#5a1fd8] hover:bg-[#4c1d95] text-white transition-colors">${esc(retryLabel)}</button>`
               : ''
           }
           ${
@@ -875,7 +881,11 @@ export function renderCoverImage(urlOrItem, titleArg, aspectClass = 'aspect-[4/3
 }
 
 export async function uploadFileResilient(opts) {
-  const mod = await import('./upload-client.js');
+  const mod = await importChunkWithRecovery(() => import('./upload-client.js'), {
+    moduleName: 'upload-client',
+    maxRetries: 2,
+    allowAutoReload: false,
+  });
   return mod.uploadFileResilient(opts);
 }
 

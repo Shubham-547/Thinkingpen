@@ -190,7 +190,7 @@ export function validateProductionConfig(
     warnings: storageWarnings,
   };
 
-  // 5. Firebase Admin (Optional — native sp1 session auth unaffected)
+  // 5. Firebase Admin (Optional — Google/social ID token verification uses public X.509 certs automatically)
   const fbReady = isFirebaseAdminConfigured(env);
   const firebaseAdmin: ConfigCheckResult = {
     area: 'firebaseAdmin',
@@ -198,11 +198,11 @@ export function validateProductionConfig(
     status: fbReady ? 'ready' : 'disabled',
     summary: fbReady
       ? 'Firebase Admin credential source detected.'
-      : 'Firebase Admin credentials unset; social ID token verification returns HTTP 503 while native session auth remains active.',
+      : 'Firebase Admin credentials unset; Google/social ID token verification uses Google public X.509 certificates while privileged Admin actions (e.g. Firebase user deletion) are skipped.',
     issues: [],
     warnings: fbReady
       ? []
-      : ['Firebase Admin is not configured; Google/Facebook server token verification is disabled.'],
+      : ['Firebase Admin service account is not configured; Google/social sign-in still works via public-certificate RS256 verification.'],
   };
 
   // 6. Email Provider (Optional — OTP & password reset return HTTP 503 when unset)

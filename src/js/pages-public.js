@@ -24,6 +24,7 @@ import {
   showToast,
   store,
 } from './api.js';
+import { importChunkWithRecovery } from './chunk-loader.js';
 
 function attachLazySmartSearch({ formEl, inputEl, dropdownAlign, minDropdownWidthClass, onSelectQuery }) {
   if (!formEl || !inputEl) return () => {};
@@ -34,7 +35,11 @@ function attachLazySmartSearch({ formEl, inputEl, dropdownAlign, minDropdownWidt
   const activate = () => {
     if (!active || bound) return;
     bound = true;
-    import('./smart-search.js')
+    importChunkWithRecovery(() => import('./smart-search.js'), {
+      moduleName: 'smart-search',
+      maxRetries: 1,
+      allowAutoReload: false,
+    })
       .then(({ attachSmartSearch }) => {
         if (!active || !formEl.isConnected || !inputEl.isConnected) return;
         cleanup = attachSmartSearch({ formEl, inputEl, dropdownAlign, minDropdownWidthClass, onSelectQuery });

@@ -23,15 +23,25 @@ import {
   syncContentViewCountInDom,
   updatePageSeo,
 } from './api.js';
+import { importChunkWithRecovery } from './chunk-loader.js';
 
 let trackerModPromise = null;
 let trackerModResolved = null;
 function loadTrackerMod() {
   if (!trackerModPromise) {
-    trackerModPromise = import('./tracker.js').then((mod) => {
-      trackerModResolved = mod;
-      return mod;
-    });
+    trackerModPromise = importChunkWithRecovery(() => import('./tracker.js'), {
+      moduleName: 'tracker',
+      maxRetries: 1,
+      allowAutoReload: false,
+    })
+      .then((mod) => {
+        trackerModResolved = mod;
+        return mod;
+      })
+      .catch((err) => {
+        trackerModPromise = null;
+        throw err;
+      });
   }
   return trackerModPromise;
 }

@@ -768,3 +768,71 @@ monitoringVitalsRouter.post('/vitals', vitalsLimiter, (req, res) => {
     return res.status(400).json({ error: 'Invalid vitals payload.' });
   }
 });
+
+const chunkErrorLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Diagnostic rate limit reached.' },
+});
+
+const ALLOWED_CHUNK_PHASES = new Set([
+  'load_failed',
+  'retry_recovered',
+  'auto_reload',
+  'manual_reload',
+  'offline_failure',
+  'vite_preload_error',
+  'unhandled_rejection',
+]);
+
+monitoringVitalsRouter.post('/chunk-error', chunkErrorLimiter, (req, res) => {
+  try {
+    const body = req.body || {};
+    const phaseRaw = String(body.phase || '').trim();
+    const phase = ALLOWED_CHUNK_PHASES.has(phaseRaw) ? phaseRaw : 'load_failed';
+    const moduleName = String(body.moduleName || 'unknown')
+      .replace(/[^A-Za-z0-9._:-]/g, '')
+      .slice(0, 60) || 'unknown';
+    const rawAssetPath = typeof body.assetPath === 'string' ? body.assetPath.split('?')[0].split('#')[0] : '';
+    const safeAssetPath = /^\/assets\/[A-Za-z0-9._/-]+\.(?:js|mjs|css)$/i.test(rawAssetPath)
+      ? rawAssetPath.slice(0, 180)
+      : null;
+    const httpStatus =
+      Number.isInteger(body.httpStatus) && body.httpStatus >= 100 && body.httpStatus <= 599
+        ? body.httpStatus
+        : null;
+    const contentType =
+      typeof body.contentType === 'string'
+        ? body.contentType.replace(/[^A-Za-z0-9/+.;= -]/g, '').slice(0, 80) || null
+        : null;
+    const buildId = String(body.buildId || 'unknown')
+      .replace(/[^A-Za-z0-9._-]/g, '')
+      .slice(0, 40) || 'unknown';
+    const remoteBuildId =
+      typeof body.remoteBuildId === 'string'
+        ? body.remoteBuildId.replace(/[^A-Za-z0-9._-]/g, '').slice(0, 40) || null
+        : null;
+    const online = typeof body.online === 'boolean' ? body.online : true;
+    const attempt =
+      Number.isInteger(body.attempt) && body.attempt >= 1 && body.attempt <= 10 ? body.attempt : 1;
+    const recovered = Boolean(body.recovered);
+    const route = normalizeVerifiedClientRoute(String(body.route || '/')) || '/';
+    const errorKind = String(body.errorKind || 'chunk_load_error')
+      .replace(/[^A-Za-z0-9_-]/g, '')
+      .slice(0, 40) || 'chunk_load_error';
+
+    recordMonitoringLog({
+      severity: recovered ? 'info' : 'warn',
+      service: 'frontend',
+      category: 'chunk_load',
+      code: errorKind.toUpperCase(),
+      message: `Dynamic module ${phase} (${moduleName}) route=${route} build=${buildId}${remoteBuildId ? ` remote=${remoteBuildId}` : ''}${safeAssetPath ? ` asset=${safeAssetPath}` : ''}${httpStatus ? ` status=${httpStatus}` : ''}${contentType ? ` type=${contentType}` : ''} online=${online} attempt=${attempt}`,
+    });
+
+    return res.json({ ok: true });
+  } catch {
+    return res.status(400).json({ error: 'Invalid chunk diagnostic payload.' });
+  }
+});

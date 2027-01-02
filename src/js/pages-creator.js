@@ -8,10 +8,17 @@ import {
   getResponsiveImageSources,
   loadGlobalCatalogMeta,
   notifyStore,
+  renderRecoveryCardHtml,
   renderStatusLabel,
   showToast,
   store,
 } from './api.js';
+import {
+  getFriendlyChunkErrorMessage,
+  importChunkWithRecovery,
+  isChunkLoadError,
+  wireChunkRecoveryActions,
+} from './chunk-loader.js';
 let loadedUploadMod = null;
 let loadedPublishedMod = null;
 let loadedDraftsMod = null;
@@ -22,27 +29,39 @@ let loadedAnalyticsMod = null;
 const loadCreatorUploadMod = () =>
   loadedUploadMod
     ? Promise.resolve(loadedUploadMod)
-    : import('./pages-creator-upload.js').then((m) => (loadedUploadMod = m));
+    : importChunkWithRecovery(() => import('./pages-creator-upload.js'), {
+        moduleName: 'pages-creator-upload',
+      }).then((m) => (loadedUploadMod = m));
 const loadCreatorPublishedMod = () =>
   loadedPublishedMod
     ? Promise.resolve(loadedPublishedMod)
-    : import('./pages-creator-published.js').then((m) => (loadedPublishedMod = m));
+    : importChunkWithRecovery(() => import('./pages-creator-published.js'), {
+        moduleName: 'pages-creator-published',
+      }).then((m) => (loadedPublishedMod = m));
 const loadCreatorDraftsMod = () =>
   loadedDraftsMod
     ? Promise.resolve(loadedDraftsMod)
-    : import('./pages-creator-drafts.js').then((m) => (loadedDraftsMod = m));
+    : importChunkWithRecovery(() => import('./pages-creator-drafts.js'), {
+        moduleName: 'pages-creator-drafts',
+      }).then((m) => (loadedDraftsMod = m));
 const loadCreatorPendingMod = () =>
   loadedPendingMod
     ? Promise.resolve(loadedPendingMod)
-    : import('./pages-creator-pending.js').then((m) => (loadedPendingMod = m));
+    : importChunkWithRecovery(() => import('./pages-creator-pending.js'), {
+        moduleName: 'pages-creator-pending',
+      }).then((m) => (loadedPendingMod = m));
 const loadCreatorHistoryMod = () =>
   loadedHistoryMod
     ? Promise.resolve(loadedHistoryMod)
-    : import('./pages-creator-history.js').then((m) => (loadedHistoryMod = m));
+    : importChunkWithRecovery(() => import('./pages-creator-history.js'), {
+        moduleName: 'pages-creator-history',
+      }).then((m) => (loadedHistoryMod = m));
 const loadCreatorAnalyticsMod = () =>
   loadedAnalyticsMod
     ? Promise.resolve(loadedAnalyticsMod)
-    : import('./pages-creator-analytics.js').then((m) => (loadedAnalyticsMod = m));
+    : importChunkWithRecovery(() => import('./pages-creator-analytics.js'), {
+        moduleName: 'pages-creator-analytics',
+      }).then((m) => (loadedAnalyticsMod = m));
 
 function renderOverviewSkeletonHtml() {
   return `
@@ -592,11 +611,6 @@ export async function renderCreatorDashboardPage(container, activeTab = 'overvie
       ? routeParam.subView || null
       : null;
   const isAnalyticsOrEarnings = activeTab === 'analytics' || activeTab === 'earnings';
-  const analyticsMod = isAnalyticsOrEarnings ? await loadCreatorAnalyticsMod() : null;
-  const analyticsRoute =
-    isAnalyticsOrEarnings && analyticsMod
-      ? analyticsMod.resolveAnalyticsSubRoute(activeTab, analyticsSubId, analyticsSubView)
-      : null;
 
   container.innerHTML =
     activeTab === 'overview' || isAnalyticsOrEarnings
@@ -622,6 +636,11 @@ export async function renderCreatorDashboardPage(container, activeTab = 'overvie
   };
 
   try {
+    const analyticsMod = isAnalyticsOrEarnings ? await loadCreatorAnalyticsMod() : null;
+    const analyticsRoute =
+      isAnalyticsOrEarnings && analyticsMod
+        ? analyticsMod.resolveAnalyticsSubRoute(activeTab, analyticsSubId, analyticsSubView)
+        : null;
     let data = null;
     let overviewData = null;
     let analyticsPayload = null;
@@ -1219,21 +1238,32 @@ export async function renderCreatorDashboardPage(container, activeTab = 'overvie
       }
     });
   } catch (err) {
-    container.innerHTML = `
-      <div class="max-w-2xl mx-auto px-4 py-12">
-        <div class="bg-white dark:bg-[#111A2E] border border-red-200 dark:border-red-900/60 rounded-2xl p-6 text-center space-y-3">
-          <div class="text-sm font-semibold text-red-700 dark:text-red-400">Unable to load Creator Studio</div>
-          <p class="text-xs text-slate-600 dark:text-slate-400">${esc(err?.message || 'A temporary connection error occurred while loading your creator data.')}</p>
-          <div class="pt-1">
-            <button type="button" id="creator-retry-load" class="px-4 py-2 text-xs font-semibold rounded-lg bg-[#0F2547] hover:bg-[#1B3B6F] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 transition-colors">
-              Try Again
-            </button>
-          </div>
-        </div>
-      </div>
-    `;
-    document.getElementById('creator-retry-load')?.addEventListener('click', () => {
-      renderCreatorDashboardPage(container, activeTab, routeParam);
+    const chunkFailure = isChunkLoadError(err);
+    const safeMessage = chunkFailure
+      ? getFriendlyChunkErrorMessage(err)
+      : err?.message || 'A temporary connection error occurred while loading your creator data.';
+    const reloadBtnHtml = chunkFailure
+      ? `<button type="button" id="creator-reload-latest" class="min-h-[42px] inline-flex items-center justify-center px-5 py-2 text-xs sm:text-sm font-semibold rounded-lg bg-[#0F2547] hover:bg-[#1B3B6F] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 transition-colors">Reload Latest Version</button>`
+      : '';
+    container.innerHTML = renderRecoveryCardHtml({
+      title: 'Unable to load Creator Studio',
+      message: safeMessage,
+      retryId: 'creator-retry-load',
+      retryLabel: 'Try Again',
+      showRetry: true,
+      showBack: true,
+      catalogHref: '/creator',
+      catalogLabel: 'Creator Overview',
+      homeHref: '/',
+      requestId: err?.requestId || '',
+      extraHtml: reloadBtnHtml,
+    });
+    wireChunkRecoveryActions(container, {
+      retryId: 'creator-retry-load',
+      reloadId: 'creator-reload-latest',
+      moduleName: err?.moduleName || `pages-creator-${activeTab}`,
+      error: err,
+      onRetry: () => renderCreatorDashboardPage(container, activeTab, routeParam),
     });
   }
 }
